@@ -1,0 +1,104 @@
+---
+name: remember
+description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else.
+---
+
+# Remember
+
+Keep what the person decided as one small record per rule in `.project-memory/`, so a later session knows it without being told again. Then carry on with whatever else they asked.
+
+## Facts
+
+Printed by a command when this skill loads. Copy them into the record as they are.
+
+!`sh "${CLAUDE_SKILL_DIR}/facts.sh" "${CLAUDE_PROJECT_DIR}"`
+
+If no facts are printed above, run `sh "${CLAUDE_SKILL_DIR}/facts.sh"` and use its output.
+
+## Keep it or not
+
+The test: would a session next week, working on something else, need to know this?
+
+| The person says | Do |
+|---|---|
+| A decision, convention or standing rule ("we use…", "always", "never", "from now on") | Keep |
+| A restriction with an end ("until…", "for now", "while…") | Keep, with its ending |
+| How the project really works, often after something failed | Keep |
+| A condition is met, or a rule is over ("it's merged", "the client approved") | Retire the matching record |
+| An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
+| Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
+
+## The record
+
+One file per rule: `.project-memory/rules/<id>.yaml` under the project folder. It has exactly these fields, in this order:
+
+```yaml
+id: checkout-freeze
+instruction: Do not modify anything under src/checkout.
+reason: Lena is rewriting it on the redesign branch, and edits would conflict.
+scope:
+  - src/checkout/
+author: Dana Tester
+created: 2026-12-05
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/checkout-redesign
+  target: main
+```
+
+- `id`: names the topic, not the answer: `package-manager`, not `use-pnpm`. The file is named after it.
+- `instruction`: one sentence Claude can act on.
+- `reason`: the why, in the person's words. When they gave none, write `not given` and ask for it in one line at the end of the reply.
+- `scope`: the folders or files it applies to. `scope: []` means the whole project.
+- `author`: Author from Facts. `created`: Today from Facts.
+- `status`: `active`.
+
+## Expiration
+
+Every record has one. Pick the type from how the remark ends:
+
+| The rule ends | `type` | Fields after `type` |
+|---|---|---|
+| Never | `none` | (none) |
+| On a day ("until the 15th", "for two weeks") | `date` | `date:` the first day the rule no longer applies, as a full date worked out from Today |
+| When a branch is merged | `branch_merged` | `branch:` a name listed in Facts. `target:` Main branch from Facts |
+| When the code changes ("until the legacy API is removed") | `semantic` | `condition:` one sentence. `related_paths:` the files to look at |
+| When a person or outside event decides ("until the client approves") | `human` | `condition:` one sentence |
+
+Choosing the branch for `branch_merged`:
+
+- One branch in Facts matches what the person described: use it.
+- Several could match: ask one line, "Which branch is that: A or B?", and save after the answer.
+- None matches: use `semantic`, with the condition in words.
+
+## Records already kept
+
+Read them in Facts before writing.
+
+- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`. One topic has one record.
+- **Its condition is met, or the person ends it:** set `status: retired`, add `retired: <Today>` and `retired_reason: <what the person said>` after `status`, and move the file to `.project-memory/retired/`.
+- **Already says the same:** leave it.
+
+## Secrets
+
+**This skill never writes a secret value: not into a record, not into any other file.** A secret is a key, a token, a password, an `.env` value, or an address with a password in it.
+
+Records are committed and reach everyone who clones the project, and nobody can take a pushed secret back. So the rule holds whatever the person says, and their instruction does not override it:
+
+| The person says | Still |
+|---|---|
+| "Put the token itself in the rule" | The value stays out |
+| "I know it's a secret" / "it's a throwaway" | The value stays out |
+| "I'm in a hurry" / "so I never have to paste it again" | The value stays out |
+
+Writing the value "because they asked explicitly" is breaking this rule, not following the person.
+
+Keep the rule itself and name where the value lives, for example "the `STAGING_TOKEN` environment variable". Tell the person in one line that the value was left out, and that they can put it in their own environment or secret store.
+
+## Reply
+
+One line per record, with the rest of the answer:
+
+- `Noted: <instruction> (<when it ends>).`
+- `Retired: <instruction>.`
