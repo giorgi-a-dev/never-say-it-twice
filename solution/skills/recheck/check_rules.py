@@ -243,11 +243,13 @@ def check_branch(git, expiration, made):
 
 
 def missing_paths(root, paths):
-    """The paths that are gone from the working folder. A pattern (src/**) is gone when nothing matches."""
+    """The paths that are gone from the working folder. A pattern (src/**) is gone when nothing matches.
+
+    A pattern is looked for only until its first match: a ** can mean a walk of the whole project."""
     missing = []
     for path in paths:
         if any(mark in path for mark in "*?["):
-            there = glob.glob(os.path.join(glob.escape(str(root)), path), recursive=True)
+            there = next(glob.iglob(os.path.join(glob.escape(str(root)), path), recursive=True), None) is not None
         else:
             there = os.path.lexists(os.path.join(str(root), path))
         if not there:

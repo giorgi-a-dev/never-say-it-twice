@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from test_check_rules import ENV, REPO, Shop, freeze
 
@@ -461,6 +462,60 @@ class ScopeTest(unittest.TestCase):
         for done in (run("paths", str(shop.dir), "src/ui/link.js"), run("text", str(shop.dir), input="fix the page")):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(done.stdout, "")
+
+
+class SpeedTest(unittest.TestCase):
+    """The tool and prompt hooks run this before every call: a call outside every scope must not walk the project."""
+
+    def setUp(self):
+        self.shop = Shop(self)
+        for rule_id, scope in (("sql", "\n  - '**/*.sql'"), ("tests", "\n  - src/**/*.test.js"),
+                               ("migrations", "\n  - '**/migrations/**'"), ("checkout", "\n  - src/checkout/")):
+            self.shop.keep(rule_id, rule(rule_id, scope=scope))
+        for path in ("db/migrations/a.sql", "src/ui/b.test.js", "src/ui/c.test.js"):
+            (self.shop.dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.shop.dir / path).write_text("x\n")
+        self.walks, self.taken, self.asked = [], [], []  # glob walks started, files they gave, patterns asked about
+        check_rules = sys.modules["check_rules"]
+        iglob, real_missing = check_rules.glob.iglob, recall.missing_paths
+
+        def counted_iglob(*args, **kwargs):
+            self.walks.append(args[0])
+            for found in iglob(*args, **kwargs):
+                self.taken.append(found)
+                yield found
+
+        def counted_missing(root, paths):
+            self.asked.extend(path for path in paths if recall.is_pattern(path))
+            return real_missing(root, paths)
+
+        for target, name, value in ((check_rules.glob, "iglob", counted_iglob),
+                                    (check_rules.glob, "glob", lambda *a, **k: self.fail("glob.glob walks it all")),
+                                    (recall, "missing_paths", counted_missing)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_call_outside_every_scope_never_walks(self):
+        self.assertEqual(recall.rules_for_paths(self.shop.dir, [str(self.shop.dir / "src/ui/button.js")]), [])
+        self.assertEqual(recall.rules_for_paths(self.shop.dir, ["/etc/hosts"]), [])
+        self.assertEqual(recall.rules_for_text(self.shop.dir, "make the button in src/ui/button.js blue"), [])
+        self.assertEqual((self.walks, self.asked), ([], []))
+
+    def test_a_pattern_that_matched_a_file_that_exists_needs_no_walk(self):
+        found = recall.rules_for_paths(self.shop.dir, ["src/ui/b.test.js"])
+        self.assertEqual([r.id for r in found], ["tests"])
+        self.assertEqual((self.walks, self.asked), ([], []))
+
+    def test_a_pattern_that_matched_a_new_file_still_asks_whether_its_place_exists(self):
+        found = recall.rules_for_paths(self.shop.dir, ["src/ui/new.test.js"])
+        self.assertEqual([r.id for r in found], ["tests"])
+        self.assertEqual(self.asked, ["src/**/*.test.js"])
+        self.assertEqual(len(self.walks), 1)
+
+    def test_session_start_stops_each_walk_at_the_first_match(self):
+        recall.start_text(self.shop.dir)
+        self.assertEqual(len(self.taken), 3)  # one file for each of the three patterns
 
 
 class RecallCommandTest(unittest.TestCase):

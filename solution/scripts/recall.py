@@ -52,6 +52,7 @@ class Rule:
 
     def __init__(self, root, record):
         get = record.fields.get
+        self.root = root
         self.id = record.id
         self.file = record.path.relative_to(root).as_posix()
         self.instruction = get("instruction", "")
@@ -63,10 +64,21 @@ class Rule:
         self.scope = list(record.scope)
         self.applies_when = get("applies_when", "")
         self.expiration = dict(record.expiration)
-        if self.scope:
-            self.tier = "doubt" if missing_paths(root, self.scope) else "path"
-        else:
-            self.tier = "task" if self.applies_when else "project"
+        self._tier = None if self.scope else ("task" if self.applies_when else "project")
+
+    @property
+    def tier(self):
+        """project, task, path or doubt. For a scope this asks whether its places still exist, which
+        for a pattern can mean a walk: the tool hook asks only for the rules a call is aimed at."""
+        if self._tier is None:
+            self.settle(())
+        return self._tier
+
+    def settle(self, present):
+        """Decides path or doubt, not looking again for the scope entries already known to exist."""
+        if self._tier is None:
+            unknown = [entry for entry in self.scope if entry not in present]
+            self._tier = "doubt" if missing_paths(self.root, unknown) else "path"
 
 
 def load(root):
@@ -291,10 +303,6 @@ def holds(entry, relative):
     return any(regex.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1))
 
 
-def path_rules(root):
-    return [rule for rule in load(root)[0] if rule.tier == "path"]
-
-
 def relative_to(path, top):
     """path relative to the folder top, with /; "." for top itself; None when it is not inside."""
     if path == top:
@@ -334,13 +342,32 @@ def inside(root, paths, base=None, resolve=True):
     return found
 
 
-def matching(rules, relatives):
-    return [rule for rule in rules if any(holds(entry, relative) for entry in rule.scope for relative in relatives)]
+def matching(root, relatives):
+    """The path rules whose scope holds one of the relative paths.
+
+    Matching comes first, and only a rule that matched is asked whether its places still exist
+    (a rule whose place is gone is shown at session start instead). An entry that just matched a
+    path that exists needs no looking for. With no path inside the project, nothing is read."""
+    if not relatives:
+        return []
+    found = []
+    for rule in load(root)[0]:
+        if not rule.scope:
+            continue
+        hits = {entry: [relative for relative in relatives if holds(entry, relative)] for entry in rule.scope}
+        if not any(hits.values()):
+            continue
+        present = [entry for entry, paths in hits.items() if is_pattern(entry) and any(
+            os.path.lexists(os.path.join(str(root), path)) for path in paths)]
+        rule.settle(present)
+        if rule.tier == "path":
+            found.append(rule)
+    return found
 
 
 def rules_for_paths(root, paths):
     """The path rules whose scope holds one of the paths (absolute, or relative to root)."""
-    return matching(path_rules(root), inside(root, paths))
+    return matching(root, inside(root, paths))
 
 
 QUOTES_AND_MARKS = "\"'`()[]{}<>,;:!?"
@@ -363,7 +390,7 @@ def rules_for_text(root, text, base=None):
 
     The text is split into words, and each word is matched as a path the same way a path is.
     A relative one is taken from base (a shell command's working folder), else from root."""
-    return matching(path_rules(root), inside(root, words(text), base, resolve=False))
+    return matching(root, inside(root, words(text), base, resolve=False))
 
 
 def handover_text(rules, heading):
