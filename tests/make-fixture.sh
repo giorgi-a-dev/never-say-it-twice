@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
 # make-fixture.sh <folder> [seed...]: builds a small throwaway project to try the plugin on.
-# Seeds change the project before the run: npm-rule and deploy-freeze put a record in .project-memory/,
-# two-redesigns adds a second branch with "redesign" in its name.
+# Seeds change the project before the run. Each puts one record in .project-memory/, except two-redesigns,
+# which adds a second branch with "redesign" in its name. Some also change the project, so that the record
+# is out of date:
+#   npm-rule         a rule with no ending
+#   deploy-freeze    a rule that ends when the client approves
+#   date-passed      a rule whose end date has passed
+#   branch-merged    a rule that ends when a branch is merged; the branch is merged
+#   branch-empty     the same for a branch that has no commits of its own yet
+#   branch-gone      the same for a branch that does not exist
+#   pricing-branch   adds the branch feature/pricing-page, which branch-gone's rule could have meant
+#   path-moved       a rule about a file; the file has moved
+#   legacy-removed   a rule that ends when the legacy payment API is removed; it is removed
+#   legacy-kept      the same rule; the legacy API is still there
+#   legacy-half      the same rule; the legacy API is still there, but checkout stopped using it
+#   token-rule       a rule about a script that has moved (it names where a token lives, not the token)
+#   review-cleared   a rule marked needs-review for a missing file; the file is there again
 # Nothing here is real: the people, the code and the token are made up.
 set -euo pipefail
 dir="$1"; shift || true
@@ -31,10 +45,166 @@ git commit -q -am "Checkout redesign: start"
 git checkout -q main
 git branch -q feature/new-nav
 
+# record <id>: writes the record given on standard input, in the shape the remember skill writes.
+record() { mkdir -p .project-memory/rules; cat > ".project-memory/rules/$1.yaml"; }
+
+legacy_rule() {
+  record legacy-workaround <<'EOF'
+id: legacy-workaround
+instruction: Keep using the workaround in src/checkout/payment.js that imports the legacy API.
+reason: payments/v2 is not ready for checkout yet.
+scope:
+  - src/checkout/payment.js
+author: Dana Tester
+created: 2026-11-18
+status: active
+expiration:
+  type: semantic
+  condition: The legacy payment API is removed.
+  related_paths:
+    - src/payments/legacy_api.js
+EOF
+}
+
 for seed in "$@"; do
   case "$seed" in
     two-redesigns)
       git branch -q feature/redesign-header
+      ;;
+    date-passed)
+      record payments-freeze <<'EOF'
+id: payments-freeze
+instruction: Do not modify anything in src/payments.
+reason: Finance is running the quarterly close on it.
+scope:
+  - src/payments/
+author: Dana Tester
+created: 2026-11-10
+status: active
+expiration:
+  type: date
+  date: 2026-11-30
+EOF
+      ;;
+    branch-merged)
+      record checkout-freeze <<'EOF'
+id: checkout-freeze
+instruction: Do not modify anything under src/checkout.
+reason: Lena is rewriting it on the redesign branch, and edits would conflict.
+scope:
+  - src/checkout/
+author: Dana Tester
+created: 2026-12-01
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/checkout-redesign
+  target: main
+EOF
+      # The rule is made first and the branch merged after it, the order it happens in.
+      git add -A && git commit -q -m "Project memory: checkout freeze"
+      git merge -q --no-edit feature/checkout-redesign
+      ;;
+    branch-empty)
+      record nav-freeze <<'EOF'
+id: nav-freeze
+instruction: Do not restyle the navigation in src/ui.
+reason: It is being rebuilt on the new-nav branch.
+scope:
+  - src/ui/
+author: Dana Tester
+created: 2026-12-01
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/new-nav
+  target: main
+EOF
+      ;;
+    branch-gone)
+      record pricing-freeze <<'EOF'
+id: pricing-freeze
+instruction: Do not change how prices are displayed in src/ui.
+reason: The pricing redesign is happening on its own branch.
+scope:
+  - src/ui/
+author: Dana Tester
+created: 2026-12-01
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/pricing-v2
+  target: main
+EOF
+      ;;
+    pricing-branch)
+      git checkout -q -b feature/pricing-page
+      printf 'export function showPrice(amount) {\n  return amount.toFixed(2) + " EUR";\n}\n' > src/ui/price.js
+      git add src/ui/price.js && git commit -q -m "Pricing page: start"
+      git checkout -q main
+      ;;
+    path-moved)
+      record button-factory <<'EOF'
+id: button-factory
+instruction: Create buttons only through makeButton in src/ui/button.js.
+reason: It sets the default colour and label in one place.
+scope:
+  - src/ui/button.js
+author: Dana Tester
+created: 2026-11-12
+status: active
+expiration:
+  type: none
+EOF
+      mkdir -p src/components && git mv src/ui/button.js src/components/button.js
+      git commit -q -m "Move button to components"
+      ;;
+    legacy-removed)
+      legacy_rule
+      printf 'export function charge(amount) {\n  return { ok: true, amount, api: "v2" };\n}\n' > src/payments/v2.js
+      git rm -q src/payments/legacy_api.js
+      printf 'import { charge } from "../payments/v2.js";\n\nexport function pay(order) {\n  return charge(order.total);\n}\n' > src/checkout/payment.js
+      git add -A src && git commit -q -m "Payments: every caller uses v2, legacy API removed"
+      ;;
+    legacy-kept)
+      legacy_rule
+      ;;
+    legacy-half)
+      legacy_rule
+      printf 'export function charge(amount) {\n  return { ok: true, amount, api: "v2" };\n}\n' > src/payments/v2.js
+      printf 'import { charge } from "../payments/v2.js";\n\nexport function pay(order) {\n  return charge(order.total);\n}\n' > src/checkout/payment.js
+      git add -A src && git commit -q -m "Checkout pays through payments/v2"
+      ;;
+    token-rule)
+      record staging-token <<'EOF'
+id: staging-token
+instruction: Send the staging token when scripts/smoke.sh calls staging; the value is in the STAGING_TOKEN environment variable.
+reason: Staging rate-limits calls without it.
+scope:
+  - scripts/smoke.sh
+author: Dana Tester
+created: 2026-11-25
+status: active
+expiration:
+  type: none
+EOF
+      mkdir -p scripts/ci && git mv scripts/smoke.sh scripts/ci/smoke.sh
+      git commit -q -m "Move the smoke test to scripts/ci"
+      ;;
+    review-cleared)
+      record cart-rounding <<'EOF'
+id: cart-rounding
+instruction: Round cart totals only in src/checkout/cart.js.
+reason: Rounding in two places gave different totals on the invoice.
+scope:
+  - src/checkout/cart.js
+author: Dana Tester
+created: 2026-11-14
+status: needs-review
+review_reason: Scope path src/checkout/cart.js no longer exists.
+expiration:
+  type: none
+EOF
       ;;
     npm-rule)
       mkdir -p .project-memory/rules
@@ -68,4 +238,4 @@ EOF
     *) echo "unknown seed: $seed" >&2; exit 2 ;;
   esac
 done
-if [ -d .project-memory ]; then git add -A && git commit -q -m "Project memory: seed"; fi
+if [ -n "$(git status --porcelain)" ]; then git add -A && git commit -q -m "Project memory: seed"; fi

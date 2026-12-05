@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""check_rules.py [project folder] [--dry-run] [--today YYYY-MM-DD]
+
+Checks every rule kept in .project-memory/rules/ against the project, with plain code only:
+
+  - a rule that ends on a day:              has the day come?
+  - a rule that ends when a branch merges:  is a merge on record since the rule was made?
+  - every rule:                             do the paths in its scope still exist?
+
+What is conclusive is applied at once. A rule whose ending is met is retired: its status
+changes, the day and the reason are written into it, and it moves to .project-memory/retired/.
+A rule whose ending cannot be checked, or whose scope names a path that is gone, is marked
+needs-review with the reason; it still applies. Rules that end on a person's word or on a
+judgment about the code are left as they are and listed for whoever reads the report.
+
+Then it prints what it did and what is left. --dry-run prints the same and changes nothing.
+
+It works the same whoever calls it: a skill, a hook or a person. It needs git and Python 3.7
+or newer, with no extra packages. It reads the records and git's own data, never the contents
+of project files. It changes only files under .project-memory/ and makes no network call. It
+exits 0 when it ran, also when rules changed, and 1 when it was called wrongly (never 2, which
+a hook reads as "block").
+"""
+import argparse
+import datetime
+import glob
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+MET, NOT_MET, CANT_TELL = "met", "not met", "can't tell"
+
+
+# --- Reading a record -------------------------------------------------------------------------
+# The records are YAML, but PyYAML is not part of Python, so this reads the few things the
+# checks need, line by line. It never rewrites a record from what it understood: a change
+# replaces the status line and adds lines next to it, and every other line stays as written.
+
+KEY = re.compile(r"^([A-Za-z_][\w-]*):(?:\s+(.*))?$")
+QUOTED = re.compile(r"""^(["'])(.*)\1\s*(?:#.*)?$""")
+
+
+def scalar(text):
+    """The value after 'key:' as plain text: quotes and a trailing comment removed."""
+    text = text.strip()
+    quoted = QUOTED.match(text)
+    if quoted:
+        inner = quoted.group(2)
+        if quoted.group(1) == '"':
+            return inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner.replace("''", "'")
+    return re.split(r"\s+#", text, 1)[0].strip()
+
+
+def entries(text):
+    """The entries of a list written on one line ([a, b]). A single value is a list of one."""
+    text = text.strip()
+    if text.startswith("["):
+        inner = text[1:text.rindex("]")] if "]" in text else text[1:]
+        parts = re.findall(r"""\s*("[^"]*"|'[^']*'|[^,]+)\s*(?:,|$)""", inner)
+        return [scalar(part) for part in parts if scalar(part)]
+    value = scalar(text)
+    return [value] if value else []
+
+
+class Record:
+    def __init__(self, path):
+        self.path = path
+        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+            self.lines = handle.read().splitlines(keepends=True)
+        self.fields, self.scope, self.expiration, self.related = {}, [], {}, []
+        self.status_at = None
+        block = inner = None  # the top-level key, and the key under expiration, whose lines we are in
+        for number, raw in enumerate(self.lines):
+            line = raw.rstrip("\r\n")
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            if text == "-" or text.startswith("- "):
+                if block == "scope":
+                    self.scope.append(scalar(text[1:]))
+                elif block == "expiration" and inner == "related_paths":
+                    self.related.append(scalar(text[1:]))
+                continue
+            found = KEY.match(text)
+            if not found:
+                continue
+            key, value = found.group(1), found.group(2) or ""
+            if line[0] not in " \t":
+                block, inner = key, None
+                if key == "scope":
+                    self.scope = entries(value)
+                else:
+                    self.fields[key] = scalar(value)
+                    if key == "status" and self.status_at is None:
+                        self.status_at = number
+            elif block == "expiration":
+                inner = key
+                if key == "related_paths":
+                    self.related = entries(value)
+                else:
+                    self.expiration[key] = scalar(value)
+
+    @property
+    def id(self):
+        return self.fields.get("id") or self.path.stem
+
+    @property
+    def status(self):
+        return self.fields.get("status", "")
+
+
+# --- Asking git -------------------------------------------------------------------------------
+
+class Git:
+    def __init__(self, folder):
+        self.folder = str(folder)
+        self.inside = self.out("rev-parse", "--is-inside-work-tree") == "true"
+
+    def run(self, *args):
+        try:
+            done = subprocess.run(
+                ["git", "-C", self.folder] + list(args), capture_output=True, encoding="utf-8", errors="replace",
+                timeout=30, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+        return done.returncode, done.stdout
+
+    def out(self, *args):
+        code, text = self.run(*args)
+        return text.strip() if code == 0 else ""
+
+    def resolves(self, ref):
+        return self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}")[0] == 0
+
+    def contains(self, older, newer):
+        """True when the commit 'older' is part of the history of 'newer'."""
+        return self.run("merge-base", "--is-ancestor", older, newer)[0] == 0
+
+
+# --- The checks -------------------------------------------------------------------------------
+
+def check_date(expiration, today):
+    text = expiration.get("date", "")
+    try:
+        day = datetime.date.fromisoformat(text)
+    except ValueError:
+        return CANT_TELL, "Its end date cannot be read (%s)." % (text or "none given")
+    if today >= day:
+        return MET, "The date %s was reached." % day.isoformat()
+    return NOT_MET, ""
+
+
+def merge_on_record(git, target_ref, target, tip, short, remotes, since):
+    """Proof that the branch was merged into the target, as a short text, or None.
+
+    "The target already contains the branch" is deliberately not proof: that is also true of a
+    branch that has no commits of its own yet. Proof is a merge that happened, found in one of
+    three places: a commit on the target's own line that names the branch as merged, a merge
+    commit there that brought the branch's tip in, or the target's reflog recording the merge.
+    Anything older than the rule itself does not count.
+    """
+    name = re.escape(short)
+    remote = "(?:(?:%s)/)?" % "|".join(re.escape(r) for r in remotes) if remotes else ""
+    said_in_commit = re.compile(
+        r"^Merge (?:remote-tracking )?branch '%s%s'(?: |$)"   # git itself, GitLab
+        r"|^Merge pull request #\d+ from [^/\s]+/%s$"         # GitHub
+        r"|^Merged in %s \(pull request #\d+\)"               # Bitbucket
+        % (remote, name, name, name))
+    said_in_reflog = re.compile(r"^(?:merge|pull(?:\s\S+)*?)\s%s%s: " % (remote, name))
+
+    def recent(stamp):
+        day = datetime.date.fromtimestamp(int(stamp))
+        return day if day >= since else None
+
+    looked_at = 0
+    for row in git.out("log", "--first-parent", "-n", "2000", "--format=%H%x09%ct%x09%P%x09%s", target_ref).splitlines():
+        commit, stamp, parents, subject = (row.split("\t", 3) + ["", "", ""])[:4]
+        day = recent(stamp) if stamp.isdigit() else None
+        if day is None:
+            continue
+        if said_in_commit.search(subject):
+            return "commit %s, %s" % (commit[:7], day.isoformat())
+        first, sides = parents.split()[:1], parents.split()[1:]
+        if tip and sides and looked_at < 200:  # a merge commit: did the branch's tip come in through it?
+            looked_at += 1
+            if not git.contains(tip, first[0]) and any(git.contains(tip, side) for side in sides):
+                return "merge commit %s, %s" % (commit[:7], day.isoformat())
+
+    if target_ref.startswith("refs/heads/"):
+        for row in git.out("reflog", "show", "--date=unix", "--format=%H%x09%gd%x09%gs", target_ref).splitlines():
+            commit, selector, subject = (row.split("\t", 2) + ["", ""])[:3]
+            stamp = re.search(r"@\{(\d+)\}$", selector)
+            day = recent(stamp.group(1)) if stamp else None
+            # The merge must still be part of the target: a merge undone by a reset stays in the reflog.
+            if day and said_in_reflog.search(subject) and git.contains(commit, target_ref):
+                return "recorded in the reflog of %s, %s" % (target, day.isoformat())
+    return None
+
+
+def check_branch(git, expiration, made):
+    branch, target = expiration.get("branch", ""), expiration.get("target", "")
+    if not branch or not target:
+        return CANT_TELL, "Its ending names no branch or no target."
+    if not git.inside:
+        return CANT_TELL, "This folder is not a git repository, so the merge of %s cannot be checked." % branch
+    try:
+        since = datetime.date.fromisoformat(made)
+    except ValueError:
+        return CANT_TELL, ("The day this rule was made cannot be read (%s), so a merge of %s cannot be told "
+                           "from an older one." % (made or "none given", branch))
+    # The merge may be known here only as fetched (origin/main), with the local branch still behind.
+    targets = [ref for ref in ("refs/heads/" + target, "refs/remotes/origin/" + target) if git.resolves(ref)]
+    if not targets:
+        return CANT_TELL, "The target branch %s cannot be found." % target
+
+    # The record may name the branch the way git lists a remote one (origin/feature/x).
+    remotes, short = git.out("remote").split(), branch
+    if "/" in short and short.split("/", 1)[0] in remotes:
+        short = short.split("/", 1)[1]
+    places = ["refs/heads/" + branch, "refs/remotes/" + branch, "refs/heads/" + short]
+    places += ["refs/remotes/%s/%s" % (remote, short) for remote in remotes]
+    tip = next((ref for ref in places if git.resolves(ref)), None)
+
+    for target_ref in targets:
+        proof = merge_on_record(git, target_ref, target, tip, short, remotes, since)
+        if proof:
+            return MET, "%s was merged into %s (%s)." % (branch, target, proof)
+    if tip is None:
+        return CANT_TELL, "The branch %s cannot be found, and %s shows no merge of it." % (branch, target)
+    if any(git.contains(tip, target_ref) for target_ref in targets):
+        return NOT_MET, ""  # nothing of its own to merge yet, or a merge that left no record here
+    if "[gone]" in git.out("for-each-ref", "--format=%(upstream:track)", "refs/heads/" + short):
+        return CANT_TELL, "The remote branch of %s was deleted, but its commits are not in %s." % (branch, target)
+    return NOT_MET, ""
+
+
+def missing_paths(root, paths):
+    """The paths that are gone from the working folder. A pattern (src/**) is gone when nothing matches."""
+    missing = []
+    for path in paths:
+        if any(mark in path for mark in "*?["):
+            there = glob.glob(os.path.join(glob.escape(str(root)), path), recursive=True)
+        else:
+            there = os.path.lexists(os.path.join(str(root), path))
+        if not there:
+            missing.append(path)
+    return missing
+
+
+# --- Changing a record ------------------------------------------------------------------------
+
+def yaml_text(text):
+    """text as a YAML value on one line: as it is when that is safe, in double quotes otherwise."""
+    safe = (re.match(r"^[A-Za-z0-9][^\n\"'\\]*$", text) and ": " not in text and " #" not in text
+            and not text.endswith(":"))
+    return text if safe else '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def write(path, text):
+    scratch = path.with_name(path.name + ".tmp")
+    with open(scratch, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    os.replace(scratch, path)
+
+
+def with_status(record, new_lines, dropped):
+    """The record's text with its status line replaced by new_lines, and the dropped keys removed."""
+    ending = "\r\n" if record.lines[record.status_at].endswith("\r\n") else "\n"
+    result = []
+    for number, line in enumerate(record.lines):
+        if number == record.status_at:
+            result += [new + ending for new in new_lines]
+        elif not line.startswith(dropped):
+            result.append(line)
+    return "".join(result)
+
+
+def free_place(folder, name, today):
+    """Where a retired record goes: never over a record that was retired earlier under the same name."""
+    place, stem, number = folder / name, pathlib.Path(name).stem, 1
+    while place.exists():
+        suffix = "-%s" % today.isoformat() if number == 1 else "-%s-%d" % (today.isoformat(), number)
+        place, number = folder / (stem + suffix + ".yaml"), number + 1
+    return place
+
+
+def retire(record, retired_folder, today, why):
+    text = with_status(
+        record, ["status: retired", "retired: %s" % today.isoformat(), "retired_reason: %s" % yaml_text(why)],
+        ("review_reason:", "retired:", "retired_reason:"))
+    retired_folder.mkdir(parents=True, exist_ok=True)
+    place = free_place(retired_folder, record.path.name, today)
+    write(place, text)
+    record.path.unlink()
+    return place
+
+
+def flag(record, why):
+    write(record.path, with_status(
+        record, ["status: needs-review", "review_reason: %s" % yaml_text(why)], ("review_reason:",)))
+
+
+# --- One rule, then all of them ---------------------------------------------------------------
+
+def check_rule(path, root, git, today, dry_run):
+    """Checks one record, applies what is conclusive, and returns (group, lines for the report)."""
+    record = Record(path)
+    shown = path.relative_to(root).as_posix()
+    lines = ["- %s (%s)" % (record.id, shown)]
+    if record.fields.get("instruction"):
+        lines.append("  rule: %s" % record.fields["instruction"])
+    if record.status_at is None:
+        return "problems", lines + ["  why: It has no status line, so it was left as it is."]
+    retired_folder = root / ".project-memory" / "retired"
+
+    if record.status == "retired":
+        if not dry_run:
+            retired_folder.mkdir(parents=True, exist_ok=True)
+            path.replace(free_place(retired_folder, path.name, today))
+        return "retired", lines + ["  why: It was already marked retired, and only moved out of rules/."]
+
+    kind = record.expiration.get("type", "")
+    if kind == "date":
+        verdict, detail = check_date(record.expiration, today)
+    elif kind == "branch_merged":
+        verdict, detail = check_branch(git, record.expiration, record.fields.get("created", ""))
+    elif kind in ("none", "semantic", "human"):
+        verdict, detail = NOT_MET, ""
+    else:
+        verdict, detail = CANT_TELL, "Its ending is of a kind this check does not know (%s)." % (kind or "none given")
+
+    if verdict == MET:
+        if not dry_run:
+            place = retire(record, retired_folder, today, detail)
+            lines.append("  now in: %s" % place.relative_to(root).as_posix())
+        return "retired", lines + ["  why: %s" % detail]
+
+    doubts = [detail] if verdict == CANT_TELL else []
+    gone = missing_paths(root, record.scope)
+    if gone:
+        doubts.append("Scope %s %s no longer %s." % (
+            "path" if len(gone) == 1 else "paths", ", ".join(gone), "exists" if len(gone) == 1 else "exist"))
+
+    # What Claude or a person needs in order to judge the rules plain code cannot settle.
+    facts = []
+    if kind in ("semantic", "human"):
+        facts.append("  ends when [%s]: %s" % (kind, record.expiration.get("condition", "(no condition written)")))
+    if record.related:
+        absent = missing_paths(root, record.related)
+        facts.append("  related paths: %s" % ", ".join(
+            "%s (%s)" % (p, "missing" if p in absent else "exists") for p in record.related))
+
+    if record.status == "needs-review":
+        lines.append("  stored reason: %s" % record.fields.get("review_reason", "(none written)"))
+        lines.append("  now: %s" % (" ".join(doubts) or "The plain checks find nothing wrong."))
+        return "waiting", lines + facts
+    if doubts:
+        if not dry_run:
+            flag(record, " ".join(doubts))
+        return "flagged", lines + ["  why: %s" % " ".join(doubts)] + facts
+    if facts:
+        return "judge", lines + facts
+    return "fine", [record.id]
+
+
+def find_project(start):
+    """The nearest folder upward that has .project-memory/, else the folder it was started in."""
+    start = pathlib.Path(start)
+    start = start.resolve() if start.is_dir() else pathlib.Path.cwd()
+    for folder in [start] + list(start.parents):
+        if (folder / ".project-memory").is_dir():
+            return folder
+    return start
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write("%s: %s\n" % (self.prog, message))
+        sys.exit(1)
+
+
+def a_day(text):
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a date like 2026-12-05: %r" % text)
+
+
+def main():
+    parser = Arguments(prog="check_rules.py", description="Checks the rules kept in .project-memory/rules/ "
+                       "and applies what plain code can settle. See the top of this file.")
+    parser.add_argument("folder", nargs="?", default="", help="a folder in the project (default: the current one)")
+    parser.add_argument("--dry-run", action="store_true", help="report only, change nothing")
+    parser.add_argument("--today", type=a_day, default=None, help="check as if it were this day (YYYY-MM-DD)")
+    args = parser.parse_args()
+
+    today = args.today or datetime.date.today()
+    root = find_project(args.folder)
+    rules = root / ".project-memory" / "rules"
+    paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
+    print("Project folder: %s" % root)
+    print("Today: %s" % today.isoformat())
+    if not paths:
+        print("No rules kept in this project.")
+        return 0
+    print("Rules checked: %d" % len(paths))
+    if args.dry_run:
+        print("Dry run: nothing was changed.")
+
+    git = Git(root)
+    groups = {name: [] for name in ("retired", "flagged", "waiting", "judge", "problems", "fine")}
+    for path in paths:
+        try:
+            group, lines = check_rule(path, root, git, today, args.dry_run)
+        except Exception as problem:  # one record that cannot be read or changed must not stop the others
+            group, lines = "problems", ["- %s (%s)" % (path.stem, path.relative_to(root).as_posix()),
+                                        "  why: %s: %s" % (type(problem).__name__, problem)]
+        groups[group].append(lines)
+
+    headings = [
+        ("retired", "Would retire" if args.dry_run else "Retired"),
+        ("flagged", "Would move to needs-review" if args.dry_run else "Moved to needs-review"),
+        ("waiting", "Already in needs-review"),
+        ("judge", "For Claude to judge"),
+        ("problems", "Problems"),
+    ]
+    for group, heading in headings:
+        if groups[group]:
+            print("\n%s (%d):" % (heading, len(groups[group])))
+            for lines in groups[group]:
+                print("\n".join(lines))
+    if groups["fine"]:
+        print("\nNo change (%d): %s" % (len(groups["fine"]), ", ".join(lines[0] for lines in groups["fine"])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
