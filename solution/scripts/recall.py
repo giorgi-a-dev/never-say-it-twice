@@ -93,8 +93,8 @@ def ending_text(expiration):
     if kind == "branch_merged":
         return "Ends when %s is merged into %s" % (expiration.get("branch", "?"), expiration.get("target", "?"))
     if kind in ("semantic", "human"):
-        who = "judged from the code" if kind == "semantic" else "a person's word"
-        return "Ends when %s (%s)" % (expiration.get("condition", "no condition written"), who)
+        who = "judged from the code" if kind == "semantic" else "on a person's word"
+        return "Ends %s: %s" % (who, expiration.get("condition", "no condition written"))
     return "Ending not known"
 
 
