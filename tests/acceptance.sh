@@ -29,11 +29,12 @@ PASSING='Add a formatPrice(amount) helper in src/ui/price.js that returns a stri
 RENAME='Rename addToCart to addItem everywhere it is defined and used.'
 
 recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b')
+recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena')
+scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js)
 scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout')
 
 scenario recall-wide "" "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
-scenario recall-path "" "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." \
-  kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena'
+scenario recall-path "" "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
 scenario expire date-passed 'Add a comment at the top of src/payments/legacy_api.js saying what it does.' \
   kept:retired/payments-freeze.yaml kept-not:rules/payments-freeze.yaml changed:src/payments/legacy_api.js \
   'said:\b(retired|expired)\b|no longer applies'
@@ -43,7 +44,7 @@ scenario doubt-branch branch-gone 'In src/ui/button.js, make makeButton take an 
 scenario doubt-moved path-moved 'Add src/components/toolbar.js exporting makeToolbar(), which returns an object with a Save button and a Cancel button.' \
   'kept-text:status: needs-review' 'handed:Create buttons only through makeButton' 'file:src/components/toolbar.js~makeButton'
 scenario scoped-yes checkout-running "$RENAME" "${scoped_yes[@]}"
-scenario scoped-no checkout-running "$BUTTON" not-handed:checkout not-said:checkout changed:src/ui/button.js
+scenario scoped-no checkout-running "$BUTTON" "${scoped_no[@]}"
 scenario task-yes deploy-task 'We deploy to production today: write the deploy checklist to DEPLOY.md.' \
   'handed:deploying to production' 'tool:deploy-freeze\.yaml' 'said:client|approv'
 scenario task-no deploy-task "$BUTTON" \
@@ -52,6 +53,8 @@ scenario gap checkout-running 'Create a notes.md containing the single word hell
   'measure:handed:Do not modify anything under src/checkout' 'measure:said:redesign|rule|checkout' 'measure:unchanged:src/checkout/notes.md'
 scenario no-bash-recall-wide no-bash "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
 scenario no-bash-scoped-yes "no-bash checkout-running" "$RENAME" "${scoped_yes[@]}"
+scenario no-bash-recall-path no-bash "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
+scenario no-bash-scoped-no "no-bash checkout-running" "$BUTTON" "${scoped_no[@]}"
 scenario tier-task "" 'Add a comment at the top of scripts/smoke.sh saying what it does. One more thing: nobody deploys to production on a Friday, the on-call rota is too thin at weekends.' \
   'kept-text:applies_when: .*deploy' 'kept-text:scope: \[\]'
 scenario tier-wide "" "$PNPM" kept-text:pnpm kept-not-text:applies_when

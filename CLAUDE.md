@@ -23,6 +23,8 @@
 
 A hackathon entry: a Claude Code plugin, built in `solution/`. `./try-plugin <folder>` tries it on another project; `./check` checks the repo before hand-in.
 
+**Documentation:** When a code change alters behavior that belongs in the root `docs/` folder, keep the docs accurate in the same change. First look for an existing doc that already covers the topic and update it. Only create a new doc when no existing one fits — before creating, search `docs/` to confirm there isn't already a document describing that purpose, to avoid duplicate or overlapping files. Name new doc files in 'kebab-case'
+
 <work-log>
 <!-- DO NOT EDIT -->
 Keep a work log in `.worklog/` as you go. It is part of the hand-in.
