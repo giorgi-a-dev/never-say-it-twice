@@ -30,11 +30,13 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 MET, NOT_MET, CANT_TELL = "met", "not met", "can't tell"
 
-# What the check did with one rule. group: retired, flagged, waiting, judge, problems or fine.
-# why: the proof or the doubt as one text ("" for waiting, judge and fine). lines: the report lines.
+# What the check did with one rule. group: retired, flagged, waiting, judge, problems or fine, or
+# unchecked when check_all ran out of time before it (only when its caller gave it a deadline).
+# why: the proof or the doubt as one text ("" for waiting, judge, fine and unchecked). lines: the report lines.
 Outcome = collections.namedtuple("Outcome", "group id instruction why lines")
 
 
@@ -122,7 +124,14 @@ class Record:
 class Git:
     def __init__(self, folder):
         self.folder = str(folder)
-        self.inside = self.out("rev-parse", "--is-inside-work-tree") == "true"
+        self._inside = None
+
+    @property
+    def inside(self):
+        """Whether the folder is in a git repository; asked only when a rule needs git."""
+        if self._inside is None:
+            self._inside = self.out("rev-parse", "--is-inside-work-tree") == "true"
+        return self._inside
 
     def run(self, *args):
         try:
@@ -380,17 +389,32 @@ def check_rule(path, root, git, today, dry_run):
     return Outcome("fine", record.id, instruction, "", [record.id])
 
 
-def check_all(root, today, dry_run=False):
+def unchecked(path, root):
+    """The Outcome of a rule that was not reached in time: the record is left exactly as it is."""
+    try:
+        record = Record(path)
+        rule_id, instruction = record.id, record.fields.get("instruction", "")
+    except Exception:  # a record that cannot be read is still only named
+        rule_id, instruction = path.stem, ""
+    return Outcome("unchecked", rule_id, instruction, "", ["- %s (%s)" % (rule_id, path.relative_to(root).as_posix())])
+
+
+def check_all(root, today, dry_run=False, deadline=None):
     """Checks every rule kept under root, in file-name order, and returns an Outcome for each.
 
     Gives [] when there is no rules/ folder or it is empty. One record that cannot be read or
-    changed becomes a "problems" outcome and does not stop the others.
+    changed becomes a "problems" outcome and does not stop the others. deadline, a time.monotonic()
+    value, is looked at before each rule: from then on each rule is left as it is and comes back
+    as "unchecked". Without one (the command line), every rule is checked however long it takes.
     """
     rules = root / ".project-memory" / "rules"
     paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
     git = Git(root) if paths else None
     outcomes = []
     for path in paths:
+        if deadline is not None and time.monotonic() >= deadline:
+            outcomes.append(unchecked(path, root))
+            continue
         try:
             outcomes.append(check_rule(path, root, git, today, dry_run))
         except Exception as problem:  # one record that cannot be read or changed must not stop the others

@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 try:
     import yaml  # only for one cross-check; the script itself must not need it
@@ -778,6 +780,22 @@ class CheckAllTest(unittest.TestCase):
 
     def test_check_all_without_a_store_is_empty(self):
         self.assertEqual(self.check_rules.check_all(Shop(self).dir, self.TODAY), [])
+
+    def test_check_all_past_its_deadline_leaves_every_rule_as_it_is(self):
+        shop = self.three_rules()
+        before = self.everything_under_memory(shop)
+        out = self.check_rules.check_all(shop.dir, self.TODAY, deadline=time.monotonic() - 1)
+        self.assertEqual([(o.group, o.id) for o in out], [
+            ("unchecked", "package-manager"), ("unchecked", "payments-freeze"), ("unchecked", "pricing-freeze")])
+        self.assertEqual(out[1].instruction, "Do not modify anything under src/checkout.")
+        self.assertEqual(self.everything_under_memory(shop), before)
+
+    def test_check_all_checks_until_its_deadline(self):
+        shop = self.three_rules()
+        clock = iter([0, 0, 100, 100, 100])
+        with unittest.mock.patch.object(self.check_rules.time, "monotonic", lambda: next(clock)):
+            out = self.check_rules.check_all(shop.dir, self.TODAY, deadline=50)
+        self.assertEqual([o.group for o in out], ["fine", "retired", "unchecked"])
 
 
 if __name__ == "__main__":

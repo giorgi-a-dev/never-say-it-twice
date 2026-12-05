@@ -201,6 +201,18 @@ class RecallTest(unittest.TestCase):
             self.assertIn("rule-%02d" % number, text)
             self.assertIn("Why %02d." % number, text)
 
+    def test_changes_text_counts_the_rules_not_checked(self):
+        unchecked = [Outcome("unchecked", "a", "A.", "", []), Outcome("unchecked", "b", "B.", "", [])]
+        for resumed in (False, True):
+            text = recall.changes_text(unchecked + [Outcome("fine", "c", "C.", "", [])], resumed=resumed)
+            self.assertIn("2 rules were not checked", text)
+            self.assertIn("still apply as recorded", text)
+            self.assertNotIn("Retired", text)
+            text = recall.changes_text(unchecked[:1] + [
+                Outcome("retired", "d", "D.", "The date 2026-11-30 was reached.", [])], resumed=resumed)
+            self.assertIn("1 rule was not checked", text)
+            self.assertIn("Retired d", text)
+
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]
         self.assertEqual(recall.changes_text(outcomes), "")

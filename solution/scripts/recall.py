@@ -138,9 +138,10 @@ def rule_text(rule, reasons=True, instruction_only=False):
 
 
 def changes_text(outcomes, resumed=False):
-    """What the check changed, as text for Claude. "" when it retired or flagged nothing.
+    """What the check changed, as text for Claude. "" when it retired, flagged and skipped nothing.
 
-    When a rule was retired, a last line asks Claude to tell the person, and in what form.
+    When rules were not checked in time, a line counts them. When a rule was retired, a last line
+    asks Claude to tell the person, and in what form.
     Never longer than CAP: first the instructions of retired rules are left out, then only as
     many changes as fit are listed, with a line saying where the others are."""
     def lines(instructions):
@@ -158,13 +159,17 @@ def changes_text(outcomes, resumed=False):
 
     heading = "Since this session began:" if resumed else "Since the last session:"
     tell = []
+    unchecked = len([outcome for outcome in outcomes if outcome.group == "unchecked"])
+    if unchecked:
+        tell.append("- %d %s not checked this time, for lack of time; %s still apply as recorded." % (
+            unchecked, "rule was" if unchecked == 1 else "rules were", "it" if unchecked == 1 else "they"))
     if any(outcome.group == "retired" for outcome in outcomes):
-        tell = ["The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
-                "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\""
-                % ("next" if resumed else "first")]
+        tell.append("The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
+                    "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\""
+                    % ("next" if resumed else "first"))
     for instructions in (True, False):
         found = lines(instructions)
-        if not found:
+        if not found and not unchecked:
             return ""
         text = "\n".join([heading] + found + tell)
         if len(text) <= CAP:

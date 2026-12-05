@@ -29,7 +29,9 @@ import sys
 import tempfile
 import time
 
+STARTED = time.monotonic()
 STALE_DAYS = 7
+CHECK_SECONDS = 12  # the check's share of session start; hooks.json gives the hook 30 seconds in all
 
 
 def read_input():
@@ -156,7 +158,7 @@ def answer(event, data):
             except OSError:
                 pass
         try:
-            outcomes = check_all(root, datetime.date.today())
+            outcomes = check_all(root, datetime.date.today(), deadline=STARTED + CHECK_SECONDS)
         except Exception:  # without the check, the rules are still loaded
             outcomes = []
         if resumed:

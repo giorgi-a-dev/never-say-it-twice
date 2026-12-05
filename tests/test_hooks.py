@@ -14,6 +14,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import time
 import unittest
 
 from test_check_rules import ENV, REPO, Shop
@@ -118,6 +119,24 @@ class HookTest(unittest.TestCase):
         done = self.start(shop)
         self.assertTrue(done.stdout.startswith("Project memory:"))
         self.assertFalse((shop.dir / ".project-memory").exists())
+
+    def test_a_slow_check_still_lets_session_start_print(self):
+        # Eight rules that end on a merge, each costing several git calls, with git made slow: checked
+        # to the end, they take longer than the hook's timeout.
+        shop = self.shop(PNPM, *[CHECKOUT.replace("id: checkout-freeze", "id: freeze-%d" % number) for number in range(8)])
+        before = {path.name: path.read_bytes() for path in shop.rules.iterdir()}
+        slow = shop.tmp / "slow-bin"
+        slow.mkdir()
+        (slow / "git").write_text("#!/bin/sh\nsleep 0.5\nexec %s \"$@\"\n" % shutil.which("git"))
+        (slow / "git").chmod(0o755)
+        began = time.monotonic()
+        done = self.start(shop, env={"PATH": "%s:%s" % (slow, os.environ["PATH"])})
+        took = time.monotonic() - began
+        self.assertLess(took, 25, "the hook's own timeout is 30 s")
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+        self.assertIn("were not checked", done.stdout)
+        self.assertIn("still apply as recorded", done.stdout)
+        self.assertEqual({path.name: path.read_bytes() for path in shop.rules.iterdir()}, before)
 
     def test_resume_prints_only_what_changed(self):
         shop = self.shop(PNPM)
