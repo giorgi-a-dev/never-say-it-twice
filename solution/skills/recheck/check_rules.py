@@ -22,6 +22,7 @@ exits 0 when it ran, also when rules changed, and 1 when it was called wrongly (
 a hook reads as "block").
 """
 import argparse
+import collections
 import datetime
 import glob
 import os
@@ -31,6 +32,10 @@ import subprocess
 import sys
 
 MET, NOT_MET, CANT_TELL = "met", "not met", "can't tell"
+
+# What the check did with one rule. group: retired, flagged, waiting, judge, problems or fine.
+# why: the proof or the doubt as one text ("" for waiting, judge and fine). lines: the report lines.
+Outcome = collections.namedtuple("Outcome", "group id instruction why lines")
 
 
 # --- Reading a record -------------------------------------------------------------------------
@@ -306,21 +311,28 @@ def flag(record, why):
 # --- One rule, then all of them ---------------------------------------------------------------
 
 def check_rule(path, root, git, today, dry_run):
-    """Checks one record, applies what is conclusive, and returns (group, lines for the report)."""
+    """Checks one record, applies what is conclusive, and returns what it did as an Outcome."""
     record = Record(path)
     shown = path.relative_to(root).as_posix()
     lines = ["- %s (%s)" % (record.id, shown)]
-    if record.fields.get("instruction"):
-        lines.append("  rule: %s" % record.fields["instruction"])
+    instruction = record.fields.get("instruction", "")
+    if instruction:
+        lines.append("  rule: %s" % instruction)
+
+    def outcome(group, why, more):
+        return Outcome(group, record.id, instruction, why, lines + more)
+
     if record.status_at is None:
-        return "problems", lines + ["  why: It has no status line, so it was left as it is."]
+        why = "It has no status line, so it was left as it is."
+        return outcome("problems", why, ["  why: %s" % why])
     retired_folder = root / ".project-memory" / "retired"
 
     if record.status == "retired":
         if not dry_run:
             retired_folder.mkdir(parents=True, exist_ok=True)
             path.replace(free_place(retired_folder, path.name, today))
-        return "retired", lines + ["  why: It was already marked retired, and only moved out of rules/."]
+        why = "It was already marked retired, and only moved out of rules/."
+        return outcome("retired", why, ["  why: %s" % why])
 
     kind = record.expiration.get("type", "")
     if kind == "date":
@@ -336,7 +348,7 @@ def check_rule(path, root, git, today, dry_run):
         if not dry_run:
             place = retire(record, retired_folder, today, detail)
             lines.append("  now in: %s" % place.relative_to(root).as_posix())
-        return "retired", lines + ["  why: %s" % detail]
+        return outcome("retired", detail, ["  why: %s" % detail])
 
     doubts = [detail] if verdict == CANT_TELL else []
     gone = missing_paths(root, record.scope)
@@ -356,14 +368,34 @@ def check_rule(path, root, git, today, dry_run):
     if record.status == "needs-review":
         lines.append("  stored reason: %s" % record.fields.get("review_reason", "(none written)"))
         lines.append("  now: %s" % (" ".join(doubts) or "The plain checks find nothing wrong."))
-        return "waiting", lines + facts
+        return outcome("waiting", "", facts)
     if doubts:
         if not dry_run:
             flag(record, " ".join(doubts))
-        return "flagged", lines + ["  why: %s" % " ".join(doubts)] + facts
+        return outcome("flagged", " ".join(doubts), ["  why: %s" % " ".join(doubts)] + facts)
     if facts:
-        return "judge", lines + facts
-    return "fine", [record.id]
+        return outcome("judge", "", facts)
+    return Outcome("fine", record.id, instruction, "", [record.id])
+
+
+def check_all(root, today, dry_run=False):
+    """Checks every rule kept under root, in file-name order, and returns an Outcome for each.
+
+    Gives [] when there is no rules/ folder or it is empty. One record that cannot be read or
+    changed becomes a "problems" outcome and does not stop the others.
+    """
+    rules = root / ".project-memory" / "rules"
+    paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
+    git = Git(root) if paths else None
+    outcomes = []
+    for path in paths:
+        try:
+            outcomes.append(check_rule(path, root, git, today, dry_run))
+        except Exception as problem:  # one record that cannot be read or changed must not stop the others
+            why = "%s: %s" % (type(problem).__name__, problem)
+            outcomes.append(Outcome("problems", path.stem, "", why, [
+                "- %s (%s)" % (path.stem, path.relative_to(root).as_posix()), "  why: %s" % why]))
+    return outcomes
 
 
 def find_project(start):
@@ -400,26 +432,19 @@ def main():
 
     today = args.today or datetime.date.today()
     root = find_project(args.folder)
-    rules = root / ".project-memory" / "rules"
-    paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
     print("Project folder: %s" % root)
     print("Today: %s" % today.isoformat())
-    if not paths:
+    outcomes = check_all(root, today, args.dry_run)
+    if not outcomes:
         print("No rules kept in this project.")
         return 0
-    print("Rules checked: %d" % len(paths))
+    print("Rules checked: %d" % len(outcomes))
     if args.dry_run:
         print("Dry run: nothing was changed.")
 
-    git = Git(root)
     groups = {name: [] for name in ("retired", "flagged", "waiting", "judge", "problems", "fine")}
-    for path in paths:
-        try:
-            group, lines = check_rule(path, root, git, today, args.dry_run)
-        except Exception as problem:  # one record that cannot be read or changed must not stop the others
-            group, lines = "problems", ["- %s (%s)" % (path.stem, path.relative_to(root).as_posix()),
-                                        "  why: %s: %s" % (type(problem).__name__, problem)]
-        groups[group].append(lines)
+    for outcome in outcomes:
+        groups[outcome.group].append(outcome.lines)
 
     headings = [
         ("retired", "Would retire" if args.dry_run else "Retired"),

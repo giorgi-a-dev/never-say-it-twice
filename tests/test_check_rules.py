@@ -7,6 +7,8 @@ Each test builds the throwaway shop project from make-fixture.sh, puts records i
 .project-memory/, changes the project the way the test name says, runs the script as a
 separate process and looks at what it left on disk and what it printed. No model is involved.
 """
+import datetime
+import importlib.util
 import os
 import pathlib
 import re
@@ -729,6 +731,53 @@ class LoaderTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("--no-such-option", done.stdout)
         self.assertIn("The check did not finish", done.stdout)
+
+
+class CheckAllTest(unittest.TestCase):
+    """check_all gives callers what the check did as data, the way main() prints it."""
+
+    TODAY = datetime.date(2026, 12, 5)
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("check_rules", SCRIPT)
+        cls.check_rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.check_rules)
+
+    def three_rules(self):
+        shop = Shop(self)
+        shop.keep("payments-freeze", freeze("payments-freeze", "type: date\ndate: 2026-11-30"))
+        shop.keep("pricing-freeze", freeze("pricing-freeze", "type: branch_merged\nbranch: feature/gone\ntarget: main"))
+        shop.keep("package-manager", freeze("package-manager", "type: none"))
+        return shop
+
+    def everything_under_memory(self, shop):
+        memory = shop.dir / ".project-memory"
+        return {p.relative_to(memory).as_posix(): p.read_bytes() for p in sorted(memory.rglob("*")) if p.is_file()}
+
+    def test_check_all_returns_what_it_did(self):
+        shop = self.three_rules()
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY)}
+        self.assertEqual(out["payments-freeze"].group, "retired")
+        self.assertIn("2026-11-30", out["payments-freeze"].why)
+        self.assertEqual(out["payments-freeze"].instruction, "Do not modify anything under src/checkout.")
+        self.assertEqual(out["pricing-freeze"].group, "flagged")
+        self.assertIn("feature/gone", out["pricing-freeze"].why)
+        self.assertEqual((out["package-manager"].group, out["package-manager"].why), ("fine", ""))
+        self.assertTrue((shop.retired / "payments-freeze.yaml").exists())
+
+    def test_check_all_dry_run_changes_nothing(self):
+        shop = self.three_rules()
+        before = self.everything_under_memory(shop)
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY, dry_run=True)}
+        self.assertEqual(out["payments-freeze"].group, "retired")
+        self.assertEqual(out["pricing-freeze"].group, "flagged")
+        self.assertEqual(out["package-manager"].group, "fine")
+        self.assertEqual(self.everything_under_memory(shop), before)
+        self.assertFalse(shop.retired.exists() and any(shop.retired.iterdir()))
+
+    def test_check_all_without_a_store_is_empty(self):
+        self.assertEqual(self.check_rules.check_all(Shop(self).dir, self.TODAY), [])
 
 
 if __name__ == "__main__":
