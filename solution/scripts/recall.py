@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""recall.py start [project folder] [--check] [--today YYYY-MM-DD] [--helper]
+
+Brings the rules kept in .project-memory/rules/ back at the start of a session. It reads the
+records, sorts each rule into a tier, and prints the text Claude is given:
+
+  - project:  no scope and no "applies_when" line. Printed in full.
+  - task:     no scope, and an "applies_when" phrase. Listed by phrase and file only.
+  - path:     a scope. Not printed here; it is handed over when Claude works in that place.
+  - doubt:    a scope with a path that is gone, so nothing can trigger it by touch. Printed in
+              full, like a project rule, until someone settles it.
+
+With --check, the plain checks of the recheck skill run first (check_rules.py, from the recheck
+skill's folder), so a rule that is over is retired before the text is made, and what the check
+changed is added at the end. --helper leaves that part out: a helper agent does not need it.
+
+The text never passes CAP characters. It reads only: it writes nothing itself, and with --check
+only check_rules.py writes, under .project-memory/. It needs Python 3.7 or newer and no extra
+packages. It exits 0 when it ran and 1 when it was called wrongly (never 2, which a hook reads
+as "block").
+"""
+import argparse
+import datetime
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "recheck"))
+from check_rules import Record, check_all, find_project, missing_paths  # noqa: E402
+
+CAP = 9000
+RULES = ".project-memory/rules"
+
+AWARENESS = (
+    "Project memory: rules for this project are kept in %s/.\n"
+    "Rules for a folder are handed to you when you work there. To keep a new rule or\n"
+    "check the kept ones, use the remember and recheck skills." % RULES)
+
+ENDING_NOTE = ("A rule that ends on the code or on a person's word: when your work falls under it,\n"
+               "look at the code or ask the person one line. Otherwise say nothing about it.")
+
+
+# --- Reading the rules ------------------------------------------------------------------------
+
+class Rule:
+    """One kept rule, as plain attributes."""
+
+    def __init__(self, root, record):
+        get = record.fields.get
+        self.id = record.id
+        self.file = record.path.relative_to(root).as_posix()
+        self.instruction = get("instruction", "")
+        self.reason = get("reason", "")
+        self.author = get("author", "")
+        self.created = get("created", "")
+        self.status = record.status
+        self.review_reason = get("review_reason", "")
+        self.scope = list(record.scope)
+        self.applies_when = get("applies_when", "")
+        self.expiration = dict(record.expiration)
+        if self.scope:
+            self.tier = "doubt" if missing_paths(root, self.scope) else "path"
+        else:
+            self.tier = "task" if self.applies_when else "project"
+
+
+def load(root):
+    """(rules, unreadable): the rules that apply, sorted by id, and the files that could not be read."""
+    root = pathlib.Path(root)
+    folder = root / ".project-memory" / "rules"
+    rules, unreadable = [], []
+    for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
+        try:
+            record = Record(path)
+            if record.status == "retired":
+                continue
+            if not record.fields.get("instruction"):
+                raise ValueError("no instruction")
+            rules.append(Rule(root, record))
+        except Exception:  # one record that cannot be read must not stop the others
+            unreadable.append(path.name)
+    rules.sort(key=lambda rule: rule.id)
+    return rules, unreadable
+
+
+# --- The text ---------------------------------------------------------------------------------
+
+def ending_text(expiration):
+    kind = expiration.get("type", "")
+    if kind == "none":
+        return "No ending"
+    if kind == "date":
+        return "Ends on %s" % (expiration.get("date") or "a day that is not written")
+    if kind == "branch_merged":
+        return "Ends when %s is merged into %s" % (expiration.get("branch", "?"), expiration.get("target", "?"))
+    if kind in ("semantic", "human"):
+        who = "judged from the code" if kind == "semantic" else "a person's word"
+        return "Ends when %s (%s)" % (expiration.get("condition", "no condition written"), who)
+    return "Ending not known"
+
+
+def rule_text(rule, reasons=True):
+    """The rule as lines: the instruction, and with reasons also why, who and when, the ending and more."""
+    line = "- " + rule.instruction
+    if not reasons:
+        return line
+    if rule.reason and rule.reason != "not given":
+        line += " Why: " + rule.reason
+    who = ", ".join(part for part in (rule.author, rule.created) if part)
+    facts = [ending_text(rule.expiration)]
+    if rule.scope:
+        facts.append("Scope: " + ", ".join(rule.scope))
+    if rule.applies_when:
+        facts.append("For: " + rule.applies_when)
+    lines = [line, "  (%s.)" % ". ".join(([who] if who else []) + facts)]
+    if rule.status == "needs-review":
+        lines.append("  Needs review: " + (rule.review_reason or "no reason written"))
+    return "\n".join(lines)
+
+
+def changes_text(outcomes, resumed=False):
+    """What the check changed, as text for Claude. "" when it retired or flagged nothing."""
+    lines = []
+    for outcome in outcomes:
+        if outcome.group == "retired":
+            line = "- Retired %s (%s): %s" % (outcome.id, outcome.instruction, outcome.why)
+            if resumed:
+                line += " It no longer applies."
+            lines.append(line + " Tell the person in one line.")
+        elif outcome.group == "flagged":
+            lines.append("- %s is in doubt: %s It still applies." % (outcome.id, outcome.why))
+    if not lines:
+        return ""
+    heading = "Since this session began:" if resumed else "Since the last session:"
+    return "\n".join([heading] + lines)
+
+
+def start_text(root, changes="", helper=False):
+    """The session-start text, never longer than CAP."""
+    rules, unreadable = load(root)
+    shown = [rule for rule in rules if rule.tier in ("project", "doubt")]
+    tasks = [rule for rule in rules if rule.tier == "task"]
+    note = any(rule.expiration.get("type") in ("semantic", "human") or rule.status == "needs-review"
+               for rule in shown + tasks)
+
+    def build(render, count):
+        """The text with the first count shown rules, and a line for the others."""
+        parts = [AWARENESS]
+        for tier, heading in (("project", "Project-wide:"), ("doubt", "In doubt, still applies:")):
+            lines = [render(rule) for rule in shown[:count] if rule.tier == tier]
+            if lines:
+                parts.append("\n".join([heading] + lines))
+        if count < len(shown):
+            parts.append("... and %d more rules in %s/. Read them there." % (len(shown) - count, RULES))
+        if tasks:
+            parts.append("\n".join(["Read the record before you start a task like these:"] + [
+                "- %s -> %s" % (rule.applies_when, rule.file) for rule in tasks]))
+        if note:
+            parts.append(ENDING_NOTE)
+        if unreadable:
+            parts.append("Could not be read: " + ", ".join(unreadable))
+        if changes and not helper:
+            parts.append(changes)
+        return "\n\n".join(parts)
+
+    for render in (rule_text, lambda rule: rule_text(rule, reasons=False)):
+        text = build(render, len(shown))
+        if len(text) <= CAP:
+            return text
+    plain = lambda rule: rule_text(rule, reasons=False)  # noqa: E731
+    for count in range(len(shown) - 1, -1, -1):
+        text = build(plain, count)
+        if len(text) <= CAP:
+            return text
+    return text[:CAP]
+
+
+# --- The command line -------------------------------------------------------------------------
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write("%s: %s\n" % (self.prog, message))
+        sys.exit(1)
+
+
+def a_day(text):
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a date like 2026-12-05: %r" % text)
+
+
+def main():
+    parser = Arguments(prog="recall.py", description="Brings the kept project rules back. See the top of this file.")
+    commands = parser.add_subparsers(dest="command", metavar="start")
+    commands.required = True
+    start = commands.add_parser("start", help="print the text for the start of a session")
+    start.add_argument("folder", nargs="?", default="", help="a folder in the project (default: the current one)")
+    start.add_argument("--check", action="store_true", help="run the plain checks first and report what they changed")
+    start.add_argument("--today", type=a_day, default=None, help="check as if it were this day (YYYY-MM-DD)")
+    start.add_argument("--helper", action="store_true", help="leave out what the check changed")
+    args = parser.parse_args()
+
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    root = find_project(args.folder)
+    changes = ""
+    if args.check:
+        changes = changes_text(check_all(root, args.today or datetime.date.today()))
+    print(start_text(root, changes, args.helper))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
