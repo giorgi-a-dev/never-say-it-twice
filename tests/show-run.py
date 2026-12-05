@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """show-run.py <out dir>: prints a short summary of one scenario run.
 
-Reads the transcript saved by run-scenario.sh and shows the tools Claude used,
-its final answer, and what was kept in .project-memory/.
+Reads the transcript saved by run-scenario.sh and shows, in order, the tools Claude used,
+what the hooks handed to it (HOOK lines) and where a new session began, then its final
+answers and what was kept in .project-memory/.
 """
-import json
 import pathlib
 import sys
 
+from expect import events, hook_text, is_fresh, tool_lines
+
 out = pathlib.Path(sys.argv[1])
 tools, finals = [], []
-for line in (out / "transcript.jsonl").read_text(errors="replace").splitlines():
-    try:
-        event = json.loads(line)
-    except ValueError:
-        continue
-    if event.get("type") == "assistant":
-        for block in event.get("message", {}).get("content", []):
-            if block.get("type") == "tool_use":
-                arg = block.get("input", {})
-                detail = arg.get("skill") or arg.get("command") or arg.get("file_path") or arg.get("pattern") or ""
-                tools.append(f"{block.get('name')}: {str(detail)[:110]}")
+for event in events(out):
+    if is_fresh(event):
+        tools.append("(new session)")
+    elif hook_text(event):
+        tools.append(f"HOOK {event.get('hook_name')}: {hook_text(event)[:200]}")
+    elif event.get("type") == "assistant":
+        for line in tool_lines(event):
+            name, _, detail = line.partition(": ")
+            tools.append(f"{name}: {detail[:110]}")
     elif event.get("type") == "result":
         finals.append(event.get("result") or "")
         tools.append("(end of turn)")
