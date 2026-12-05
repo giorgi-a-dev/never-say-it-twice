@@ -52,8 +52,19 @@ expiration:
 - `instruction`: one sentence Claude can act on.
 - `reason`: the why, in the person's words. When they gave none, write `not given` and ask for it in one line at the end of the reply.
 - `scope`: the folders or files it applies to. `scope: []` means the whole project.
+- `applies_when`: optional, one line right after `scope`, for a rule about an occasional activity (see "Where it applies"). The example has none, because its rule is about a place.
 - `author`: Author from Facts. `created`: Today from Facts.
 - `status`: `active`.
+
+## Where it applies
+
+| The remark is about | Write |
+|---|---|
+| A place in the code ("under src/checkout", "that file") | `scope:` with the paths. No `applies_when`. |
+| An occasional activity most sessions never do ("when deploying", "before a release", "when migrating the database") | `scope: []` and `applies_when:` with the activity as a short phrase that completes "this rule is for …", for example `applies_when: deploying to production` |
+| Anything everyday work runs into (which package manager, how tests are run, how commits are written, how money is stored) | `scope: []`. No `applies_when`. |
+
+Write `applies_when` only when the remark is about an occasional activity that most sessions never do. In doubt, leave `applies_when` out: the rule stays project-wide. A rule with it is brought up only for that activity, so one wrongly given it can be missed; a rule without it is known in every session and costs one line.
 
 ## Expiration
 
@@ -77,7 +88,7 @@ Choosing the branch for `branch_merged`:
 
 Read them in Facts before writing.
 
-- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`. One topic has one record.
+- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. One topic has one record.
 - **Its condition is met, or the person ends it:** set `status: retired`, add `retired: <Today>` and `retired_reason: <what the person said>` after `status`, and move the file to `.project-memory/retired/`.
 - **Already says the same:** leave it.
 
