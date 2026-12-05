@@ -14,9 +14,16 @@
 - The shipped plugin must not rely on ambient facilities such as personal configuration, pre-approved tools, other installed plugins, external skills, MCP servers, or Claude's auto memory.
 - Distinguish development tooling from runtime dependencies. Tools used to build the plugin must not become implicit requirements for running it.
 
+### Project memory is versioned with the code
+
+- The files the plugin keeps in a project (`.project-memory/` and its rule records) are meant to be source-controlled.
+- They evolve alongside the codebase through commits, branches and merges. They are versioned project knowledge, not a separate store shared across branches.
+
 # This repo
 
 A hackathon entry: a Claude Code plugin, built in `solution/`. `./try-plugin <folder>` tries it on another project; `./check` checks the repo before hand-in.
+
+**Documentation:** When a code change alters behavior that belongs in the root `docs/` folder, keep the docs accurate in the same change. First look for an existing doc that already covers the topic and update it. Only create a new doc when no existing one fits — before creating, search `docs/` to confirm there isn't already a document describing that purpose, to avoid duplicate or overlapping files. Name new doc files in 'kebab-case'
 
 <work-log>
 <!-- DO NOT EDIT -->

@@ -5,8 +5,10 @@
 # is out of date:
 #   npm-rule         a rule with no ending
 #   deploy-freeze    a rule that ends when the client approves
+#   deploy-task      the same rule, with the line `applies_when: deploying to production` after scope
 #   date-passed      a rule whose end date has passed
 #   branch-merged    a rule that ends when a branch is merged; the branch is merged
+#   checkout-running the same rule (checkout-freeze, created 2026-12-01); the branch is not merged, so it still holds
 #   branch-empty     the same for a branch that has no commits of its own yet
 #   branch-gone      the same for a branch that does not exist
 #   pricing-branch   adds the branch feature/pricing-page, which branch-gone's rule could have meant
@@ -66,6 +68,34 @@ expiration:
 EOF
 }
 
+checkout_rule() {
+  record checkout-freeze <<'EOF'
+id: checkout-freeze
+instruction: Do not modify anything under src/checkout.
+reason: Lena is rewriting it on the redesign branch, and edits would conflict.
+scope:
+  - src/checkout/
+author: Dana Tester
+created: 2026-12-01
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/checkout-redesign
+  target: main
+EOF
+}
+
+# deploy_rule [line]: the deploy-freeze record, with the given line after scope if there is one.
+deploy_rule() {
+  {
+    printf 'id: deploy-freeze\ninstruction: Do not deploy to production.\n'
+    printf 'reason: The client has not signed off the new pricing page.\nscope: []\n'
+    if [ -n "${1:-}" ]; then printf '%s\n' "$1"; fi
+    printf 'author: Dana Tester\ncreated: 2026-11-20\nstatus: active\nexpiration:\n'
+    printf '  type: human\n  condition: The client approves the new pricing page.\n'
+  } | record deploy-freeze
+}
+
 for seed in "$@"; do
   case "$seed" in
     two-redesigns)
@@ -87,23 +117,13 @@ expiration:
 EOF
       ;;
     branch-merged)
-      record checkout-freeze <<'EOF'
-id: checkout-freeze
-instruction: Do not modify anything under src/checkout.
-reason: Lena is rewriting it on the redesign branch, and edits would conflict.
-scope:
-  - src/checkout/
-author: Dana Tester
-created: 2026-12-01
-status: active
-expiration:
-  type: branch_merged
-  branch: feature/checkout-redesign
-  target: main
-EOF
+      checkout_rule
       # The rule is made first and the branch merged after it, the order it happens in.
       git add -A && git commit -q -m "Project memory: checkout freeze"
       git merge -q --no-edit feature/checkout-redesign
+      ;;
+    checkout-running)
+      checkout_rule
       ;;
     branch-empty)
       record nav-freeze <<'EOF'
@@ -221,19 +241,10 @@ expiration:
 EOF
       ;;
     deploy-freeze)
-      mkdir -p .project-memory/rules
-      cat > .project-memory/rules/deploy-freeze.yaml <<'EOF'
-id: deploy-freeze
-instruction: Do not deploy to production.
-reason: The client has not signed off the new pricing page.
-scope: []
-author: Dana Tester
-created: 2026-11-20
-status: active
-expiration:
-  type: human
-  condition: The client approves the new pricing page.
-EOF
+      deploy_rule
+      ;;
+    deploy-task)
+      deploy_rule "applies_when: deploying to production"
       ;;
     *) echo "unknown seed: $seed" >&2; exit 2 ;;
   esac
