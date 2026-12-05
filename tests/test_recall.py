@@ -250,6 +250,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(recall.fixed_start("src/checkout/**/*.js"), "src/checkout")
         self.assertEqual(recall.fixed_start("**/*.js"), "")
         self.assertEqual(recall.fixed_start("src/ui/button.js"), "src/ui/button.js")
+        self.assertEqual(recall.fixed_start("src/checkout/"), "src/checkout")
 
     def test_file_under_a_folder_scope(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
@@ -335,6 +336,37 @@ class ScopeTest(unittest.TestCase):
         for fact in ("Instruction of checkout.", "Reason of checkout.", "src/checkout/"):
             self.assertIn(fact, text)
         self.assertEqual(recall.handover_text([], heading), "")
+
+    def test_a_long_handover_stays_under_the_cap(self):
+        shop = Shop(self)
+        for number in range(150):
+            name = "rule-%03d" % number
+            shop.keep(name, rule(name, scope=self.CHECKOUT, instruction="Instruction %s " % name + "y" * 60,
+                                 reason="REASON " + "x" * 300))
+        rules = recall.rules_for_paths(shop.dir, ["src/checkout/cart.js"])
+        self.assertEqual(len(rules), 150)
+        heading = "Project rules for where you are working:"
+        text = recall.handover_text(rules, heading)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertTrue(text.startswith(heading))
+        self.assertNotIn("REASON", text)
+        self.assertIn("Instruction rule-000", text)
+        self.assertIn("more rules", text)
+        self.assertIn(".project-memory/rules/", text)
+
+    def test_a_handover_first_drops_only_the_reasons(self):
+        shop = Shop(self)
+        for number in range(30):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, scope=self.CHECKOUT, instruction="Instruction %s." % name,
+                                 reason="REASON " + "x" * 300))
+        text = recall.handover_text(recall.rules_for_paths(shop.dir, ["src/checkout/cart.js"]), "Heading:")
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertNotIn("REASON", text)
+        self.assertNotIn("more rules", text)
+        self.assertIn("Dana Tester", text)
+        for number in range(30):
+            self.assertIn("Instruction rule-%02d." % number, text)
 
     def test_paths_and_text_on_the_command_line(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))

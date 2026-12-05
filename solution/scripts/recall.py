@@ -204,13 +204,15 @@ def clean_entry(entry):
 
 
 def fixed_start(pattern):
-    """The path segments before the first one with * ? or [ in it, joined with /. "" when the first has one."""
+    """The path segments before the first one with * ? or [ in it, joined with /, without a trailing /.
+
+    "" when the first segment has one."""
     start = []
     for segment in pattern.split("/"):
         if is_pattern(segment):
             break
         start.append(segment)
-    return "/".join(start)
+    return "/".join(start).rstrip("/")
 
 
 def holds(entry, relative):
@@ -257,10 +259,24 @@ def rules_for_text(root, text):
 
 
 def handover_text(rules, heading):
-    """The heading and the rules, or "" when there are none."""
+    """The heading and the rules, or "" when there are none. Never longer than CAP.
+
+    It is cut the way the start text is: first the full rules, then without the reasons, then
+    the instructions only, as many as fit, with a line pointing to the others."""
     if not rules:
         return ""
-    return "\n".join([heading] + [rule_text(rule) for rule in rules])
+    for render in (rule_text, lambda rule: rule_text(rule, reasons=False)):
+        text = "\n".join([heading] + [render(rule) for rule in rules])
+        if len(text) <= CAP:
+            return text
+    for count in range(len(rules), -1, -1):
+        lines = [heading] + [rule_text(rule, instruction_only=True) for rule in rules[:count]]
+        if count < len(rules):
+            lines.append("... and %d more rules for this place in %s/. Read them there." % (len(rules) - count, RULES))
+        text = "\n".join(lines)
+        if len(text) <= CAP:
+            return text
+    return text[:CAP]  # only reached when the heading alone passes CAP
 
 
 # --- The command line -------------------------------------------------------------------------
