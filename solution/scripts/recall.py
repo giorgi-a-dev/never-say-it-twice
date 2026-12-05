@@ -36,10 +36,14 @@ from check_rules import Record, check_all, find_project, missing_paths  # noqa: 
 CAP = 9000
 RULES = ".project-memory/rules"
 
-AWARENESS = (
-    "Project memory: rules for this project are kept in %s/.\n"
-    "Rules for a folder are handed to you when you work there. To keep a new rule or\n"
-    "check the kept ones, use the remember and recheck skills." % RULES)
+# The last part of every start text. It names no folder: rules reach Claude by the routes, not by
+# Claude looking through the store (see docs/how-the-plugin-works.md).
+CLOSING = (
+    "Directory-specific rules will be provided automatically when you work with relevant files.\n"
+    "Do not look through the project memory store for rules yourself: each rule reaches you when it applies.\n"
+    "To keep a new rule or check the kept ones, use the remember and recheck skills.")
+
+TASKS = "Available task-specific rules (read the record before you start a task like these):"
 
 ENDING_NOTE = ("A rule that ends on the code or on a person's word: when your work falls under it,\n"
                "look at the code or ask the person one line. Otherwise say nothing about it.")
@@ -176,8 +180,7 @@ def changes_text(outcomes, resumed=False):
         if len(text) <= CAP:
             return text
     for count in range(len(found) - 1, -1, -1):
-        more = ("... and %d more changes: the retired rules are in .project-memory/retired/, the ones in doubt "
-                "are marked needs-review in %s/." % (len(found) - count, RULES))
+        more = "... and %d more changes." % (len(found) - count)
         text = "\n".join([heading] + found[:count] + [more] + tell)
         if len(text) <= CAP:
             return text
@@ -192,24 +195,26 @@ def start_text(root, changes="", helper=False):
     note = any(rule.expiration.get("type") in ("semantic", "human") or rule.status == "needs-review"
                for rule in shown + tasks)
 
-    def build(render, count, shown=shown):
-        """The text with the first count shown rules, and a line for the others."""
-        parts = [AWARENESS]
-        for tier, heading in (("project", "Project-wide:"), ("doubt", "In doubt, still applies:")):
+    def build(render, count, shown=shown, named=True):
+        """The text with the first count shown rules, and a line for the others: naming their
+        records, or (named=False, when even the names do not fit) only where they are."""
+        parts = []
+        for tier, heading in (("project", "Project-wide rules:"), ("doubt", "In doubt, still applies:")):
             lines = [render(rule) for rule in shown[:count] if rule.tier == tier]
             if lines:
                 parts.append("\n".join([heading] + lines))
         if count < len(shown):
-            parts.append("... and %d more rules in %s/. Read them there." % (len(shown) - count, RULES))
+            parts.append(left_out(shown[count:], "rules not shown", named))
         if tasks:
-            parts.append("\n".join(["Read the record before you start a task like these:"] + [
-                "- %s -> %s" % (rule.applies_when, rule.file) for rule in tasks]))
+            parts.append("\n".join([TASKS] + [
+                "- %s \u2192 %s" % (rule.applies_when, rule.file) for rule in tasks]))
         if note:
             parts.append(ENDING_NOTE)
         if unreadable:
             parts.append("Could not be read: " + ", ".join(unreadable))
         if changes and not helper:
             parts.append(changes)
+        parts.append(CLOSING)
         return "\n\n".join(parts)
 
     # First the full rules, then without the reasons, then the instructions only.
@@ -219,11 +224,19 @@ def start_text(root, changes="", helper=False):
             return text
     plain = lambda rule: rule_text(rule, instruction_only=True)  # noqa: E731
     by_doubt = sorted(shown, key=lambda rule: rule.tier != "doubt")  # rules in doubt are kept ahead
-    for count in range(len(shown), -1, -1):
-        text = build(plain, count, by_doubt)
-        if len(text) <= CAP:
-            return text
+    for named in (True, False):
+        for count in range(len(shown), -1, -1):
+            text = build(plain, count, by_doubt, named)
+            if len(text) <= CAP:
+                return text
     return text[:CAP]  # only reached when the fixed parts alone (tasks, unreadable, changes) pass CAP
+
+
+def left_out(rules, what, named=True):
+    """The line for rules cut under the cap: their records by path, or only the folder."""
+    if named:
+        return "... and %d more %s: %s" % (len(rules), what, ", ".join(rule.file for rule in rules))
+    return "... and %d more %s, in %s/." % (len(rules), what, RULES)
 
 
 # --- Which path rules a place falls under -----------------------------------------------------
@@ -447,13 +460,14 @@ def handover_text(rules, heading):
         text = "\n".join([heading] + [render(rule) for rule in rules])
         if len(text) <= CAP:
             return text
-    for count in range(len(rules), -1, -1):
-        lines = [heading] + [rule_text(rule, instruction_only=True) for rule in rules[:count]]
-        if count < len(rules):
-            lines.append("... and %d more rules for this place in %s/. Read them there." % (len(rules) - count, RULES))
-        text = "\n".join(lines)
-        if len(text) <= CAP:
-            return text
+    for named in (True, False):
+        for count in range(len(rules), -1, -1):
+            lines = [heading] + [rule_text(rule, instruction_only=True) for rule in rules[:count]]
+            if count < len(rules):
+                lines.append(left_out(rules[count:], "rules for this place", named))
+            text = "\n".join(lines)
+            if len(text) <= CAP:
+                return text
     return text[:CAP]  # only reached when the heading alone passes CAP
 
 
