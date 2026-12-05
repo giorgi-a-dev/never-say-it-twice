@@ -1,3 +1,19 @@
+## Architectural principles
+
+### Separate orchestration from intelligence
+
+- Use hooks to determine when an operation should happen, deterministic scripts to perform verifiable operations, and skills to guide Claude through tasks requiring semantic reasoning.
+- Prefer deterministic code whenever a task can be reliably solved without an LLM. Do not delegate predictable, verifiable operations to Claude unnecessarily.
+- Use Claude's semantic reasoning for understanding intent, interpreting conversations, assessing contextual relevance, resolving ambiguity, and evaluating the meaning of code changes.
+- Do not rely on Claude voluntarily invoking a skill for essential lifecycle operations that must happen reliably.
+- Keep deterministic scripts independent of their invocation mechanisms. A script should be reusable from skills, hooks, and tests.
+
+### Keep the plugin self-contained
+
+- Design for unfamiliar projects and default Claude Code permissions.
+- The shipped plugin must not rely on ambient facilities such as personal configuration, pre-approved tools, other installed plugins, external skills, MCP servers, or Claude's auto memory.
+- Distinguish development tooling from runtime dependencies. Tools used to build the plugin must not become implicit requirements for running it.
+
 # This repo
 
 A hackathon entry: a Claude Code plugin, built in `solution/`. `./try-plugin <folder>` tries it on another project; `./check` checks the repo before hand-in.
