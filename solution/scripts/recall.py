@@ -398,6 +398,12 @@ def rules_for_text(root, text, base=None):
     return matching(root, inside(root, words(text), base, resolve=False))
 
 
+def rules_for_command(root, command, folder):
+    """The path rules for a shell command run in folder: for the paths it names, taken from that
+    folder, and for the folder itself (a command such as "rm cart.js" names no folder)."""
+    return matching(root, inside(root, words(command), folder, resolve=False) | inside(root, [folder]))
+
+
 def handover_text(rules, heading):
     """The heading and the rules, or "" when there are none. Never longer than CAP.
 

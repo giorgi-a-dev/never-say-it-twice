@@ -119,12 +119,10 @@ def tool_paths(name, given, cwd, recall):
         places = [path("file_path")]
     elif name == "NotebookEdit":
         places = [path("notebook_path")]
-    elif name == "Glob":
-        start = recall.fixed_start(path("pattern"))
-        if path("path") or start:
-            places = [os.path.join(path("path") or cwd, start)]
+    elif name == "Glob":  # without a path, a search runs in the working folder
+        places = [os.path.join(path("path") or cwd, recall.fixed_start(path("pattern")))]
     elif name == "Grep":
-        places = [path("path")]
+        places = [path("path") or cwd]
         if path("glob"):
             places.append(os.path.join(path("path") or cwd, recall.fixed_start(path("glob"))))
     return [os.path.join(cwd, place) for place in places if place]
@@ -173,7 +171,8 @@ def answer(event, data):
         name = text_of(data, "tool_name")
         given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
         if name == "Bash":
-            rules = recall.rules_for_text(root, given.get("command") if isinstance(given.get("command"), str) else "")
+            command = given.get("command") if isinstance(given.get("command"), str) else ""
+            rules = recall.rules_for_command(root, command, cwd)
         else:
             paths = tool_paths(name, given, cwd, recall)
             rules = recall.rules_for_paths(root, paths) if paths else []

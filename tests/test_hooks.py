@@ -194,6 +194,20 @@ class HookTest(unittest.TestCase):
         self.assert_handed(self.tool(shop, "Bash", {"command": "sed -i s/a/b/ src/checkout/cart.js"}, session="b1"))
         self.assertEqual(self.tool(shop, "Bash", {"command": "ls src/ui"}, session="b2").stdout, "")
 
+    def test_working_from_inside_a_scope(self):
+        shop = self.shop(CHECKOUT)
+        checkout, src = shop.dir / "src" / "checkout", shop.dir / "src"
+        calls = [(checkout, "Glob", {"pattern": "**/*.js"}), (checkout, "Grep", {"pattern": "addToCart"}),
+                 (checkout, "Bash", {"command": "rm cart.js"}), (src, "Bash", {"command": "sed -i s/a/b/ checkout/cart.js"})]
+        for number, (where, name, tool_input) in enumerate(calls):
+            done = self.call(shop, "tool", {"session_id": "in%d" % number, "cwd": str(where), "tool_name": name,
+                                            "tool_input": tool_input}, cwd=where)
+            self.assert_handed(done)
+        for number, (name, tool_input) in enumerate([("Bash", {"command": "rm button.js"}), ("Grep", {"pattern": "x"})]):
+            done = self.call(shop, "tool", {"session_id": "out%d" % number, "cwd": str(src / "ui"), "tool_name": name,
+                                            "tool_input": tool_input}, cwd=src / "ui")
+            self.assertEqual(done.stdout, "", tool_input)
+
     def test_clear_and_compact_hand_over_again(self):
         shop = self.shop(CHECKOUT)
         self.assert_handed(self.read(shop))
