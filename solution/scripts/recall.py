@@ -98,12 +98,14 @@ def ending_text(expiration):
     return "Ending not known"
 
 
-def rule_text(rule, reasons=True):
-    """The rule as lines: the instruction, and with reasons also why, who and when, the ending and more."""
+def rule_text(rule, reasons=True, instruction_only=False):
+    """The rule as lines: the instruction, why, who and when, the ending and more.
+
+    reasons=False leaves out only the "Why:" part. instruction_only leaves out everything but the instruction."""
     line = "- " + rule.instruction
-    if not reasons:
+    if instruction_only:
         return line
-    if rule.reason and rule.reason != "not given":
+    if reasons and rule.reason and rule.reason != "not given":
         line += " Why: " + rule.reason
     who = ", ".join(part for part in (rule.author, rule.created) if part)
     facts = [ending_text(rule.expiration)]
@@ -142,7 +144,7 @@ def start_text(root, changes="", helper=False):
     note = any(rule.expiration.get("type") in ("semantic", "human") or rule.status == "needs-review"
                for rule in shown + tasks)
 
-    def build(render, count):
+    def build(render, count, shown=shown):
         """The text with the first count shown rules, and a line for the others."""
         parts = [AWARENESS]
         for tier, heading in (("project", "Project-wide:"), ("doubt", "In doubt, still applies:")):
@@ -162,16 +164,18 @@ def start_text(root, changes="", helper=False):
             parts.append(changes)
         return "\n\n".join(parts)
 
+    # First the full rules, then without the reasons, then the instructions only.
     for render in (rule_text, lambda rule: rule_text(rule, reasons=False)):
         text = build(render, len(shown))
         if len(text) <= CAP:
             return text
-    plain = lambda rule: rule_text(rule, reasons=False)  # noqa: E731
-    for count in range(len(shown) - 1, -1, -1):
-        text = build(plain, count)
+    plain = lambda rule: rule_text(rule, instruction_only=True)  # noqa: E731
+    by_doubt = sorted(shown, key=lambda rule: rule.tier != "doubt")  # rules in doubt are kept ahead
+    for count in range(len(shown), -1, -1):
+        text = build(plain, count, by_doubt)
         if len(text) <= CAP:
             return text
-    return text[:CAP]
+    return text[:CAP]  # only reached when the fixed parts alone (tasks, unreadable, changes) pass CAP
 
 
 # --- The command line -------------------------------------------------------------------------

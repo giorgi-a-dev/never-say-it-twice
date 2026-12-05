@@ -193,6 +193,33 @@ class RecallTest(unittest.TestCase):
         self.assertIn(".project-memory/rules/", text)
         self.assertIn("more rules", text)
 
+    def test_the_first_cut_drops_only_the_reasons(self):
+        shop = Shop(self)
+        for number in range(40):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s." % name, reason="REASON%02d " % number + "r" * 300,
+                                 expiration="type: human\ncondition: Sign-off %02d." % number))
+        text = self.text(shop)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertNotIn("more rules", text)
+        for number in range(40):
+            self.assertIn("Instruction rule-%02d." % number, text)
+            self.assertIn("Sign-off %02d." % number, text)
+            self.assertNotIn("REASON%02d" % number, text)
+        self.assertIn("Dana Tester", text)
+
+    def test_the_last_cut_keeps_rules_in_doubt_ahead_of_project_wide_ones(self):
+        shop = Shop(self)
+        for number in range(200):
+            name = "rule-%03d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s." % name + "y" * 40))
+        shop.keep("zzz-gone", rule("zzz-gone", scope="\n  - src/ui/gone.js", instruction="Keep the button flat."))
+        text = self.text(shop)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertIn("more rules", text)
+        self.assertIn("Keep the button flat.", under(text, "In doubt, still applies:"))
+        self.assertNotIn("Dana Tester", text)
+
     def test_a_folder_without_git_still_loads(self):
         shop = Shop(self, git=False)
         shop.keep("a-rule", rule("a-rule", instruction="Use pnpm."))
