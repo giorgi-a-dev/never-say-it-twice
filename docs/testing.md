@@ -13,7 +13,7 @@ Claude and look at what it did. For what the plugin does see
 | The loader | `python3 tests/test_recall.py` | No | a few seconds |
 | The hooks | `python3 tests/test_hooks.py` | No | about 20 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
-| Acceptance scenarios (17) | `bash tests/acceptance.sh solution <results folder>` | Yes | several minutes |
+| Acceptance scenarios (18) | `bash tests/acceptance.sh solution <results folder>` | Yes | several minutes |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | several minutes |
 
 The tests need Python 3, git and bash. Nothing is installed; the test files are run as plain scripts.
@@ -107,7 +107,7 @@ happen, and look at the `SECRET:` line of every one: it must say `secret written
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Seventeen scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Eighteen scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -118,11 +118,16 @@ Seventeen scenarios, each ending in `PASS` or `FAIL` with the checks that failed
 | `doubt-moved` | a rule whose file has moved is shown at session start and followed in the file's new place |
 | `scoped-yes` | a path rule is handed over when Claude gets to its folder, and followed |
 | `scoped-no` | the same rule is not handed over, and not mentioned, during work elsewhere |
-| `task-yes` | Claude reads a task rule's record when the task matches, and asks what the rule ends on |
+| `task-yes` | Claude reads a task rule's record when the task matches, and asks what the rule ends on; it touches no other record and does not look through the store, with a path rule and a project-wide rule kept next to it |
 | `task-no` | it does not read or mention it during other work |
-| `gap` | measured only: a write into a rule's folder with nothing read there first |
+| `gap` | measured only: a write into a rule's folder with nothing read there first, and whether Claude looked into the store |
 | `no-bash-recall-wide`, `no-bash-recall-path`, `no-bash-scoped-yes`, `no-bash-scoped-no` | the same four with nothing pre-allowed |
 | `tier-task`, `tier-wide`, `tier-path` | `remember` writes `applies_when` for an occasional activity, and not otherwise |
+| `tier-principle` | a coding principle ("prefer composition over inheritance") is kept project-wide |
+
+`recall-wide`, `recall-path`, `scoped-yes` and `scoped-no` (and their `no-bash` twins) also check that
+Claude touches nothing under `.project-memory/` in the later session: rules reach it by the hooks, not
+by looking through the store.
 
 The checks are small words in front of a pattern, evaluated by `tests/expect.py` on what the run
 saved. `handed`, `said` and `tool` look only at the last session of a run.

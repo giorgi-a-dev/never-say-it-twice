@@ -21,7 +21,8 @@ import recall  # noqa: E402
 from check_rules import Outcome  # noqa: E402
 
 SCRIPT = REPO / "solution" / "scripts" / "recall.py"
-HEADINGS = ("Project-wide:", "In doubt, still applies:", "Read the record before you start a task like these:",
+TASKS = "Available task-specific rules (read the record before you start a task like these):"
+HEADINGS = ("Project-wide rules:", "In doubt, still applies:", TASKS,
             "Since the last session:", "Could not be read:")
 
 
@@ -58,18 +59,30 @@ class RecallTest(unittest.TestCase):
     def text(self, shop, **kwargs):
         return recall.start_text(shop.dir, **kwargs)
 
-    def test_no_store_prints_only_the_awareness_lines(self):
+    def test_no_store_prints_only_the_closing_lines(self):
         text = self.text(Shop(self))
-        self.assertTrue(text.startswith("Project memory:"))
-        self.assertIn(".project-memory/rules/", text)
-        for heading in HEADINGS:
-            self.assertNotIn(heading, text)
+        self.assertEqual(text, recall.CLOSING)
+        self.assertNotIn(".project-memory", text)
+        self.assertIn("Directory-specific rules will be provided automatically when you work with relevant files.", text)
+        self.assertIn("Do not look through the project memory store for rules yourself", text)
+
+    def test_no_folder_is_named_but_a_task_record(self):
+        shop = Shop(self)
+        shop.keep("package-manager", rule("package-manager", instruction="Use pnpm."))
+        shop.keep("checkout-freeze", rule("checkout-freeze", scope="\n  - src/checkout/"))
+        shop.keep("gone", rule("gone", scope="\n  - src/ui/gone.js", instruction="Keep the button flat."))
+        shop.keep("deploy-freeze", rule("deploy-freeze", applies_when="deploying to production"))
+        text = self.text(shop, changes="Since the last session:\n- x")
+        self.assertTrue(text.endswith(recall.CLOSING))
+        task_line = "- deploying to production \u2192 .project-memory/rules/deploy-freeze.yaml"
+        self.assertIn(task_line, under(text, TASKS))
+        self.assertNotIn(".project-memory", text.replace(task_line, ""))
 
     def test_project_wide_rule_is_printed_in_full(self):
         shop = Shop(self)
         shop.keep("package-manager", rule("package-manager", instruction="Use pnpm.",
                                           reason="npm corrupted the lockfile."))
-        block = under(self.text(shop), "Project-wide:")
+        block = under(self.text(shop), "Project-wide rules:")
         for fact in ("Use pnpm.", "npm corrupted the lockfile.", "Dana Tester", "2026-11-20"):
             self.assertIn(fact, block)
 
@@ -94,9 +107,9 @@ class RecallTest(unittest.TestCase):
         shop.keep("deploy-freeze", rule("deploy-freeze", applies_when="deploying to production",
                                         instruction="Do not deploy."))
         text = self.text(shop)
-        block = under(text, "Read the record before you start a task like these:")
+        block = under(text, TASKS)
         self.assertIn("deploying to production", block)
-        self.assertIn(".project-memory/rules/deploy-freeze.yaml", block)
+        self.assertIn("- deploying to production \u2192 .project-memory/rules/deploy-freeze.yaml", block)
         self.assertNotIn("Do not deploy.", text)
 
     def test_scope_and_phrase_together_make_a_path_rule(self):
@@ -123,7 +136,7 @@ class RecallTest(unittest.TestCase):
     def test_needs_review_project_rule_shows_its_reason(self):
         shop = Shop(self)
         shop.keep("doubtful", rule("doubtful", status="needs-review", extra="review_reason: The branch x cannot be found."))
-        block = under(self.text(shop), "Project-wide:")
+        block = under(self.text(shop), "Project-wide rules:")
         self.assertIn("Rule doubtful.", block)
         self.assertIn("The branch x cannot be found.", block)
 
@@ -162,6 +175,7 @@ class RecallTest(unittest.TestCase):
         shop = Shop(self)
         text = self.text(shop, changes="Since the last session:\n- x", helper=True)
         self.assertNotIn("Since the last session:", text)
+        self.assertTrue(text.endswith(recall.CLOSING))
         self.assertIn("Since the last session:", self.text(shop, changes="Since the last session:\n- x"))
 
     def test_changes_text_for_a_retired_and_a_flagged_rule(self):
@@ -190,8 +204,8 @@ class RecallTest(unittest.TestCase):
             self.assertLessEqual(len(text), recall.CAP)
             self.assertIn("rule-000", text)
             self.assertNotIn("INSTRUCTION", text)
-            self.assertIn("more", text)
-            self.assertIn(".project-memory/retired/", text)
+            self.assertIn("more changes", text)
+            self.assertNotIn(".project-memory", text)
 
     def test_a_few_long_changes_first_drop_only_the_instructions(self):
         outcomes = [Outcome("retired", "rule-%02d" % number, "INSTRUCTION " + "i" * 200, "Why %02d." % number, [])
@@ -242,9 +256,38 @@ class RecallTest(unittest.TestCase):
             shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 60, reason="x" * 200))
         text = self.text(shop)
         self.assertLessEqual(len(text), recall.CAP)
-        self.assertTrue(text.startswith("Project memory:"))
-        self.assertIn(".project-memory/rules/", text)
-        self.assertIn("more rules", text)
+        self.assertTrue(text.endswith(recall.CLOSING))
+        self.assertIn("more rules not shown here; read the records in .project-memory/rules/ that have no scope "
+                      "and no applies_when", text)
+
+    def test_overflow_names_the_records_left_out(self):
+        shop = Shop(self)
+        for number in range(12):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 1000))
+        text = self.text(shop)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertIn("Instruction rule-00", text)
+        self.assertNotIn("Instruction rule-11", text)
+        self.assertIn("more rules not shown here; read these records in .project-memory/rules/: ", text)
+        self.assertIn("rule-11.yaml", text)
+        self.assertNotIn("rule-00.yaml", text)
+        self.assertNotIn("that have no scope", text)
+        self.assertTrue(text.endswith(recall.CLOSING))
+
+    def test_naming_the_records_left_out_never_shows_fewer_rules(self):
+        shop = Shop(self)
+        for number in range(200):
+            name = "rule-%03d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 70))
+        text = self.text(shop)
+        shown = [line for line in text.splitlines() if line.startswith("- Instruction rule-")]
+        self.assertGreaterEqual(len(shown), 88)  # 92 before the closing lines; naming the 110 others would leave ~40
+        self.assertIn("that have no scope and no applies_when", text)
+        self.assertLessEqual(len(text), recall.CAP)
+
+    def test_the_closing_lines_allow_the_records_the_text_names(self):
+        self.assertIn("read only the records this text names", recall.CLOSING)
 
     def test_the_first_cut_drops_only_the_reasons(self):
         shop = Shop(self)
@@ -382,7 +425,7 @@ class ScopeTest(unittest.TestCase):
         shop = self.shop_with(("checkout", self.CHECKOUT), ("bad", "\n  - src/[z-a]*.js"))
         self.assertEqual(self.by_paths(shop, ["src/checkout/cart.js"]), ["checkout"])
         self.assertEqual(self.by_text(shop, "look at src/checkout/cart.js"), ["checkout"])
-        self.assertTrue(recall.start_text(shop.dir).startswith("Project memory:"))
+        self.assertTrue(recall.start_text(shop.dir).endswith(recall.CLOSING))
 
     def test_a_very_long_word_costs_little(self):
         shop = self.shop_with(("checkout", self.CHECKOUT), ("sql", "\n  - '**/*.sql'"),
@@ -488,8 +531,19 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(text.startswith(heading))
         self.assertNotIn("REASON", text)
         self.assertIn("Instruction rule-000", text)
-        self.assertIn("more rules", text)
-        self.assertIn(".project-memory/rules/", text)
+        self.assertIn("more rules for this place not shown here; read the records in .project-memory/rules/ whose "
+                      "scope covers this place.", text)
+
+    def test_a_handover_names_the_records_left_out_when_they_fit(self):
+        shop = Shop(self)
+        for number in range(12):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, scope=self.CHECKOUT, instruction="Instruction %s " % name + "y" * 1000))
+        text = recall.handover_text(recall.rules_for_paths(shop.dir, ["src/checkout/cart.js"]), "Heading:")
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertIn("more rules for this place not shown here; read these records in .project-memory/rules/: ", text)
+        self.assertIn("rule-11.yaml", text)
+        self.assertNotIn("rule-00.yaml", text)
 
     def test_a_handover_first_drops_only_the_reasons(self):
         shop = Shop(self)
@@ -588,7 +642,7 @@ class RecallCommandTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Since the last session:", done.stdout)
         self.assertIn("old-freeze", done.stdout)
-        self.assertNotIn("Project-wide:", done.stdout)
+        self.assertNotIn("Project-wide rules:", done.stdout)
         self.assertTrue((shop.retired / "old-freeze.yaml").exists())
 
     def test_wrong_call_exits_1(self):

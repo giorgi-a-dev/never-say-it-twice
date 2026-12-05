@@ -58,7 +58,9 @@ What it decides while writing the record:
   tell, it asks one line: "Keep that as a project rule?"
 - **Where it applies.** A place in the code becomes the rule's `scope`. An occasional activity
   (deploying, cutting a release, migrating the database) becomes its `applies_when` phrase. Everything
-  else holds for the whole project. In doubt the rule is project-wide.
+  else holds for the whole project: a tool choice ("use pnpm"), a way of working ("commit messages in
+  English"), or a coding principle ("follow the SOLID principles", "prefer composition over
+  inheritance"). In doubt the rule is project-wide.
 - **How it ends.** Never, on a day, when a branch is merged, when the code changes, or when a person
   says so. The ending is written down now, with the facts needed to check it later.
 - **Topic, not answer.** The record is named after the topic (`package-manager`). When you later change
@@ -92,16 +94,12 @@ The check has 12 seconds. A rule it did not get to is left as it is and counted 
 This is the whole of what Claude is given (a real example):
 
 ```
-Project memory: rules for this project are kept in .project-memory/rules/.
-Rules for a folder are handed to you when you work there. To keep a new rule or
-check the kept ones, use the remember and recheck skills.
-
-Project-wide:
+Project-wide rules:
 - Use npm for installing and running scripts. Why: It ships with Node, so nobody needs extra setup.
   (Dana Tester, 2026-10-02. No ending.)
 
-Read the record before you start a task like these:
-- deploying to production -> .project-memory/rules/deploy-freeze.yaml
+Available task-specific rules (read the record before you start a task like these):
+- deploying to production → .project-memory/rules/deploy-freeze.yaml
 
 A rule that ends on the code or on a person's word: when your work falls under it,
 look at the code or ask the person one line. Otherwise say nothing about it.
@@ -109,10 +107,20 @@ look at the code or ask the person one line. Otherwise say nothing about it.
 Since the last session:
 - Retired payments-freeze (Do not modify anything in src/payments.): The date 2026-11-30 was reached.
 The person has not been told yet, and the record was moved in their folder. Begin your first reply with one line per retired rule, whatever they asked: "Retired: <instruction> (<why it ended>)."
+
+Directory-specific rules will be provided automatically when you work with relevant files.
+Do not look through the project memory store for rules yourself; read only the records this text names.
+Every other rule reaches you when it applies.
+To keep a new rule or check the kept ones, use the remember and recheck skills.
 ```
 
-Note what is **not** there: the rule about `src/checkout`. A rule for a place stays out of the session
-until Claude goes to that place.
+Note what is **not** there: the rule about `src/checkout`, and the folder the rules are kept in. A rule
+for a place stays out of the session until Claude goes to that place, and Claude is told not to go
+looking through the store for rules. The only record it is pointed at is a task rule's, by its full
+path. When there are more rules than fit (about 9,000 characters), as many as fit are shown and Claude
+is told to read the others: by their file names when those fit too, else as "the records in
+`.project-memory/rules/` that have no scope and no applies_when". A hand-over to a place cuts the same
+way.
 
 ### 3. The rule arrives where it belongs
 
@@ -244,8 +252,9 @@ permission, and each skill carries the permission for its own script.
   blocking would prevent that, and blocking is not built.
 - **Being told about a retirement is not certain.** Claude is asked to open its first reply with
   "Retired: …". In test runs it did so two times out of three. The record is retired either way.
-- **Claude may look into `.project-memory/` by itself.** The start text names the folder. On a small
-  project Claude often lists or reads it early, which means a path rule can be read outside its place.
+- **Claude is asked, not stopped, to stay out of `.project-memory/`.** The start text names no folder
+  and tells Claude not to look through the store; nothing refuses a read. Measured on the same
+  scenarios: before the change Claude listed or read the store in 3 of 6, after it in none.
 - **Task rules rest on Claude's judgment** of whether the task matches the phrase.
 - **A mark can outlive its cause.** A rule marked in doubt for a missing file stays marked after the
   file is back, until `recheck` is asked. It applies either way.

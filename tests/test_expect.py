@@ -95,6 +95,14 @@ class ChecksTest(unittest.TestCase):
     def assertFails(self, check):
         self.assertFalse(self.run.holds(check), check)
 
+    def test_tool_lines_show_the_folder_a_search_is_aimed_at(self):
+        grep = expect.tool_lines(tool_use("Grep", pattern="checkout", path="/tmp/x/shop/.project-memory"))
+        glob = expect.tool_lines(tool_use("Glob", pattern="*.yaml", path=".project-memory/rules"))
+        self.assertIn(".project-memory", grep[0])
+        self.assertIn("checkout", grep[0])
+        self.assertIn(".project-memory/rules", glob[0])
+        self.assertEqual(expect.tool_lines(tool_use("Read", file_path="/a/b.js")), ["Read: /a/b.js"])
+
     def test_kept(self):
         self.assertHolds("kept:rules/package-manager.yaml")
         self.assertHolds("kept:retired/*.yaml")

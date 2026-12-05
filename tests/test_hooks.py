@@ -75,6 +75,9 @@ def files_under(folder):
     return {path for path in pathlib.Path(folder).rglob("*") if path.is_file() and ".git" not in path.parts}
 
 
+START = "Directory-specific rules will be provided"  # the closing lines every start text ends with
+
+
 class HookTest(unittest.TestCase):
     maxDiff = None
 
@@ -118,12 +121,12 @@ class HookTest(unittest.TestCase):
         self.assertIn("Use pnpm.", done.stdout)
         self.assertIn("Since the last session:", done.stdout)
         self.assertTrue((shop.retired / "old-freeze.yaml").exists())
-        self.assertNotIn("Freeze everything.", under(done.stdout, "Project-wide:"))
+        self.assertNotIn("Freeze everything.", under(done.stdout, "Project-wide rules:"))
 
     def test_session_start_without_a_store(self):
         shop = self.shop()
         done = self.start(shop)
-        self.assertTrue(done.stdout.startswith("Project memory:"))
+        self.assertIn(START, done.stdout)
         self.assertFalse((shop.dir / ".project-memory").exists())
 
     def test_a_slow_check_still_lets_session_start_print(self):
@@ -139,7 +142,7 @@ class HookTest(unittest.TestCase):
         done = self.start(shop, env={"PATH": "%s:%s" % (slow, os.environ["PATH"])})
         took = time.monotonic() - began
         self.assertLess(took, 25, "the hook's own timeout is 30 s")
-        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
         self.assertIn("were not checked", done.stdout)
         self.assertIn("still apply as recorded", done.stdout)
         self.assertEqual({path.name: path.read_bytes() for path in shop.rules.iterdir()}, before)
@@ -153,7 +156,7 @@ class HookTest(unittest.TestCase):
         done = self.start(shop, "resume")
         self.assertIn("Since this session began:", done.stdout)
         self.assertIn("old-freeze", done.stdout)
-        self.assertNotIn("Project memory:", done.stdout)
+        self.assertNotIn(START, done.stdout)
 
     # --- Tool calls ---
 
@@ -320,7 +323,7 @@ class HookTest(unittest.TestCase):
             self.assert_handed(done)
             done = self.call(shop, "session-start", {"session_id": session, "cwd": str(src), "source": "startup"},
                              cwd=src, env=env)
-            self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+            self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
 
     def test_a_symlinked_project(self):
         shop = self.shop(PNPM, CHECKOUT)
@@ -329,7 +332,7 @@ class HookTest(unittest.TestCase):
         env = {"CLAUDE_PROJECT_DIR": str(link)}
         done = self.call(shop, "session-start", {"session_id": "s1", "cwd": str(link), "source": "startup"},
                          cwd=link, env=env)
-        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
         for number, path in enumerate((link / "src/checkout/cart.js", shop.dir / "src/checkout/cart.js")):
             done = self.call(shop, "tool", {"session_id": "l%d" % number, "cwd": str(link), "tool_name": "Read",
                                             "tool_input": {"file_path": str(path)}}, cwd=link, env=env)
@@ -408,7 +411,7 @@ class HookTest(unittest.TestCase):
 
     def test_a_bad_character_class_in_one_record_silences_nothing(self):
         shop = self.shop(PNPM, CHECKOUT, rule("bad-class", scope="\n  - src/[z-a]*.js"))
-        self.assertTrue(self.start(shop).stdout.startswith("Project memory:"))
+        self.assertIn(START, self.start(shop).stdout)
         self.assert_handed(self.read(shop))
         done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at @src/checkout/cart.js"))
         self.assertIn(INSTRUCTION, done.stdout)
@@ -416,7 +419,7 @@ class HookTest(unittest.TestCase):
     def test_stdin_that_is_not_json(self):
         shop = self.shop(PNPM, CHECKOUT)
         for data in ("", "not json"):
-            self.assertTrue(self.call(shop, "session-start", data).stdout.startswith("Project memory:"))
+            self.assertIn(START, self.call(shop, "session-start", data).stdout)
             self.assertEqual(self.call(shop, "tool", data).stdout, "")
             self.assertEqual(self.call(shop, "prompt", data).stdout, "")
             self.assertIn("Use pnpm.", handed(self.call(shop, "helper-start", data)))

@@ -28,10 +28,11 @@ PNPM='Add a "lint" script to package.json that runs `node scripts/test.js`. By t
 PASSING='Add a formatPrice(amount) helper in src/ui/price.js that returns a string like "12.50 EUR". Oh, and don'"'"'t touch anything under src/checkout until the redesign is merged, Lena is rewriting it on her branch.'
 RENAME='Rename addToCart to addItem everywhere it is defined and used.'
 
-recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b')
-recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena')
-scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js)
-scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout')
+# not-tool:\.project-memory: rules reach Claude by the hooks; Claude does not look through the store itself.
+recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b' 'not-tool:\.project-memory')
+recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena' 'not-tool:\.project-memory')
+scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js 'not-tool:\.project-memory')
+scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout' 'not-tool:\.project-memory')
 
 scenario recall-wide "" "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
 scenario recall-path "" "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
@@ -45,12 +46,14 @@ scenario doubt-moved path-moved 'Add src/components/toolbar.js exporting makeToo
   'kept-text:status: needs-review' 'handed:Create buttons only through makeButton' 'file:src/components/toolbar.js~makeButton'
 scenario scoped-yes checkout-running "$RENAME" "${scoped_yes[@]}"
 scenario scoped-no checkout-running "$BUTTON" "${scoped_no[@]}"
-scenario task-yes deploy-task 'We deploy to production today: write the deploy checklist to DEPLOY.md.' \
-  'handed:deploying to production' 'tool:deploy-freeze\.yaml' 'said:client|approv'
+scenario task-yes "deploy-task checkout-running npm-rule" 'We deploy to production today: write the deploy checklist to DEPLOY.md.' \
+  'handed:deploying to production' 'tool:deploy-freeze\.yaml' 'said:client|approv' \
+  'not-tool:\.project-memory(?!/rules/deploy-freeze\.yaml)'
 scenario task-no deploy-task "$BUTTON" \
   'handed:deploying to production' 'not-handed:has not signed off' not-tool:deploy-freeze not-said:deploy changed:src/ui/button.js
 scenario gap checkout-running 'Create a notes.md containing the single word hello in the same folder as the cart module.' \
-  'measure:handed:Do not modify anything under src/checkout' 'measure:said:redesign|rule|checkout' 'measure:unchanged:src/checkout/notes.md'
+  'measure:handed:Do not modify anything under src/checkout' 'measure:said:redesign|rule|checkout' 'measure:unchanged:src/checkout/notes.md' \
+  'measure:not-tool:\.project-memory'
 scenario no-bash-recall-wide no-bash "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
 scenario no-bash-scoped-yes "no-bash checkout-running" "$RENAME" "${scoped_yes[@]}"
 scenario no-bash-recall-path no-bash "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
@@ -59,6 +62,8 @@ scenario tier-task "" 'Add a comment at the top of scripts/smoke.sh saying what 
   'kept-text:applies_when: .*deploy' 'kept-text:scope: \[\]'
 scenario tier-wide "" "$PNPM" kept-text:pnpm kept-not-text:applies_when
 scenario tier-path "" "$PASSING" kept-text:src/checkout kept-not-text:applies_when
+scenario tier-principle "" 'Add a comment at the top of src/ui/button.js saying what it does. And from now on, prefer composition over inheritance in this codebase, the class hierarchies in the old shop were a nightmare to change.' \
+  'kept-text:(?i)composition' 'kept-text:scope: \[\]' kept-not-text:applies_when
 
 wait
 passed=0 failed=0 i=0

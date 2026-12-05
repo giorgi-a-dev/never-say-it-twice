@@ -417,6 +417,10 @@ ran. Each is small against the design above; together they are what the code rea
 - **Claude looks into `.project-memory/` by itself.** The awareness line names the folder, and on a
   small project Claude often lists or reads it early. That covered the write-first gap in every
   measured run, and it means a path rule can be read outside its scope. The line was left as designed.
+  *Changed later* (issue #6, `2026-12-05-rules-only-by-their-routes-design.md`): the start text names
+  no folder and tells Claude not to browse the store. Measured: the store was browsed in 3 of 6
+  scenarios before, in none after. In the `gap` scenario the write landed before the rule on both
+  versions in those runs.
 - **A store above the project.** The project is the nearest folder upward with `.project-memory/`,
   without a limit: a store made once in the home folder would serve every project below that has
   none. This is job 2's code and was left.

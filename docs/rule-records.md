@@ -58,7 +58,8 @@ by hand.
 
 `applies_when` is only for an activity most sessions never do (deploying, cutting a release, migrating
 the database). A rule everyday work runs into (which package manager, how the tests are run, how
-commit messages are written) stays project-wide. In doubt, leave the line out: a rule wrongly made a
+commit messages are written, a coding principle such as "follow the SOLID principles" or "prefer
+composition over inheritance") stays project-wide. In doubt, leave the line out: a rule wrongly made a
 task rule can be missed, one wrongly made project-wide costs a line.
 
 ## The three states
