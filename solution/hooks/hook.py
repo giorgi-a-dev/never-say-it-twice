@@ -68,6 +68,18 @@ def state_folder():
     return pathlib.Path(tempfile.gettempdir()) / ("never-say-it-twice-%s" % user) / "delivered"
 
 
+def own(state):
+    """Whether the state folder may be used. The fallback one in the temp folder may have been made
+    first by another user of the machine, who could then read it or fill it in advance: it is used
+    only when it belongs to this user."""
+    if os.environ.get("CLAUDE_PLUGIN_DATA") or not hasattr(os, "getuid"):
+        return True
+    try:
+        return state.parent.stat().st_uid == os.getuid()
+    except OSError:
+        return False
+
+
 def newest_change(folder):
     """When the folder or a folder right inside it last changed."""
     times = [folder.stat().st_mtime] + [inner.stat().st_mtime for inner in folder.iterdir() if inner.is_dir()]
@@ -99,6 +111,11 @@ def not_yet_handed(rules, state, session, agent):
     folder = state / safe(session) / safe(agent)
     try:
         state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # only the user may look in
+    except OSError:
+        pass
+    if not own(state):
+        return list(rules)
+    try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass

@@ -14,8 +14,12 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 
 from test_check_rules import ENV, REPO, Shop
 from test_recall import rule, under
@@ -23,6 +27,8 @@ from test_recall import rule, under
 HOOKS = REPO / "solution" / "hooks"
 RUN = HOOKS / "run.sh"
 SH = shutil.which("sh")  # by its full path, so a test can give the hook a PATH without it
+sys.path.insert(0, str(HOOKS))
+import hook as adapter  # noqa: E402  (hook.py; "hook" is the runner below)
 
 INSTRUCTION = "Do not modify anything under src/checkout."
 CHECKOUT = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INSTRUCTION,
@@ -384,6 +390,28 @@ class HookTest(unittest.TestCase):
         made = list(temp.iterdir())
         self.assertEqual([path.name for path in made], ["never-say-it-twice-%d" % os.getuid()])
         self.assertEqual(made[0].stat().st_mode & 0o777, 0o700)
+
+    def test_a_fallback_state_folder_made_by_another_user_is_not_used(self):
+        temp = Shop(self).tmp / "temp"
+        temp.mkdir()
+        rules = [types.SimpleNamespace(stem="checkout-freeze")]
+        with mock.patch.dict(os.environ), mock.patch.object(tempfile, "tempdir", str(temp)):
+            os.environ.pop("CLAUDE_PLUGIN_DATA", None)
+            state = adapter.state_folder()
+            self.assertEqual(adapter.not_yet_handed(rules, state, "s1", "main"), rules)
+            self.assertEqual(adapter.not_yet_handed(rules, state, "s1", "main"), [])
+            with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):  # the folder is now someone else's
+                self.assertEqual(adapter.not_yet_handed(rules, state, "s1", "main"), rules)
+                self.assertEqual(adapter.not_yet_handed(rules, state, "s2", "main"), rules)
+                self.assertEqual(adapter.not_yet_handed(rules, state, "s2", "main"), rules)
+        self.assertFalse((state / "s2").exists())
+
+    def test_a_bad_character_class_in_one_record_silences_nothing(self):
+        shop = self.shop(PNPM, CHECKOUT, rule("bad-class", scope="\n  - src/[z-a]*.js"))
+        self.assertTrue(self.start(shop).stdout.startswith("Project memory:"))
+        self.assert_handed(self.read(shop))
+        done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at @src/checkout/cart.js"))
+        self.assertIn(INSTRUCTION, done.stdout)
 
     def test_stdin_that_is_not_json(self):
         shop = self.shop(PNPM, CHECKOUT)

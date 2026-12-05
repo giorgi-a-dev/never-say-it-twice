@@ -262,7 +262,9 @@ def matcher(entry):
     """A scope entry as a regular expression with the meaning glob gives it, or None for an empty entry.
 
     "**/" is any number of folders, also none; "*" and "?" stay inside one folder name; a pattern
-    that ends in "/**" also holds the folder itself. An entry without * ? [ matches only itself."""
+    that ends in "/**" also holds the folder itself. An entry without * ? [ matches only itself.
+    A class glob cannot read, such as [z-a], is taken as plain text. The expression also matches
+    everything under what the entry names, so a path is matched once, not once per folder it is in."""
     entry = clean_entry(entry)
     if not entry:
         return None
@@ -284,17 +286,26 @@ def matcher(entry):
         elif char == "?":
             out.append("[^/]")
             i += 1
-        elif char == "[" and "]" in entry[i + 2:]:
+        elif char == "[" and "]" in entry[i + 2:] and a_class(entry[i + 1:entry.index("]", i + 2)]):
             end = entry.index("]", i + 2)
-            inner = entry[i + 1:end]
-            if inner.startswith("!"):
-                inner = "^" + inner[1:]
-            out.append("[" + inner.replace("\\", "\\\\") + "]")
+            out.append(a_class(entry[i + 1:end]))
             i = end + 1
         else:
             out.append(re.escape(char))
             i += 1
-    return re.compile("".join(out), re.DOTALL)
+    return re.compile("(?:%s)(?:/.*)?" % "".join(out), re.DOTALL)
+
+
+def a_class(inner):
+    """The inside of a glob class [...] as a class of a regular expression, or "" when it is not one."""
+    if inner.startswith("!"):
+        inner = "^" + inner[1:]
+    regex = "[" + inner.replace("\\", "\\\\") + "]"
+    try:
+        re.compile(regex)
+    except re.error:
+        return ""
+    return regex
 
 
 def holds(entry, relative):
@@ -303,10 +314,7 @@ def holds(entry, relative):
     It holds the path when it matches the path or a folder the path is in, the way a scope
     "src/checkout/" holds every file under that folder."""
     regex = matcher(entry)
-    if regex is None:
-        return False
-    parts = relative.split("/")
-    return any(regex.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1))
+    return regex is not None and regex.fullmatch(relative) is not None
 
 
 def relative_to(path, top):
@@ -377,17 +385,40 @@ def rules_for_paths(root, paths):
 
 
 QUOTES_AND_MARKS = "\"'`()[]{}<>,;:!?"
+EMPHASIS = ("**", "__", "*", "_")
+LONGEST_WORD = 4096  # no real path is longer; a longer word (a blob in a command) is not looked at
+
+
+def bare(word):
+    """A word without what a message puts around a path: quotes, brackets, a closing full stop,
+    a leading @ (how a file is named in a prompt), *bold* or _italic_ marks and a closing 's."""
+    while True:
+        before = word
+        word = word.strip(QUOTES_AND_MARKS).rstrip(".")
+        if word.startswith("@"):
+            word = word[1:]
+        for ending in ("'s", "\u2019s"):
+            if word.endswith(ending):
+                word = word[:-len(ending)]
+        for mark in EMPHASIS:
+            if len(word) > 2 * len(mark) and word.startswith(mark) and word.endswith(mark):
+                word = word[len(mark):-len(mark)]
+        if word == before:
+            return word
 
 
 def words(text):
-    """The words of a text that could be paths: quotes, brackets and a closing full stop taken off."""
+    """The words of a text that could be paths, each as bare() leaves it and, in case a name really
+    starts with @ or _, also with only the quotes, brackets and closing full stop taken off."""
     found = set()
     for word in re.split(r"[\s=,;|&<>()]+", text):
-        word = word.strip(QUOTES_AND_MARKS).rstrip(".").strip(QUOTES_AND_MARKS)
-        while word.startswith("./"):
-            word = word[2:]
-        if word:
-            found.add(word)
+        if len(word) > LONGEST_WORD:
+            continue
+        for form in (word.strip(QUOTES_AND_MARKS).rstrip(".").strip(QUOTES_AND_MARKS), bare(word)):
+            while form.startswith("./"):
+                form = form[2:]
+            if form:
+                found.add(form)
     return found
 
 

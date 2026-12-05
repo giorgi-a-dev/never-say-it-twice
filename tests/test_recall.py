@@ -6,9 +6,11 @@ Run: python3 tests/test_recall.py
 Each test builds the throwaway shop project from make-fixture.sh, keeps records in its
 .project-memory/ and reads what the loader would print. No model is involved.
 """
+import base64
 import pathlib
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -362,8 +364,36 @@ class ScopeTest(unittest.TestCase):
     def test_text_that_names_the_scope(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
         for text in ("rename addToCart in src/checkout/cart.js", "don't touch src/checkout.", "`ls ./src/checkout`",
-                     "%s/src/checkout/a" % shop.dir, 'look at "src/checkout/cart.js", please'):
+                     "%s/src/checkout/a" % shop.dir, 'look at "src/checkout/cart.js", please',
+                     "look at @src/checkout/cart.js", "**src/checkout/cart.js**", "src/checkout's tests",
+                     "_src/checkout/cart.js_", "`src/checkout/cart.js`", "(src/checkout/cart.js)",
+                     "'src/checkout/cart.js'", "src/checkout/cart.js, then", "what is in src/checkout?",
+                     "see src/checkout: it", "src/checkout; then", "not src/checkout!", "edit src/checkout/cart.js."):
             self.assertEqual(self.by_text(shop, text), ["checkout"], text)
+
+    def test_a_name_that_starts_with_a_mark_is_also_kept_as_it_is(self):
+        shop = self.shop_with(("scoped", "\n  - '@shop/ui/'"), ("private", "\n  - _private/"))
+        for folder in ("@shop/ui", "_private"):
+            (shop.dir / folder).mkdir(parents=True)
+        self.assertEqual(self.by_text(shop, "look at @shop/ui/button.js"), ["scoped"])
+        self.assertEqual(self.by_text(shop, "look at _private/notes_"), ["private"])
+
+    def test_a_bad_character_class_spoils_only_its_own_entry(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT), ("bad", "\n  - src/[z-a]*.js"))
+        self.assertEqual(self.by_paths(shop, ["src/checkout/cart.js"]), ["checkout"])
+        self.assertEqual(self.by_text(shop, "look at src/checkout/cart.js"), ["checkout"])
+        self.assertTrue(recall.start_text(shop.dir).startswith("Project memory:"))
+
+    def test_a_very_long_word_costs_little(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT), ("sql", "\n  - '**/*.sql'"),
+                              ("tests", "\n  - src/**/*.test.js"))
+        blob = base64.b64encode(bytes(range(256)) * 1465).decode()  # 500K characters, with many /
+        for name, call in (("prompt", lambda: recall.rules_for_text(shop.dir, "look at " + "a/" * 20000)),
+                           ("command", lambda: recall.rules_for_command(shop.dir, "echo %s | base64 -d" % blob,
+                                                                        str(shop.dir)))):
+            started = time.monotonic()
+            self.assertEqual(call(), [], name)
+            self.assertLess(time.monotonic() - started, 2, name)
 
     def test_text_that_does_not_name_it(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
