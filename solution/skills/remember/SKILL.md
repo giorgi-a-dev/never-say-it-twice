@@ -1,6 +1,7 @@
 ---
 name: remember
 description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else.
+allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *)
 ---
 
 # Remember

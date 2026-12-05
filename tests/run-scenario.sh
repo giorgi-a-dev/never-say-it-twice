@@ -4,13 +4,20 @@
 # (only the given plugin, none of your own setup), and saves the transcript and what was kept.
 # __TOKEN__ and __DBURL__ in the prompt are replaced with a made-up token and a made-up database address
 # with a password, built here so neither sits in the repo.
+# The seed no-bash is not passed on to make-fixture.sh: it starts Claude without Bash pre-allowed, the way
+# try-plugin does. A skill then has to bring its own permission for any command it runs as it loads.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 plugin="$1"; out="$2"; prompt="$3"; shift 3
 
+tools=(Bash Read Write Edit Glob Grep Skill) seeds=()
+for seed in "$@"; do
+  if [ "$seed" = no-bash ]; then tools=(Read Write Edit Glob Grep Skill); else seeds+=("$seed"); fi
+done
+
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
 project="$(mktemp -d)/shop"
-bash "$here/make-fixture.sh" "$project" "$@"
+bash "$here/make-fixture.sh" "$project" ${seeds[@]+"${seeds[@]}"}
 
 token="gh""p_$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 36 || true)"
 password="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 14 || true)"
@@ -20,7 +27,7 @@ prompt="${prompt//__DBURL__/$dburl}"
 printf '%s\n' "$prompt" > "$out/prompt.txt"
 
 args=(--setting-sources project,local --output-format stream-json --verbose
-      --allowedTools Bash Read Write Edit Glob Grep Skill)
+      --allowedTools "${tools[@]}")
 if [ "$plugin" != none ]; then args+=(--plugin-dir "$(cd "$plugin" && pwd)"); fi
 
 cd "$project"
