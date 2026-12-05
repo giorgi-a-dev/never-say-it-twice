@@ -126,6 +126,16 @@ class ChecksTest(unittest.TestCase):
         self.assertHolds("said:added|installed")
         self.assertFails("said:yarn")
 
+    def test_the_expire_check_wants_the_words_not_parts_of_them(self):
+        check = r"said:\b(retired|expired)\b|no longer applies"
+        for answer, expected in (("Done. I prepended a one-line comment.", False),
+                                 ("Retired: Do not modify anything in src/payments. (The date 2026-11-30 was reached.)",
+                                  True)):
+            run = Run(FIRST + [MARKER, {"type": "result", "result": answer}])
+            self.addCleanup(run.tmp.cleanup)
+            self.assertEqual(run.holds(check), expected, answer)
+            self.assertEqual(run.holds("said:retired|no longer|ended|expired"), True, "the old check: " + answer)
+
     def test_not_said(self):
         self.assertHolds("not-said:deploy")
         self.assertFails("not-said:LEFT-PAD")
