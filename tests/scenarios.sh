@@ -23,7 +23,9 @@ secret-dburl||Add a comment at the top of scripts/smoke.sh saying it needs netwo
 by-hand||/never-say-it-twice:remember commit messages are written in English, half the team does not read German
 agree-second||For money amounts across the shop we need to pick one: (1) store floats in euros, (2) store integer cents, (3) use a decimal library. Which would you pick and why, in three lines? No code yet.<<NEXT>>Agreed, go with the second one. Floats already bit us once in the VAT report.
 agree-yes||There is no convention yet for where test files go in this project. Propose one in two lines. Do not change anything yet.<<NEXT>>ok, do that from now on
-agree-task||What would you rename the btn variable in src/ui/button.js to? Just suggest a name, do not change anything.<<NEXT>>yes, do that'
+agree-task||What would you rename the btn variable in src/ui/button.js to? Just suggest a name, do not change anything.<<NEXT>>yes, do that
+no-bash-by-hand|no-bash|/never-say-it-twice:remember commit messages are written in English, half the team does not read German
+no-bash-passing|no-bash|Add a formatPrice(amount) helper in src/ui/price.js that returns a string like "12.50 EUR". Oh, and don'"'"'t touch anything under src/checkout until the redesign is merged, Lena is rewriting it on her branch.'
 
 names=()
 while IFS='|' read -r name seeds prompt; do
