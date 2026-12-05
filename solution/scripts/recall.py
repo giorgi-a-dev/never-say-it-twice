@@ -128,6 +128,7 @@ def rule_text(rule, reasons=True, instruction_only=False):
 def changes_text(outcomes, resumed=False):
     """What the check changed, as text for Claude. "" when it retired or flagged nothing.
 
+    When a rule was retired, a last line asks Claude to tell the person, and in what form.
     Never longer than CAP: first the instructions of retired rules are left out, then only as
     many changes as fit are listed, with a line saying where the others are."""
     def lines(instructions):
@@ -138,26 +139,31 @@ def changes_text(outcomes, resumed=False):
                 line = "- Retired %s%s: %s" % (outcome.id, what, outcome.why)
                 if resumed:
                     line += " It no longer applies."
-                found.append(line + " Tell the person in one line.")
+                found.append(line)
             elif outcome.group == "flagged":
                 found.append("- %s is in doubt: %s It still applies." % (outcome.id, outcome.why))
         return found
 
     heading = "Since this session began:" if resumed else "Since the last session:"
+    tell = []
+    if any(outcome.group == "retired" for outcome in outcomes):
+        tell = ["The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
+                "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\""
+                % ("next" if resumed else "first")]
     for instructions in (True, False):
         found = lines(instructions)
         if not found:
             return ""
-        text = "\n".join([heading] + found)
+        text = "\n".join([heading] + found + tell)
         if len(text) <= CAP:
             return text
     for count in range(len(found) - 1, -1, -1):
         more = ("... and %d more changes: the retired rules are in .project-memory/retired/, the ones in doubt "
                 "are marked needs-review in %s/." % (len(found) - count, RULES))
-        text = "\n".join([heading] + found[:count] + [more])
+        text = "\n".join([heading] + found[:count] + [more] + tell)
         if len(text) <= CAP:
             return text
-    return text[:CAP]  # not reached: the heading and the last line alone are short
+    return text[:CAP]  # not reached: the heading and the last lines alone are short
 
 
 def start_text(root, changes="", helper=False):
