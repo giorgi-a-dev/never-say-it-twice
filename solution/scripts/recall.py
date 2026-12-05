@@ -24,7 +24,7 @@ as "block").
 """
 import argparse
 import datetime
-import fnmatch
+import functools
 import os
 import pathlib
 import re
@@ -239,47 +239,131 @@ def fixed_start(pattern):
     return "/".join(start).rstrip("/")
 
 
-def holds(entry, relative):
-    """Whether a scope entry holds a path that is relative to the project folder."""
+@functools.lru_cache(maxsize=None)
+def matcher(entry):
+    """A scope entry as a regular expression with the meaning glob gives it, or None for an empty entry.
+
+    "**/" is any number of folders, also none; "*" and "?" stay inside one folder name; a pattern
+    that ends in "/**" also holds the folder itself. An entry without * ? [ matches only itself."""
     entry = clean_entry(entry)
     if not entry:
+        return None
+    if entry == "**":
+        return re.compile(".*", re.DOTALL)
+    out, i = [], 0
+    while i < len(entry):
+        char = entry[i]
+        if entry.startswith("**/", i) and (i == 0 or entry[i - 1] == "/"):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif entry.startswith("/**", i) and i + 3 == len(entry):
+            out.append("(?:/.*)?")
+            i += 3
+        elif char == "*":
+            out.append("[^/]*")
+            while i < len(entry) and entry[i] == "*":
+                i += 1
+        elif char == "?":
+            out.append("[^/]")
+            i += 1
+        elif char == "[" and "]" in entry[i + 2:]:
+            end = entry.index("]", i + 2)
+            inner = entry[i + 1:end]
+            if inner.startswith("!"):
+                inner = "^" + inner[1:]
+            out.append("[" + inner.replace("\\", "\\\\") + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(char))
+            i += 1
+    return re.compile("".join(out), re.DOTALL)
+
+
+def holds(entry, relative):
+    """Whether a scope entry holds a path that is relative to the project folder.
+
+    It holds the path when it matches the path or a folder the path is in, the way a scope
+    "src/checkout/" holds every file under that folder."""
+    regex = matcher(entry)
+    if regex is None:
         return False
-    if is_pattern(entry):
-        return fnmatch.fnmatchcase(relative, entry)
-    return relative == entry or relative.startswith(entry + "/")
+    parts = relative.split("/")
+    return any(regex.fullmatch("/".join(parts[:end])) for end in range(1, len(parts) + 1))
 
 
 def path_rules(root):
     return [rule for rule in load(root)[0] if rule.tier == "path"]
 
 
+def relative_to(path, top):
+    """path relative to the folder top, with /; "." for top itself; None when it is not inside."""
+    if path == top:
+        return "."
+    top = top.rstrip(os.sep) + os.sep
+    return path[len(top):].replace(os.sep, "/") if path.startswith(top) else None
+
+
+def real(path):
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):  # a NUL byte, or a loop of links
+        return path
+
+
+def inside(root, paths, base=None, resolve=True):
+    """The paths that lie inside the project folder, relative to it.
+
+    A relative path is taken from base (default: the project folder). Each path is looked at
+    as given (a link inside a scope stays in the scope) and, with resolve, also with every link
+    resolved (a project reached through a link). resolve=False resolves a path only when as given
+    it is outside the project: that costs nothing for the many words of a long text."""
+    tops = {os.path.normpath(os.path.abspath(str(root))), real(str(root))}
+    base = str(base or root)
+    found = set()
+    for path in paths:
+        given = os.path.normpath(os.path.join(base, path))
+        forms = [given]
+        here = [relative_to(given, top) for top in tops]
+        if resolve or not any(here):
+            forms.append(real(given))
+        for form in forms:
+            for top in tops:
+                relative = relative_to(form, top)
+                if relative:
+                    found.add(relative)
+    return found
+
+
+def matching(rules, relatives):
+    return [rule for rule in rules if any(holds(entry, relative) for entry in rule.scope for relative in relatives)]
+
+
 def rules_for_paths(root, paths):
     """The path rules whose scope holds one of the paths (absolute, or relative to root)."""
-    real_root = os.path.realpath(str(root))
-    relatives = []
-    for path in paths:
-        real = os.path.realpath(os.path.join(real_root, path))
-        if real == real_root:
-            relatives.append(".")
-        elif real.startswith(real_root.rstrip(os.sep) + os.sep):
-            relatives.append(real[len(real_root.rstrip(os.sep)) + 1:].replace(os.sep, "/"))
-    return [rule for rule in path_rules(root)
-            if any(holds(entry, relative) for entry in rule.scope for relative in relatives)]
+    return matching(path_rules(root), inside(root, paths))
 
 
-def names(text, entry):
-    """Whether the text names the entry (a pattern by its fixed start), not as part of a longer word."""
-    entry = clean_entry(entry)
-    if is_pattern(entry):
-        entry = fixed_start(entry)
-    if not entry:
-        return False
-    return re.search(r"(?<![\w-])" + re.escape(entry) + r"(?![\w-])", text) is not None
+QUOTES_AND_MARKS = "\"'`()[]{}<>,;:!?"
 
 
-def rules_for_text(root, text):
-    """The path rules with a scope entry that the text names."""
-    return [rule for rule in path_rules(root) if any(names(text, entry) for entry in rule.scope)]
+def words(text):
+    """The words of a text that could be paths: quotes, brackets and a closing full stop taken off."""
+    found = set()
+    for word in re.split(r"[\s=,;|&<>()]+", text):
+        word = word.strip(QUOTES_AND_MARKS).rstrip(".").strip(QUOTES_AND_MARKS)
+        while word.startswith("./"):
+            word = word[2:]
+        if word:
+            found.add(word)
+    return found
+
+
+def rules_for_text(root, text, base=None):
+    """The path rules whose scope holds a path the text names.
+
+    The text is split into words, and each word is matched as a path the same way a path is.
+    A relative one is taken from base (a shell command's working folder), else from root."""
+    return matching(path_rules(root), inside(root, words(text), base, resolve=False))
 
 
 def handover_text(rules, heading):

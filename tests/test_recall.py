@@ -333,21 +333,77 @@ class ScopeTest(unittest.TestCase):
     def test_text_that_names_the_scope(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
         for text in ("rename addToCart in src/checkout/cart.js", "don't touch src/checkout.", "`ls ./src/checkout`",
-                     "/tmp/p/src/checkout/a"):
+                     "%s/src/checkout/a" % shop.dir, 'look at "src/checkout/cart.js", please'):
             self.assertEqual(self.by_text(shop, text), ["checkout"], text)
 
     def test_text_that_does_not_name_it(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
-        for text in ("fix the checkout page", "edit src/checkout-old/a.js", "cart.js is broken", ""):
+        for text in ("fix the checkout page", "edit src/checkout-old/a.js", "cart.js is broken", "",
+                     "/tmp/p/src/checkout/a"):
             self.assertEqual(self.by_text(shop, text), [], text)
 
-    def test_text_names_a_pattern_scope_by_its_fixed_start(self):
+    def test_text_names_a_pattern_scope_as_a_pattern(self):
         shop = self.shop_with(("payments", "\n  - src/payments/**"))
         self.assertEqual(self.by_text(shop, "look at src/payments/v2.js"), ["payments"])
         shop = self.shop_with(("sql", "\n  - **/*.sql"))
         (shop.dir / "db").mkdir()
         (shop.dir / "db/a.sql").write_text("x\n")
-        self.assertEqual(self.by_text(shop, "run db/a.sql"), [])
+        self.assertEqual(self.by_text(shop, "run db/a.sql"), ["sql"])
+
+    def patterns_shop(self):
+        """The review's table: four pattern scopes and a folder scope, each with a file it matches."""
+        shop = self.shop_with(("tests-star", "\n  - src/**/*.test.js"), ("sql-any", "\n  - **/*.sql"),
+                              ("co-star", "\n  - src/checkout/**"), ("js-one-level", "\n  - src/*.js"),
+                              ("co-folder", self.CHECKOUT))
+        (shop.dir / "src/ui/b.test.js").write_text("x\n")
+        (shop.dir / "src/main.js").write_text("x\n")
+        (shop.dir / "db").mkdir()
+        (shop.dir / "db/a.sql").write_text("x\n")
+        return shop
+
+    def test_a_pattern_matches_with_glob_meaning(self):
+        shop = self.patterns_shop()
+        for path, expected in (("src/a.test.js", ["js-one-level", "tests-star"]),
+                               ("top.sql", ["sql-any"]),
+                               ("src/checkout", ["co-folder", "co-star"]),
+                               ("src/lib/util.js", []),
+                               ("src/checkout/cart.js", ["co-folder", "co-star"])):
+            self.assertEqual(sorted(self.by_paths(shop, [path])), expected, path)
+
+    def test_text_is_matched_token_by_token_with_the_same_matcher(self):
+        shop = self.patterns_shop()
+        for text, expected in (("cat src/main.js", ["js-one-level"]),
+                               ("look in src", []),
+                               ("psql -f db/a.sql", ["sql-any"]),
+                               ("open src/checkout.test.js", ["js-one-level", "tests-star"]),  # not the folder
+                               ("edit packages/web/src/checkout/x.js", [])):
+            self.assertEqual(sorted(self.by_text(shop, text)), expected, text)
+
+    def test_text_with_the_project_folder_in_front(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_text(shop, "cat '%s/src/checkout/cart.js'" % shop.dir), ["checkout"])
+        self.assertEqual(self.by_text(shop, "cat /elsewhere/src/checkout/cart.js"), [])
+
+    def test_text_relative_to_a_working_folder(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        found = recall.rules_for_text(shop.dir, "sed -i s/a/b/ checkout/cart.js", base=str(shop.dir / "src"))
+        self.assertEqual(self.ids(found), ["checkout"])
+        self.assertEqual(self.by_text(shop, "sed -i s/a/b/ checkout/cart.js"), [])
+
+    def test_a_symlink_inside_a_scope(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        (shop.dir / "shared").mkdir()
+        (shop.dir / "shared/config.js").write_text("x\n")
+        (shop.dir / "src/checkout/config.js").symlink_to(shop.dir / "shared/config.js")
+        self.assertEqual(self.by_paths(shop, [str(shop.dir / "src/checkout/config.js")]), ["checkout"])
+        self.assertEqual(self.by_text(shop, "cat src/checkout/config.js"), ["checkout"])
+
+    def test_a_scope_folder_that_is_a_symlink(self):
+        shop = self.shop_with(("legacy", "\n  - src/legacy/"))
+        (shop.dir / "vendor/legacy").mkdir(parents=True)
+        (shop.dir / "src/legacy").symlink_to(shop.dir / "vendor/legacy")
+        self.assertEqual(self.by_paths(shop, [str(shop.dir / "src/legacy/a.js")]), ["legacy"])
+        self.assertEqual(self.by_paths(shop, ["src/legacy"]), ["legacy"])
 
     def test_handover_text(self):
         shop = self.shop_with(("checkout", self.CHECKOUT))
