@@ -31,7 +31,7 @@ The test: would a session next week, working on something else, need to know thi
 
 ## The record
 
-One file per rule: `.project-memory/rules/<id>.yaml` under the project folder. It has exactly these fields, in this order:
+One file per rule: `.project-memory/rules/<id>.yaml` under the project folder. It has exactly these fields, in this order (`applies_when` is optional and explained below):
 
 ```yaml
 id: checkout-freeze
@@ -88,7 +88,7 @@ Choosing the branch for `branch_merged`:
 
 Read them in Facts before writing.
 
-- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. One topic has one record.
+- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. An old `applies_when` the new answer no longer needs is dropped. One topic has one record.
 - **Its condition is met, or the person ends it:** set `status: retired`, add `retired: <Today>` and `retired_reason: <what the person said>` after `status`, and move the file to `.project-memory/retired/`.
 - **Already says the same:** leave it.
 
