@@ -13,11 +13,13 @@ hook output:
   - helper-start   gives a helper agent the start text.
 
 A path rule is handed over once per session and agent. What was handed over is kept as empty
-files named by rule id in the state folder ($CLAUDE_PLUGIN_DATA/delivered); nothing else is
-written there, and the prompt is never written anywhere.
+files named by the rule's file name in the state folder ($CLAUDE_PLUGIN_DATA/delivered, or a
+folder of the user's own in the system temp folder); nothing else is written there, and the
+prompt is never written anywhere.
 
 It only adds context: it never denies, asks about or changes a tool call. Whatever goes wrong,
-it prints nothing more and exits 0.
+it exits 0; at session start it then prints one line saying the project memory could not be
+loaded, and otherwise nothing more.
 """
 import datetime
 import json
@@ -57,9 +59,13 @@ def safe(name):
 
 
 def state_folder():
+    """$CLAUDE_PLUGIN_DATA/delivered. Without it, a folder in the system temp folder named for this
+    user, so another user of the machine can neither read it nor stand in its way."""
     data = os.environ.get("CLAUDE_PLUGIN_DATA")
-    base = pathlib.Path(data) if data else pathlib.Path(tempfile.gettempdir()) / "never-say-it-twice"
-    return base / "delivered"
+    if data:
+        return pathlib.Path(data) / "delivered"
+    user = os.getuid() if hasattr(os, "getuid") else "user"
+    return pathlib.Path(tempfile.gettempdir()) / ("never-say-it-twice-%s" % user) / "delivered"
 
 
 def newest_change(folder):
@@ -92,13 +98,15 @@ def not_yet_handed(rules, state, session, agent):
         return []
     folder = state / safe(session) / safe(agent)
     try:
+        state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # only the user may look in
         folder.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
     fresh = []
     for rule in rules:
         try:
-            os.close(os.open(str(folder / safe(rule.id)), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            # Named by the record's file, which is unique in its folder; two records may share an id.
+            os.close(os.open(str(folder / safe(rule.stem)), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
         except FileExistsError:
             continue
         except OSError:
@@ -130,6 +138,19 @@ def tool_paths(name, given, cwd, recall):
 
 # --- The events -------------------------------------------------------------------------------
 
+def project_root(cwd, find_project):
+    """The nearest folder with .project-memory/ at or above the call's own working folder, so a copy
+    of the project inside it (a git worktree) keeps its own rules. Without one, the project Claude
+    Code names, or the folder find_project falls back to."""
+    start = pathlib.Path(cwd)
+    if start.is_dir():
+        start = start.resolve()
+        for folder in [start] + list(start.parents):
+            if (folder / ".project-memory").is_dir():
+                return folder
+    return find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+
+
 def context(event_name, text):
     """The JSON form, the one whose text reaches the model for PreToolUse and SubagentStart."""
     return json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}})
@@ -143,7 +164,7 @@ def answer(event, data):
     from check_rules import check_all, find_project
 
     cwd = text_of(data, "cwd") or os.getcwd()
-    root = find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    root = project_root(cwd, find_project)
     state = state_folder()
     session = text_of(data, "session_id") or "no-session"
     agent = text_of(data, "agent_id") or "main"
@@ -184,14 +205,23 @@ def answer(event, data):
     return ""
 
 
+FAILED_START = "Project memory could not be loaded: the plugin's loader failed. Rules in .project-memory/rules/ still apply."
+
+
 def main():
+    event = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
-        text = answer(sys.argv[1] if len(sys.argv) > 1 else "", read_input())
+        text = answer(event, read_input())
         if text:
             sys.stdout.buffer.write((text + "\n").encode("utf-8"))
             sys.stdout.flush()
     except BaseException:  # a hook must never fail; whatever was not printed stays unprinted
-        pass
+        if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
+            try:
+                sys.stdout.buffer.write((FAILED_START + "\n").encode("utf-8"))
+                sys.stdout.flush()
+            except BaseException:
+                pass
     return 0
 
 

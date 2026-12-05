@@ -213,6 +213,22 @@ class RecallTest(unittest.TestCase):
             self.assertIn("1 rule was not checked", text)
             self.assertIn("Retired d", text)
 
+    def test_the_person_is_told_exactly_when_a_rule_was_retired(self):
+        retired = Outcome("retired", "payments-freeze", "Do not touch payments.", "The date 2026-11-30 was reached.", [])
+        flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
+        tell = "Begin your %s reply with one line per retired rule"
+        start = recall.changes_text([retired, flagged])
+        self.assertIn(tell % "first", start)
+        self.assertIn('"Retired: <instruction> (<why it ended>)."', start)
+        resumed = recall.changes_text([retired], resumed=True)
+        self.assertIn(tell % "next", resumed)
+        self.assertNotIn(tell % "first", resumed)
+        for resumed in (False, True):
+            only_marked = recall.changes_text([flagged, Outcome("unchecked", "u", "U.", "", [])], resumed=resumed)
+            self.assertIn("ui-rule", only_marked)
+            self.assertNotIn("Begin your", only_marked)
+            self.assertNotIn("Retired", only_marked)
+
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]
         self.assertEqual(recall.changes_text(outcomes), "")

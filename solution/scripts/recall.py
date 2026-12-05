@@ -54,6 +54,7 @@ class Rule:
         get = record.fields.get
         self.root = root
         self.id = record.id
+        self.stem = record.path.stem
         self.file = record.path.relative_to(root).as_posix()
         self.instruction = get("instruction", "")
         self.reason = get("reason", "")

@@ -306,13 +306,84 @@ class HookTest(unittest.TestCase):
     def test_started_in_a_subfolder(self):
         shop = self.shop(PNPM, CHECKOUT)
         src = shop.dir / "src"
-        env = {"CLAUDE_PROJECT_DIR": None}
-        done = self.call(shop, "tool", {"session_id": "s1", "cwd": str(src), "tool_name": "Read",
-                                        "tool_input": {"file_path": "checkout/cart.js"}}, cwd=src, env=env)
-        self.assert_handed(done)
-        done = self.call(shop, "session-start", {"session_id": "s1", "cwd": str(src), "source": "startup"},
-                         cwd=src, env=env)
+        # Claude Code always sets CLAUDE_PROJECT_DIR; without it the project is found from the working folder.
+        for number, env in enumerate(({}, {"CLAUDE_PROJECT_DIR": None})):
+            session = "sub%d" % number
+            done = self.call(shop, "tool", {"session_id": session, "cwd": str(src), "tool_name": "Read",
+                                            "tool_input": {"file_path": "checkout/cart.js"}}, cwd=src, env=env)
+            self.assert_handed(done)
+            done = self.call(shop, "session-start", {"session_id": session, "cwd": str(src), "source": "startup"},
+                             cwd=src, env=env)
+            self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+
+    def test_a_symlinked_project(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        link = shop.tmp / "link to shop"
+        link.symlink_to(shop.dir)
+        env = {"CLAUDE_PROJECT_DIR": str(link)}
+        done = self.call(shop, "session-start", {"session_id": "s1", "cwd": str(link), "source": "startup"},
+                         cwd=link, env=env)
         self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+        for number, path in enumerate((link / "src/checkout/cart.js", shop.dir / "src/checkout/cart.js")):
+            done = self.call(shop, "tool", {"session_id": "l%d" % number, "cwd": str(link), "tool_name": "Read",
+                                            "tool_input": {"file_path": str(path)}}, cwd=link, env=env)
+            self.assert_handed(done)
+
+    def test_a_pattern_scope(self):
+        shop = self.shop(rule("tests", scope="\n  - src/**/*.test.js", instruction="Never skip a test."))
+        (shop.dir / "src/ui/button.test.js").write_text("x\n")
+        done = self.read(shop, "src/ui/button.test.js")
+        self.assertIn("Never skip a test.", handed(done))
+        self.assertIn("Never skip a test.", handed(self.read(shop, "src/a.test.js", session="s2")))
+        self.assertEqual(self.read(shop, "src/ui/button.js", session="s3").stdout, "")
+        done = self.tool(shop, "Bash", {"command": "node --test src/checkout/cart.test.js"}, session="s4")
+        self.assertIn("Never skip a test.", handed(done))
+
+    def test_two_records_with_the_same_id_are_both_handed_over(self):
+        shop = self.shop(CHECKOUT)
+        shop.keep("checkout-tests", CHECKOUT.replace(INSTRUCTION, "Keep the checkout tests green."))
+        context = handed(self.read(shop))
+        self.assertIn(INSTRUCTION, context)
+        self.assertIn("Keep the checkout tests green.", context)
+        self.assertEqual(self.read(shop).stdout, "")
+
+    def test_a_copy_of_the_project_below_it_has_its_own_rules(self):
+        shop = self.shop(CHECKOUT)
+        copy = shop.tmp / "copy"
+        shutil.copytree(str(shop.dir), str(copy), ignore=shutil.ignore_patterns(".git"))
+        (copy / ".project-memory/rules/checkout-freeze.yaml").write_text(
+            CHECKOUT.replace(INSTRUCTION, "The copy's own rule."))
+        inner = shop.dir / ".claude" / "worktrees" / "w"
+        inner.parent.mkdir(parents=True)
+        shutil.move(str(copy), str(inner))
+        done = self.call(shop, "tool", {"session_id": "s1", "cwd": str(inner), "tool_name": "Read",
+                                        "tool_input": {"file_path": str(inner / "src/checkout/cart.js")}}, cwd=inner)
+        self.assertIn("The copy's own rule.", handed(done))
+        self.assertNotIn(INSTRUCTION, handed(done))
+
+    def test_a_loader_that_fails_at_session_start_says_so_in_one_line(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (plugin / "scripts" / "recall.py").write_text("raise RuntimeError('broken on purpose')\n")
+        run = plugin / "hooks" / "run.sh"
+        done = self.start(shop, run=run)
+        self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+        self.assertIn("Project memory could not be loaded", done.stdout)
+        self.assertNotIn("broken on purpose", done.stdout)
+        self.assertEqual(done.stderr, "")
+        self.assertEqual(self.read(shop, run=run).stdout, "")
+
+    def test_the_fallback_state_folder_is_the_users_own(self):
+        shop = self.shop(CHECKOUT)
+        temp = shop.tmp / "temp"
+        temp.mkdir()
+        env = {"CLAUDE_PLUGIN_DATA": None, "TMPDIR": str(temp)}
+        self.assert_handed(self.read(shop, env=env))
+        self.assertEqual(self.read(shop, env=env).stdout, "")
+        made = list(temp.iterdir())
+        self.assertEqual([path.name for path in made], ["never-say-it-twice-%d" % os.getuid()])
+        self.assertEqual(made[0].stat().st_mode & 0o777, 0o700)
 
     def test_stdin_that_is_not_json(self):
         shop = self.shop(PNPM, CHECKOUT)
