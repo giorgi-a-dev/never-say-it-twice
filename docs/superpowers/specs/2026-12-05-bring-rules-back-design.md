@@ -381,7 +381,51 @@ Each can be struck or changed without touching the rest.
   was found.
 - Whether the `recheck` skill's text needs a line about session start, decided by its scenarios.
 
+## What the build changed or made exact
+
+Found while building and in the review of the whole branch, and decided by me (Claude) while the plan
+ran. Each is small against the design above; together they are what the code really does.
+
+- **The check gets 12 seconds at session start.** `check_all` takes an optional deadline, looked at
+  between rules. A rule not reached is left as it is and counted in the session-start text. Called by
+  hand or from the `recheck` skill there is no deadline, so the check behaves as job 2 left it.
+  Without this, a slow check (many merges since a branch rule was made) ran into the hook's timeout
+  and the session got nothing.
+- **A scope written as a pattern has glob meaning** in one matcher used for paths and for text:
+  `**/` is any number of folders, also none; `*` and `?` stay inside one path segment.
+- **Text is matched word by word.** A prompt or shell command is split into words, marks around a
+  word are taken off (quotes, brackets, a leading `@`, emphasis, a closing `'s` or full stop), and
+  each word is matched as a path. A shell command's relative words are read from its working folder.
+- **Working from inside a scope counts.** A Glob or Grep without a folder is aimed at the working
+  folder, and a shell command run from inside a scope hands the rule over.
+- **"Place gone" is decided only when needed.** The tool and prompt hooks match first and look on disk
+  only for a rule that matched, so a call outside every scope walks no folder.
+- **The project is found from the working folder first**: the nearest `.project-memory/` at or above
+  the call's own folder, and only then the one Claude Code names as the project.
+- **The delivered list is keyed by the record's file name**, not its `id:` line, so two records that
+  share an id are both handed over.
+- **A failure while loading at session start prints one plain line**, not nothing.
+- **Shortening under the cap** applies to everything printed: the start text, a hand-over, and the
+  list of what the check changed.
+- **Telling the person about a retirement** is asked of Claude on a line of its own, with the form of
+  the line ("Retired: <instruction> (<why>)."). Measured: told in 2 of 3 runs. It rests on the model.
+
 ## Known limits
+
+- **The retirement notice is not steady** (2 of 3 runs). Plain code could show it through the hook's
+  message to the person; that changes call 4 and was not built.
+- **Claude looks into `.project-memory/` by itself.** The awareness line names the folder, and on a
+  small project Claude often lists or reads it early. That covered the write-first gap in every
+  measured run, and it means a path rule can be read outside its scope. The line was left as designed.
+- **A store above the project.** The project is the nearest folder upward with `.project-memory/`,
+  without a limit: a store made once in the home folder would serve every project below that has
+  none. This is job 2's code and was left.
+- **A path rule whose place disappears during a session** is handed over by neither route until the
+  next clear or compact.
+- **macOS without the developer tools:** `python3` can be a stub there that only asks to install them.
+  Session start then prints nothing. Not tried on a Mac.
+- **Session start on a very large tree** can still take most of a second per pattern scope with no or
+  a late match (measured 0.8 s on 300,000 files with four patterns).
 
 - **The write-first gap.** A path rule first met on a write, with nothing read there before and no
   path in the prompt, arrives after that write. Only blocking prevents it. Measured here, not fixed.
