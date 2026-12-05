@@ -1,6 +1,6 @@
 ---
 name: recheck
-description: Use when the person asks whether the project's kept rules still apply, are still up to date, or have expired or gone stale, or wants the rules in `.project-memory/` checked, reviewed or cleaned up. Also when a kept rule looks out of date: its end date has passed, its branch may have been merged, it names a file, folder or branch that is gone, the code no longer matches it, or it is marked `needs-review`.
+description: Use when the person asks whether the project's kept rules still apply, are still up to date, or have expired or gone stale, or wants the kept rules checked, reviewed or cleaned up. Also when a kept rule looks out of date: its end date has passed, its branch may have been merged, it names a file, folder or branch that is gone, the code no longer matches it, or it is marked `needs-review`.
 allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/check.sh" *)
 ---
 
