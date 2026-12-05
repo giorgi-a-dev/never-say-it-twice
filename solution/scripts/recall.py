@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """recall.py start [project folder] [--check] [--today YYYY-MM-DD] [--helper]
+recall.py paths <project folder> <path>...
+recall.py text <project folder>      (the text is read from standard input)
 
 Brings the rules kept in .project-memory/rules/ back at the start of a session. It reads the
 records, sorts each rule into a tier, and prints the text Claude is given:
 
   - project:  no scope and no "applies_when" line. Printed in full.
   - task:     no scope, and an "applies_when" phrase. Listed by phrase and file only.
-  - path:     a scope. Not printed here; it is handed over when Claude works in that place.
+  - path:     a scope. Not printed here; it is handed over when Claude works in that place
+              ("recall.py paths" for paths Claude touches, "recall.py text" for paths a request names).
   - doubt:    a scope with a path that is gone, so nothing can trigger it by touch. Printed in
               full, like a project rule, until someone settles it.
 
@@ -21,7 +24,10 @@ as "block").
 """
 import argparse
 import datetime
+import fnmatch
+import os
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "recheck"))
@@ -178,6 +184,85 @@ def start_text(root, changes="", helper=False):
     return text[:CAP]  # only reached when the fixed parts alone (tasks, unreadable, changes) pass CAP
 
 
+# --- Which path rules a place falls under -----------------------------------------------------
+
+PATTERN_MARKS = "*?["
+HEADING_PATHS = "Project rules for where you are working:"
+HEADING_TEXT = "Project rules for paths this request names:"
+
+
+def is_pattern(entry):
+    return any(mark in entry for mark in PATTERN_MARKS)
+
+
+def clean_entry(entry):
+    """A scope entry without a leading ./ and without a trailing /."""
+    entry = entry.strip()
+    while entry.startswith("./"):
+        entry = entry[2:]
+    return entry.rstrip("/")
+
+
+def fixed_start(pattern):
+    """The path segments before the first one with * ? or [ in it, joined with /. "" when the first has one."""
+    start = []
+    for segment in pattern.split("/"):
+        if is_pattern(segment):
+            break
+        start.append(segment)
+    return "/".join(start)
+
+
+def holds(entry, relative):
+    """Whether a scope entry holds a path that is relative to the project folder."""
+    entry = clean_entry(entry)
+    if not entry:
+        return False
+    if is_pattern(entry):
+        return fnmatch.fnmatchcase(relative, entry)
+    return relative == entry or relative.startswith(entry + "/")
+
+
+def path_rules(root):
+    return [rule for rule in load(root)[0] if rule.tier == "path"]
+
+
+def rules_for_paths(root, paths):
+    """The path rules whose scope holds one of the paths (absolute, or relative to root)."""
+    real_root = os.path.realpath(str(root))
+    relatives = []
+    for path in paths:
+        real = os.path.realpath(os.path.join(real_root, path))
+        if real == real_root:
+            relatives.append(".")
+        elif real.startswith(real_root.rstrip(os.sep) + os.sep):
+            relatives.append(real[len(real_root.rstrip(os.sep)) + 1:].replace(os.sep, "/"))
+    return [rule for rule in path_rules(root)
+            if any(holds(entry, relative) for entry in rule.scope for relative in relatives)]
+
+
+def names(text, entry):
+    """Whether the text names the entry (a pattern by its fixed start), not as part of a longer word."""
+    entry = clean_entry(entry)
+    if is_pattern(entry):
+        entry = fixed_start(entry)
+    if not entry:
+        return False
+    return re.search(r"(?<![\w-])" + re.escape(entry) + r"(?![\w-])", text) is not None
+
+
+def rules_for_text(root, text):
+    """The path rules with a scope entry that the text names."""
+    return [rule for rule in path_rules(root) if any(names(text, entry) for entry in rule.scope)]
+
+
+def handover_text(rules, heading):
+    """The heading and the rules, or "" when there are none."""
+    if not rules:
+        return ""
+    return "\n".join([heading] + [rule_text(rule) for rule in rules])
+
+
 # --- The command line -------------------------------------------------------------------------
 
 class Arguments(argparse.ArgumentParser):
@@ -196,18 +281,35 @@ def a_day(text):
 
 def main():
     parser = Arguments(prog="recall.py", description="Brings the kept project rules back. See the top of this file.")
-    commands = parser.add_subparsers(dest="command", metavar="start")
+    commands = parser.add_subparsers(dest="command", metavar="start|paths|text")
     commands.required = True
     start = commands.add_parser("start", help="print the text for the start of a session")
     start.add_argument("folder", nargs="?", default="", help="a folder in the project (default: the current one)")
     start.add_argument("--check", action="store_true", help="run the plain checks first and report what they changed")
     start.add_argument("--today", type=a_day, default=None, help="check as if it were this day (YYYY-MM-DD)")
     start.add_argument("--helper", action="store_true", help="leave out what the check changed")
+    where = commands.add_parser("paths", help="print the path rules for these paths")
+    where.add_argument("folder", help="a folder in the project")
+    where.add_argument("paths", nargs="+", help="paths, absolute or relative to the project folder")
+    said = commands.add_parser("text", help="print the path rules for the paths named in the text on standard input")
+    said.add_argument("folder", help="a folder in the project")
     args = parser.parse_args()
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     root = find_project(args.folder)
+    if args.command == "paths":
+        text = handover_text(rules_for_paths(root, args.paths), HEADING_PATHS)
+        if text:
+            print(text)
+        return 0
+    if args.command == "text":
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        text = handover_text(rules_for_text(root, sys.stdin.read()), HEADING_TEXT)
+        if text:
+            print(text)
+        return 0
     changes = ""
     if args.check:
         changes = changes_text(check_all(root, args.today or datetime.date.today()))

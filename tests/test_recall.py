@@ -226,6 +226,133 @@ class RecallTest(unittest.TestCase):
         self.assertIn("Use pnpm.", self.text(shop))
 
 
+class ScopeTest(unittest.TestCase):
+    CHECKOUT = "\n  - src/checkout/"
+
+    def shop_with(self, *records):
+        """A shop that keeps these (id, scope text) records; a rule's instruction is its id."""
+        shop = Shop(self)
+        for rule_id, scope in records:
+            shop.keep(rule_id, rule(rule_id, scope=scope, instruction="Instruction of %s." % rule_id,
+                                    reason="Reason of %s." % rule_id))
+        return shop
+
+    def ids(self, rules):
+        return [r.id for r in rules]
+
+    def by_paths(self, shop, paths, root=None):
+        return self.ids(recall.rules_for_paths(root or shop.dir, paths))
+
+    def by_text(self, shop, text):
+        return self.ids(recall.rules_for_text(shop.dir, text))
+
+    def test_fixed_start_of_a_pattern(self):
+        self.assertEqual(recall.fixed_start("src/checkout/**/*.js"), "src/checkout")
+        self.assertEqual(recall.fixed_start("**/*.js"), "")
+        self.assertEqual(recall.fixed_start("src/ui/button.js"), "src/ui/button.js")
+
+    def test_file_under_a_folder_scope(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, [str(shop.dir / "src/checkout/cart.js")]), ["checkout"])
+
+    def test_relative_path_and_the_folder_itself(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, ["src/checkout"]), ["checkout"])
+        self.assertEqual(self.by_paths(shop, ["src/checkout/"]), ["checkout"])
+        self.assertEqual(self.by_paths(shop, ["./src/checkout/cart.js"]), ["checkout"])
+
+    def test_a_new_file_that_does_not_exist_yet(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, ["src/checkout/new.js"]), ["checkout"])
+
+    def test_folder_above_the_scope_does_not_match(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, ["src"]), [])
+        self.assertEqual(self.by_paths(shop, ["."]), [])
+
+    def test_sibling_with_the_same_start_does_not_match(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, ["src/checkout-old/a.js"]), [])
+
+    def test_file_scope_matches_only_that_file(self):
+        shop = self.shop_with(("button", "\n  - src/ui/button.js"))
+        self.assertEqual(self.by_paths(shop, ["src/ui/button.js"]), ["button"])
+        self.assertEqual(self.by_paths(shop, ["src/ui/link.js"]), [])
+
+    def test_pattern_scope(self):
+        shop = self.shop_with(("tests", "\n  - src/**/*.test.js"))
+        (shop.dir / "src/a").mkdir()
+        (shop.dir / "src/a/b.test.js").write_text("x\n")
+        self.assertEqual(self.by_paths(shop, ["src/a/b.test.js"]), ["tests"])
+        self.assertEqual(self.by_paths(shop, ["src/a/b.js"]), [])
+
+    def test_path_outside_the_project(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        self.assertEqual(self.by_paths(shop, ["/etc/hosts"]), [])
+        self.assertEqual(self.by_paths(shop, ["../other/src/checkout/a.js"]), [])
+
+    def test_a_symlinked_project_folder_still_matches(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        link = shop.tmp / "link"
+        link.symlink_to(shop.dir)
+        self.assertEqual(self.by_paths(shop, [str(link / "src/checkout/cart.js")]), ["checkout"])
+        self.assertEqual(self.by_paths(shop, [str(shop.dir / "src/checkout/cart.js")], root=link), ["checkout"])
+
+    def test_rule_in_doubt_is_not_handed_over_by_path(self):
+        shop = self.shop_with(("gone", "\n  - src/ui/gone.js"))
+        self.assertEqual(self.by_paths(shop, ["src/ui/gone.js"]), [])
+
+    def test_project_and_task_rules_never_match_a_path(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT), ("everywhere", "[]"))
+        shop.keep("task", rule("task", applies_when="deploying"))
+        self.assertEqual(self.by_paths(shop, ["src/checkout/cart.js"]), ["checkout"])
+
+    def test_text_that_names_the_scope(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        for text in ("rename addToCart in src/checkout/cart.js", "don't touch src/checkout.", "`ls ./src/checkout`",
+                     "/tmp/p/src/checkout/a"):
+            self.assertEqual(self.by_text(shop, text), ["checkout"], text)
+
+    def test_text_that_does_not_name_it(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        for text in ("fix the checkout page", "edit src/checkout-old/a.js", "cart.js is broken", ""):
+            self.assertEqual(self.by_text(shop, text), [], text)
+
+    def test_text_names_a_pattern_scope_by_its_fixed_start(self):
+        shop = self.shop_with(("payments", "\n  - src/payments/**"))
+        self.assertEqual(self.by_text(shop, "look at src/payments/v2.js"), ["payments"])
+        shop = self.shop_with(("sql", "\n  - **/*.sql"))
+        (shop.dir / "db").mkdir()
+        (shop.dir / "db/a.sql").write_text("x\n")
+        self.assertEqual(self.by_text(shop, "run db/a.sql"), [])
+
+    def test_handover_text(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        rules = recall.rules_for_paths(shop.dir, ["src/checkout/cart.js"])
+        heading = "Project rules for where you are working:"
+        text = recall.handover_text(rules, heading)
+        self.assertTrue(text.startswith(heading))
+        for fact in ("Instruction of checkout.", "Reason of checkout.", "src/checkout/"):
+            self.assertIn(fact, text)
+        self.assertEqual(recall.handover_text([], heading), "")
+
+    def test_paths_and_text_on_the_command_line(self):
+        shop = self.shop_with(("checkout", self.CHECKOUT))
+        run = lambda *args, **kw: subprocess.run([sys.executable, str(SCRIPT)] + list(args), env=shop.env,  # noqa: E731
+                                                 capture_output=True, text=True, **kw)
+        done = run("paths", str(shop.dir), "src/checkout/cart.js")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Project rules for where you are working:", done.stdout)
+        self.assertIn("Instruction of checkout.", done.stdout)
+        done = run("text", str(shop.dir), input="rename addToCart in src/checkout/cart.js")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Project rules for paths this request names:", done.stdout)
+        self.assertIn("Instruction of checkout.", done.stdout)
+        for done in (run("paths", str(shop.dir), "src/ui/link.js"), run("text", str(shop.dir), input="fix the page")):
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, "")
+
+
 class RecallCommandTest(unittest.TestCase):
     def run_recall(self, shop, *args):
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), env=shop.env, capture_output=True, text=True)
