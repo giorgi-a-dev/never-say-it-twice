@@ -61,14 +61,15 @@ def last_session(found):
 
 def tool_lines(event):
     """The "Name: detail" lines for the tools an assistant event used. The detail is the skill,
-    command, file path or pattern the tool was given."""
+    command, file path, pattern and folder the tool was given, those it has, joined by spaces."""
     lines = []
     if event.get("type") != "assistant":
         return lines
     for block in event.get("message", {}).get("content", []) or []:
         if isinstance(block, dict) and block.get("type") == "tool_use":
             arg = block.get("input") or {}
-            detail = arg.get("skill") or arg.get("command") or arg.get("file_path") or arg.get("pattern") or ""
+            keys = ("skill", "command", "file_path", "notebook_path", "pattern", "path", "glob")
+            detail = " ".join(str(arg[key]) for key in keys if arg.get(key))
             lines.append(f"{block.get('name')}: {detail}")
     return lines
 

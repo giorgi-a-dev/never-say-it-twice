@@ -40,7 +40,8 @@ RULES = ".project-memory/rules"
 # Claude looking through the store (see docs/how-the-plugin-works.md).
 CLOSING = (
     "Directory-specific rules will be provided automatically when you work with relevant files.\n"
-    "Do not look through the project memory store for rules yourself: each rule reaches you when it applies.\n"
+    "Do not look through the project memory store for rules yourself; read only the records this text names.\n"
+    "Every other rule reaches you when it applies.\n"
     "To keep a new rule or check the kept ones, use the remember and recheck skills.")
 
 TASKS = "Available task-specific rules (read the record before you start a task like these):"
@@ -204,7 +205,7 @@ def start_text(root, changes="", helper=False):
             if lines:
                 parts.append("\n".join([heading] + lines))
         if count < len(shown):
-            parts.append(left_out(shown[count:], "rules not shown", named))
+            parts.append(left_out(shown[count:], "rules", "that have no scope and no applies_when", named))
         if tasks:
             parts.append("\n".join([TASKS] + [
                 "- %s \u2192 %s" % (rule.applies_when, rule.file) for rule in tasks]))
@@ -224,19 +225,28 @@ def start_text(root, changes="", helper=False):
             return text
     plain = lambda rule: rule_text(rule, instruction_only=True)  # noqa: E731
     by_doubt = sorted(shown, key=lambda rule: rule.tier != "doubt")  # rules in doubt are kept ahead
-    for named in (True, False):
-        for count in range(len(shown), -1, -1):
-            text = build(plain, count, by_doubt, named)
-            if len(text) <= CAP:
-                return text
+    return best_cut(lambda count, named: build(plain, count, by_doubt, named), len(shown))
+
+
+def best_cut(make, total):
+    """The text with as many rules as fit under CAP. make(count, named) builds it with the first
+    count rules. The others are named by their records when that still fits at the same count, so
+    naming never costs a rule; else only where to find them."""
+    for count in range(total, -1, -1):
+        text = make(count, False)
+        if len(text) <= CAP:
+            named = make(count, True)
+            return named if len(named) <= CAP else text
     return text[:CAP]  # only reached when the fixed parts alone (tasks, unreadable, changes) pass CAP
 
 
-def left_out(rules, what, named=True):
-    """The line for rules cut under the cap: their records by path, or only the folder."""
+def left_out(rules, what, which, named=True):
+    """The line for rules cut under the cap, telling Claude to read them: by their records' file
+    names, or the folder and which of its records."""
     if named:
-        return "... and %d more %s: %s" % (len(rules), what, ", ".join(rule.file for rule in rules))
-    return "... and %d more %s, in %s/." % (len(rules), what, RULES)
+        names = ", ".join(pathlib.PurePosixPath(rule.file).name for rule in rules)
+        return "... and %d more %s not shown here; read these records in %s/: %s" % (len(rules), what, RULES, names)
+    return "... and %d more %s not shown here; read the records in %s/ %s." % (len(rules), what, RULES, which)
 
 
 # --- Which path rules a place falls under -----------------------------------------------------
@@ -460,15 +470,12 @@ def handover_text(rules, heading):
         text = "\n".join([heading] + [render(rule) for rule in rules])
         if len(text) <= CAP:
             return text
-    for named in (True, False):
-        for count in range(len(rules), -1, -1):
-            lines = [heading] + [rule_text(rule, instruction_only=True) for rule in rules[:count]]
-            if count < len(rules):
-                lines.append(left_out(rules[count:], "rules for this place", named))
-            text = "\n".join(lines)
-            if len(text) <= CAP:
-                return text
-    return text[:CAP]  # only reached when the heading alone passes CAP
+    def make(count, named):
+        lines = [heading] + [rule_text(rule, instruction_only=True) for rule in rules[:count]]
+        if count < len(rules):
+            lines.append(left_out(rules[count:], "rules for this place", "whose scope covers this place", named))
+        return "\n".join(lines)
+    return best_cut(make, len(rules))
 
 
 # --- The command line -------------------------------------------------------------------------

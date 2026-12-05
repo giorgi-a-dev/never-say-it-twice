@@ -67,8 +67,11 @@ In `solution/scripts/recall.py`:
 2. **Headings** as in the example: `Project-wide rules:`, `Available task-specific rules:`, and the task
    line `- <applies_when> → <record>`, the record given by its full path
    (`.project-memory/rules/deploy-freeze.yaml`), as today: it points at one file, not at the folder.
-3. **Overflow lines** name the records that did not fit (in the start text and in a hand-over) instead
-   of "… more rules in .project-memory/rules/. Read them there." *My call.*
+3. **Overflow lines** (in the start text and in a hand-over) keep as many rules as fit, and tell Claude
+   to read the others: by their file names when the names fit at that same count, else as "the
+   records in .project-memory/rules/ that have no scope and no applies_when" (for a hand-over: "whose
+   scope covers this place"). The closing lines say to read only the records the text names. *My call,
+   settled after the final review: naming never costs a rule that would otherwise be shown.*
 4. **The changes list** overflow says how many more changes there were, without naming the folders.
    *My call.*
 5. **The failure line** in `solution/hooks/hook.py` ("Rules in .project-memory/rules/ still apply")

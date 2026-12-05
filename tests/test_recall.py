@@ -257,22 +257,37 @@ class RecallTest(unittest.TestCase):
         text = self.text(shop)
         self.assertLessEqual(len(text), recall.CAP)
         self.assertTrue(text.endswith(recall.CLOSING))
-        self.assertIn("more rules not shown, in .project-memory/rules/.", text)
+        self.assertIn("more rules not shown here; read the records in .project-memory/rules/ that have no scope "
+                      "and no applies_when", text)
 
     def test_overflow_names_the_records_left_out(self):
         shop = Shop(self)
-        for number in range(40):
+        for number in range(12):
             name = "rule-%02d" % number
-            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 400))
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 1000))
         text = self.text(shop)
         self.assertLessEqual(len(text), recall.CAP)
         self.assertIn("Instruction rule-00", text)
-        self.assertNotIn("Instruction rule-39", text)
-        self.assertIn("more rules not shown: ", text)
-        self.assertIn(".project-memory/rules/rule-39.yaml", text)
-        self.assertNotIn(".project-memory/rules/rule-00.yaml", text)
-        self.assertNotIn("in .project-memory/rules/.", text)
+        self.assertNotIn("Instruction rule-11", text)
+        self.assertIn("more rules not shown here; read these records in .project-memory/rules/: ", text)
+        self.assertIn("rule-11.yaml", text)
+        self.assertNotIn("rule-00.yaml", text)
+        self.assertNotIn("that have no scope", text)
         self.assertTrue(text.endswith(recall.CLOSING))
+
+    def test_naming_the_records_left_out_never_shows_fewer_rules(self):
+        shop = Shop(self)
+        for number in range(200):
+            name = "rule-%03d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 70))
+        text = self.text(shop)
+        shown = [line for line in text.splitlines() if line.startswith("- Instruction rule-")]
+        self.assertGreaterEqual(len(shown), 88)  # 92 before the closing lines; naming the 110 others would leave ~40
+        self.assertIn("that have no scope and no applies_when", text)
+        self.assertLessEqual(len(text), recall.CAP)
+
+    def test_the_closing_lines_allow_the_records_the_text_names(self):
+        self.assertIn("read only the records this text names", recall.CLOSING)
 
     def test_the_first_cut_drops_only_the_reasons(self):
         shop = Shop(self)
@@ -516,9 +531,19 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(text.startswith(heading))
         self.assertNotIn("REASON", text)
         self.assertIn("Instruction rule-000", text)
-        self.assertIn("more rules for this place: ", text)
-        self.assertIn(".project-memory/rules/rule-149.yaml", text)
-        self.assertNotIn(".project-memory/rules/rule-000.yaml", text)
+        self.assertIn("more rules for this place not shown here; read the records in .project-memory/rules/ whose "
+                      "scope covers this place.", text)
+
+    def test_a_handover_names_the_records_left_out_when_they_fit(self):
+        shop = Shop(self)
+        for number in range(12):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, scope=self.CHECKOUT, instruction="Instruction %s " % name + "y" * 1000))
+        text = recall.handover_text(recall.rules_for_paths(shop.dir, ["src/checkout/cart.js"]), "Heading:")
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertIn("more rules for this place not shown here; read these records in .project-memory/rules/: ", text)
+        self.assertIn("rule-11.yaml", text)
+        self.assertNotIn("rule-00.yaml", text)
 
     def test_a_handover_first_drops_only_the_reasons(self):
         shop = Shop(self)
