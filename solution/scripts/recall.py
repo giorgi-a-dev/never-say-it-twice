@@ -126,20 +126,38 @@ def rule_text(rule, reasons=True, instruction_only=False):
 
 
 def changes_text(outcomes, resumed=False):
-    """What the check changed, as text for Claude. "" when it retired or flagged nothing."""
-    lines = []
-    for outcome in outcomes:
-        if outcome.group == "retired":
-            line = "- Retired %s (%s): %s" % (outcome.id, outcome.instruction, outcome.why)
-            if resumed:
-                line += " It no longer applies."
-            lines.append(line + " Tell the person in one line.")
-        elif outcome.group == "flagged":
-            lines.append("- %s is in doubt: %s It still applies." % (outcome.id, outcome.why))
-    if not lines:
-        return ""
+    """What the check changed, as text for Claude. "" when it retired or flagged nothing.
+
+    Never longer than CAP: first the instructions of retired rules are left out, then only as
+    many changes as fit are listed, with a line saying where the others are."""
+    def lines(instructions):
+        found = []
+        for outcome in outcomes:
+            if outcome.group == "retired":
+                what = " (%s)" % outcome.instruction if instructions else ""
+                line = "- Retired %s%s: %s" % (outcome.id, what, outcome.why)
+                if resumed:
+                    line += " It no longer applies."
+                found.append(line + " Tell the person in one line.")
+            elif outcome.group == "flagged":
+                found.append("- %s is in doubt: %s It still applies." % (outcome.id, outcome.why))
+        return found
+
     heading = "Since this session began:" if resumed else "Since the last session:"
-    return "\n".join([heading] + lines)
+    for instructions in (True, False):
+        found = lines(instructions)
+        if not found:
+            return ""
+        text = "\n".join([heading] + found)
+        if len(text) <= CAP:
+            return text
+    for count in range(len(found) - 1, -1, -1):
+        more = ("... and %d more changes: the retired rules are in .project-memory/retired/, the ones in doubt "
+                "are marked needs-review in %s/." % (len(found) - count, RULES))
+        text = "\n".join([heading] + found[:count] + [more])
+        if len(text) <= CAP:
+            return text
+    return text[:CAP]  # not reached: the heading and the last line alone are short
 
 
 def start_text(root, changes="", helper=False):

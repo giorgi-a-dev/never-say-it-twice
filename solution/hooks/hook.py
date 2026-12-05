@@ -85,7 +85,9 @@ def not_yet_handed(rules, state, session, agent):
 
     A marker is made with O_EXCL, so of two hooks at once only one hands a rule over. When a marker
     cannot be made for another reason (the state folder cannot be written), the rule is handed over:
-    twice is better than never."""
+    twice is better than never. With no rules it touches nothing: this runs before every tool call."""
+    if not rules:
+        return []
     folder = state / safe(session) / safe(agent)
     try:
         folder.mkdir(parents=True, exist_ok=True)

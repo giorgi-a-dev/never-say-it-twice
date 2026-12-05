@@ -12,5 +12,6 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 # -I: nothing from the environment or the project folder (PYTHONPATH, a stray json.py) is imported.
-python3 -I "$here/hook.py" "$1"
+# -B: no __pycache__ is written into the plugin's folder.
+python3 -I -B "$here/hook.py" "$1"
 exit 0

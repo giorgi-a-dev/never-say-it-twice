@@ -178,6 +178,28 @@ class RecallTest(unittest.TestCase):
         self.assertTrue(resumed.startswith("Since this session began:"))
         self.assertIn("no longer applies", resumed)
 
+    def test_many_changes_stay_under_the_cap(self):
+        outcomes = [Outcome("retired", "rule-%03d" % number, "INSTRUCTION " + "i" * 200,
+                            "The branch feature/x was merged into main. " + "w" * 100, [])
+                    for number in range(150)]
+        for resumed in (False, True):
+            text = recall.changes_text(outcomes, resumed=resumed)
+            self.assertLessEqual(len(text), recall.CAP)
+            self.assertIn("rule-000", text)
+            self.assertNotIn("INSTRUCTION", text)
+            self.assertIn("more", text)
+            self.assertIn(".project-memory/retired/", text)
+
+    def test_a_few_long_changes_first_drop_only_the_instructions(self):
+        outcomes = [Outcome("retired", "rule-%02d" % number, "INSTRUCTION " + "i" * 200, "Why %02d." % number, [])
+                    for number in range(40)]
+        text = recall.changes_text(outcomes, resumed=True)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertNotIn("INSTRUCTION", text)
+        for number in range(40):
+            self.assertIn("rule-%02d" % number, text)
+            self.assertIn("Why %02d." % number, text)
+
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]
         self.assertEqual(recall.changes_text(outcomes), "")

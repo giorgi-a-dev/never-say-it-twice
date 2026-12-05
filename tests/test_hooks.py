@@ -159,7 +159,10 @@ class HookTest(unittest.TestCase):
                  ("Glob", {"pattern": "**/*.js"}, False),
                  ("Grep", {"pattern": "x", "path": "src/checkout"}, True),
                  ("Grep", {"pattern": "x"}, False),
-                 ("Grep", {"pattern": "x", "path": "src"}, False)]
+                 ("Grep", {"pattern": "x", "path": "src"}, False),
+                 ("Grep", {"pattern": "x", "path": "src", "glob": "checkout/*.js"}, True),
+                 ("Grep", {"pattern": "x", "glob": "src/checkout/*.js"}, True),
+                 ("Grep", {"pattern": "x", "glob": "*.js"}, False)]
         for number, (name, tool_input, expected) in enumerate(calls):
             done = self.tool(shop, name, tool_input, session="g%d" % number)
             if expected:
@@ -284,6 +287,23 @@ class HookTest(unittest.TestCase):
             self.assertTrue(self.call(shop, "session-start", data).stdout.startswith("Project memory:"))
             self.assertEqual(self.call(shop, "tool", data).stdout, "")
             self.assertEqual(self.call(shop, "prompt", data).stdout, "")
+            self.assertIn("Use pnpm.", handed(self.call(shop, "helper-start", data)))
+
+    def test_a_project_without_rules_leaves_the_state_folder_alone(self):
+        shop = self.shop()
+        self.assertEqual(self.read(shop).stdout, "")
+        self.assertEqual(self.tool(shop, "Bash", {"command": "cat src/checkout/cart.js"}).stdout, "")
+        self.assertEqual(self.call(shop, "prompt", self.s(shop, prompt="look at src/checkout")).stdout, "")
+        self.assertFalse((shop.tmp / "state").exists())
+
+    def test_no_bytecode_is_written_into_the_plugin(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        run = plugin / "hooks" / "run.sh"
+        self.assertIn("Use pnpm.", self.start(shop, run=run).stdout)
+        self.assert_handed(self.read(shop, run=run))
+        self.assertEqual(list(plugin.rglob("__pycache__")), [])
 
     def test_state_folder_that_cannot_be_written(self):
         shop = self.shop(CHECKOUT)
