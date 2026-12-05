@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Tests for solution/hooks/, the hooks that bring the kept rules back.
+
+Run: python3 tests/test_hooks.py
+
+Each test builds the throwaway shop project from make-fixture.sh, keeps records in its
+.project-memory/, and runs `sh run.sh <event>` the way Claude Code would: the hook's JSON on
+standard input, the project folder in CLAUDE_PROJECT_DIR, a state folder in CLAUDE_PLUGIN_DATA.
+It reads what the hook printed and what it left on disk. No model is involved.
+It starts many processes, so on a slow drive it takes a few minutes.
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import unittest
+
+from test_check_rules import ENV, REPO, Shop
+from test_recall import rule, under
+
+HOOKS = REPO / "solution" / "hooks"
+RUN = HOOKS / "run.sh"
+SH = shutil.which("sh")  # by its full path, so a test can give the hook a PATH without it
+
+INSTRUCTION = "Do not modify anything under src/checkout."
+CHECKOUT = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INSTRUCTION,
+                expiration="type: branch_merged\nbranch: feature/checkout-redesign\ntarget: main")
+PNPM = rule("package-manager", instruction="Use pnpm.")
+DATED = rule("old-freeze", instruction="Freeze everything.", expiration="type: date\ndate: 2026-11-30")
+
+# What the machine running the tests may have set for its own Claude Code session.
+OWN = ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")
+
+
+def environment(shop, state=None, env=None):
+    """The hook's environment: the shop as the project, state (default: shop.tmp/'state') as plugin data.
+    env changes it further; a value of None takes the variable away."""
+    full = {key: value for key, value in ENV.items() if key not in OWN}
+    full.update(CLAUDE_PROJECT_DIR=str(shop.dir), CLAUDE_PLUGIN_DATA=str(state or shop.tmp / "state"))
+    for key, value in (env or {}).items():
+        if value is None:
+            full.pop(key, None)
+        else:
+            full[key] = value
+    return full
+
+
+def as_input(data):
+    return data if isinstance(data, str) else json.dumps(data)
+
+
+def hook(shop, event, data, state=None, env=None, cwd=None, run=RUN):
+    """Runs `sh run.sh <event>` with data as JSON on stdin (a str is sent as it is).
+    CLAUDE_PROJECT_DIR is the shop, CLAUDE_PLUGIN_DATA is state (default: shop.tmp/'state'). Returns the process."""
+    return subprocess.run([SH, str(run), event], input=as_input(data), capture_output=True, text=True,
+                          env=environment(shop, state, env), cwd=str(cwd or shop.dir))
+
+
+def handed(done):
+    """The additionalContext of a tool or helper-start reply; "" when stdout is empty."""
+    if not done.stdout.strip():
+        return ""
+    return json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def files_under(folder):
+    return {path for path in pathlib.Path(folder).rglob("*") if path.is_file() and ".git" not in path.parts}
+
+
+class HookTest(unittest.TestCase):
+    maxDiff = None
+
+    def shop(self, *records):
+        shop = Shop(self)
+        for text in records:
+            shop.keep(text.split("\n", 1)[0][len("id: "):], text)
+        return shop
+
+    def s(self, shop, session="s1", **more):
+        return dict({"session_id": session, "cwd": str(shop.dir)}, **more)
+
+    def call(self, shop, event, data, **kwargs):
+        done = hook(shop, event, data, **kwargs)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("Traceback", done.stdout)
+        return done
+
+    def start(self, shop, source="startup", session="s1", **kwargs):
+        return self.call(shop, "session-start", self.s(shop, session, hook_event_name="SessionStart", source=source),
+                         **kwargs)
+
+    def tool(self, shop, name, tool_input, session="s1", **more):
+        kwargs = {key: more.pop(key) for key in ("state", "env", "cwd", "run") if key in more}
+        data = self.s(shop, session, hook_event_name="PreToolUse", tool_name=name, tool_input=tool_input, **more)
+        return self.call(shop, "tool", data, **kwargs)
+
+    def read(self, shop, path="src/checkout/cart.js", **more):
+        return self.tool(shop, "Read", {"file_path": str(shop.dir / path)}, **more)
+
+    def assert_handed(self, done):
+        context = handed(done)
+        self.assertIn(INSTRUCTION, context)
+        self.assertIn("Project rules for where you are working:", context)
+
+    # --- Session start ---
+
+    def test_session_start_checks_then_loads(self):
+        shop = self.shop(DATED, PNPM)
+        done = self.start(shop)
+        self.assertIn("Use pnpm.", done.stdout)
+        self.assertIn("Since the last session:", done.stdout)
+        self.assertTrue((shop.retired / "old-freeze.yaml").exists())
+        self.assertNotIn("Freeze everything.", under(done.stdout, "Project-wide:"))
+
+    def test_session_start_without_a_store(self):
+        shop = self.shop()
+        done = self.start(shop)
+        self.assertTrue(done.stdout.startswith("Project memory:"))
+        self.assertFalse((shop.dir / ".project-memory").exists())
+
+    def test_resume_prints_only_what_changed(self):
+        shop = self.shop(PNPM)
+        self.assertEqual(self.start(shop, "resume").stdout, "")
+
+    def test_resume_tells_what_ended(self):
+        shop = self.shop(DATED)
+        done = self.start(shop, "resume")
+        self.assertIn("Since this session began:", done.stdout)
+        self.assertIn("old-freeze", done.stdout)
+        self.assertNotIn("Project memory:", done.stdout)
+
+    # --- Tool calls ---
+
+    def test_read_inside_a_scope_hands_the_rule_over_once(self):
+        shop = self.shop(CHECKOUT)
+        first = self.read(shop)
+        reply = json.loads(first.stdout)
+        self.assertEqual(reply["hookSpecificOutput"]["hookEventName"], "PreToolUse")
+        self.assertIn(INSTRUCTION, reply["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("permissionDecision", first.stdout)
+        self.assertEqual(self.read(shop).stdout, "")
+
+    def test_read_elsewhere_hands_nothing_over(self):
+        shop = self.shop(CHECKOUT)
+        self.assertEqual(self.read(shop, "src/ui/button.js").stdout, "")
+
+    def test_write_edit_and_notebook_paths(self):
+        shop = self.shop(CHECKOUT)
+        calls = [("Write", {"file_path": str(shop.dir / "src/checkout/new.js"), "content": "x"}),
+                 ("Edit", {"file_path": str(shop.dir / "src/checkout/cart.js"), "old_string": "a", "new_string": "b"}),
+                 ("NotebookEdit", {"notebook_path": str(shop.dir / "src/checkout/n.ipynb"), "new_source": "x"})]
+        for number, (name, tool_input) in enumerate(calls):
+            self.assert_handed(self.tool(shop, name, tool_input, session="w%d" % number))
+
+    def test_glob_and_grep(self):
+        shop = self.shop(CHECKOUT)
+        calls = [("Glob", {"pattern": "src/checkout/**/*.js"}, True),
+                 ("Glob", {"pattern": "**/*.js"}, False),
+                 ("Grep", {"pattern": "x", "path": "src/checkout"}, True),
+                 ("Grep", {"pattern": "x"}, False),
+                 ("Grep", {"pattern": "x", "path": "src"}, False)]
+        for number, (name, tool_input, expected) in enumerate(calls):
+            done = self.tool(shop, name, tool_input, session="g%d" % number)
+            if expected:
+                self.assert_handed(done)
+            else:
+                self.assertEqual(done.stdout, "", tool_input)
+
+    def test_bash_that_names_the_scope(self):
+        shop = self.shop(CHECKOUT)
+        self.assert_handed(self.tool(shop, "Bash", {"command": "sed -i s/a/b/ src/checkout/cart.js"}, session="b1"))
+        self.assertEqual(self.tool(shop, "Bash", {"command": "ls src/ui"}, session="b2").stdout, "")
+
+    def test_clear_and_compact_hand_over_again(self):
+        shop = self.shop(CHECKOUT)
+        self.assert_handed(self.read(shop))
+        self.start(shop, "compact")
+        self.assert_handed(self.read(shop))
+        self.start(shop, "clear")
+        self.assert_handed(self.read(shop))
+
+    def test_resume_keeps_the_delivered_list(self):
+        shop = self.shop(CHECKOUT)
+        self.assert_handed(self.read(shop))
+        self.start(shop, "resume")
+        self.assertEqual(self.read(shop).stdout, "")
+
+    def test_a_helper_agent_has_its_own_list(self):
+        shop = self.shop(CHECKOUT)
+        self.assert_handed(self.read(shop))
+        self.assert_handed(self.read(shop, agent_id="a1", agent_type="general-purpose"))
+        self.assertEqual(self.read(shop, agent_id="a1", agent_type="general-purpose").stdout, "")
+
+    # --- Prompts ---
+
+    def test_prompt_that_names_a_path(self):
+        shop = self.shop(CHECKOUT)
+        done = self.call(shop, "prompt", self.s(shop, prompt="rename addToCart in src/checkout/cart.js"))
+        self.assertTrue(done.stdout.startswith("Project rules for paths this request names:"))
+        self.assertIn(INSTRUCTION, done.stdout)
+        self.assertEqual(self.read(shop).stdout, "")
+
+    def test_prompt_that_names_no_path(self):
+        shop = self.shop(CHECKOUT)
+        self.assertEqual(self.call(shop, "prompt", self.s(shop, prompt="make the button blue")).stdout, "")
+
+    def test_the_prompt_is_stored_nowhere(self):
+        shop = self.shop(CHECKOUT)
+        self.call(shop, "prompt", self.s(shop, prompt="src/checkout zebra-4471-quagga"))
+        for path in files_under(shop.tmp):
+            self.assertNotIn(b"zebra-4471-quagga", path.read_bytes(), path)
+
+    # --- Helper agents ---
+
+    def test_helper_start_gets_the_start_text(self):
+        shop = self.shop(PNPM, CHECKOUT, rule("deploy", applies_when="deploying to production",
+                                              instruction="Do not deploy."))
+        done = self.call(shop, "helper-start", self.s(shop, hook_event_name="SubagentStart", agent_id="a1",
+                                                      agent_type="general-purpose"))
+        reply = json.loads(done.stdout)
+        self.assertEqual(reply["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+        context = handed(done)
+        self.assertIn("Use pnpm.", context)
+        self.assertIn("deploying to production", context)
+        self.assertNotIn(INSTRUCTION, context)
+        self.assertNotIn("Since the last session:", context)
+
+    # --- Hard cases ---
+
+    def test_two_calls_at_once_hand_over_once(self):
+        shop = self.shop(CHECKOUT)
+        data = json.dumps(self.s(shop, hook_event_name="PreToolUse", tool_name="Read",
+                                 tool_input={"file_path": str(shop.dir / "src/checkout/cart.js")}))
+        processes = [subprocess.Popen([SH, str(RUN), "tool"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env=environment(shop), cwd=str(shop.dir))
+                     for _ in range(8)]
+        for process in processes:  # every one gets its input before any is waited for
+            process.stdin.write(data.encode())
+            process.stdin.close()
+        outputs = []
+        for process in processes:
+            outputs.append(process.stdout.read())
+            process.stdout.close()
+            self.assertEqual(process.wait(), 0)
+        self.assertEqual(len([output for output in outputs if output.strip()]), 1)
+
+    def test_unsafe_ids_stay_inside_the_state_folder(self):
+        shop = self.shop()
+        shop.keep("evil", CHECKOUT.replace("id: checkout-freeze", "id: ../evil"))
+        state = shop.tmp / "state"
+        before = files_under(shop.tmp)
+        self.start(shop, session="../../x y")
+        self.assert_handed(self.read(shop, session="../../x y"))
+        for path in files_under(shop.tmp) - before:
+            self.assertTrue(state in path.parents, path)
+
+    def test_spaces_in_both_paths(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin = shop.tmp / "my plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (shop.tmp / "my shop").mkdir()
+        moved = shop.tmp / "my shop" / "shop"
+        shutil.move(str(shop.dir), str(moved))
+        shop.dir = moved
+        run = plugin / "hooks" / "run.sh"
+        self.assertIn("Use pnpm.", self.start(shop, run=run).stdout)
+        self.assert_handed(self.read(shop, run=run))
+
+    def test_started_in_a_subfolder(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        src = shop.dir / "src"
+        env = {"CLAUDE_PROJECT_DIR": None}
+        done = self.call(shop, "tool", {"session_id": "s1", "cwd": str(src), "tool_name": "Read",
+                                        "tool_input": {"file_path": "checkout/cart.js"}}, cwd=src, env=env)
+        self.assert_handed(done)
+        done = self.call(shop, "session-start", {"session_id": "s1", "cwd": str(src), "source": "startup"},
+                         cwd=src, env=env)
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide:"))
+
+    def test_stdin_that_is_not_json(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        for data in ("", "not json"):
+            self.assertTrue(self.call(shop, "session-start", data).stdout.startswith("Project memory:"))
+            self.assertEqual(self.call(shop, "tool", data).stdout, "")
+            self.assertEqual(self.call(shop, "prompt", data).stdout, "")
+
+    def test_state_folder_that_cannot_be_written(self):
+        shop = self.shop(CHECKOUT)
+        (shop.tmp / "afile").write_text("x\n")
+        state = shop.tmp / "afile" / "x"
+        self.assert_handed(self.read(shop, state=state))
+        self.assert_handed(self.read(shop, state=state))
+
+    def test_without_python(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        empty = shop.tmp / "bin"
+        empty.mkdir()
+        (empty / "sh").symlink_to(os.path.realpath(SH))
+        env = {"PATH": str(empty)}
+        done = self.start(shop, env=env)
+        self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+        self.assertIn("Python 3", done.stdout)
+        self.assertEqual(self.read(shop, env=env).stdout, "")
+
+    def test_no_hook_ever_exits_2_or_prints_a_traceback(self):
+        folder_record = self.shop(CHECKOUT)
+        (folder_record.rules / "x.yaml").mkdir()
+        file_store = self.shop()
+        (file_store.dir / ".project-memory").write_text("not a folder\n")
+        for shop in (folder_record, file_store):
+            for source in ("startup", "resume"):
+                self.start(shop, source)
+            self.read(shop)
+            self.tool(shop, "Bash", {"command": "cat src/checkout/cart.js"}, session="s2")
+            self.call(shop, "prompt", self.s(shop, prompt="look at src/checkout/cart.js"))
+            self.call(shop, "helper-start", self.s(shop, agent_id="a1", agent_type="general-purpose"))
+            self.call(shop, "nonsense", self.s(shop))
+
+    def test_hooks_json_is_valid_and_names_the_wrapper(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            config = json.load(handle)
+        events = config["hooks"]
+        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart"})
+        for groups in events.values():
+            for group in groups:
+                for entry in group["hooks"]:
+                    self.assertIn("run.sh", entry["command"])
+        self.assertEqual(events["SessionStart"][0]["matcher"], "startup|resume|clear|compact")
+
+
+if __name__ == "__main__":
+    unittest.main()
