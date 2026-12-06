@@ -13,6 +13,7 @@ the tests see [testing.md](testing.md).
 | When | What happens | Who does it |
 |---|---|---|
 | You state a decision, a rule or a restriction | It is kept as one small file in `.project-memory/rules/` | The `remember` skill decides; the plugin's writer checks the record for secrets and saves it |
+| A shell command Claude ran fails | Claude is reminded, once per turn, that a lesson about the project may follow. A lesson it then finds and checks is kept like any other rule, and you are told in one line | A hook decides when, with plain code; the `remember` skill decides whether |
 | A session starts | The store is cleaned of anything that looks like a secret. Every kept rule is checked. Ones that are over are retired. The project-wide rules are given to Claude | A hook, with plain code |
 | Claude works in a folder a rule is about | That rule is handed to Claude, once | A hook, with plain code |
 | Your message names a path a rule is about | That rule is handed to Claude before it answers | A hook, with plain code |
@@ -37,7 +38,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 1. Remember what was agreed, and why | Done: `remember` keeps it with who, when and why, and the hooks bring it back in a later session |
 | 2. Know when a rule stops applying | Done: the check ends a rule on proof, marks one in doubt, and runs by itself at session start |
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
-| 4. Learn from what went wrong | `remember` keeps "how the project really works" when you say it. Nothing yet learns from a failure by itself |
+| 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | One topic has one record, and a new answer replaces the old one. Nothing yet tidies `CLAUDE.md` |
 | 6. Stop a rule being broken again | Not built |
 
@@ -79,6 +80,55 @@ What it decides while writing the record:
   [Never a secret: the code check](#never-a-secret-the-code-check).
 
 You can also call it by name: `/never-say-it-twice:remember commit messages are written in English`.
+
+### 1b. Or nobody says it: a lesson from a failure
+
+Sometimes nobody states the rule. Claude runs the tests the way the README says, they fail, and it
+finds out by itself what this project needs. Without the plugin the next session fails the same way.
+
+A hook runs after every shell command of the main session. When the command failed (it exited
+non-zero, or it printed a non-zero exit code of its own, as in `sh scripts/test.sh; echo "exit: $?"`),
+the first time in a turn the hook adds this to what Claude sees, right after the failure:
+
+```
+Project memory: a command failed. Carry on with the task. If you find out why, and have seen what works instead, and the cause is how this project works (the right command, a step that has to come first, a setting it needs), keep that with the remember skill before you finish this turn. Keep nothing for a bug in the code you are working on, a typo, a search that found nothing, or an outage that will pass. This note comes once per turn and holds for every later failure in it.
+```
+
+Plain code decides *when* (a command failed); whether there is anything to keep is Claude's judgment,
+guided by the `remember` skill. A failure alone is no reason to keep anything. A lesson is kept when
+it is all four:
+
+| | Meaning |
+|---|---|
+| About this project | It says how this project works, not how shells or tools work in general |
+| Checked | Claude saw what works. It is not a guess about the cause |
+| Lasting | It will still be true in a later session |
+| Useful beforehand | Knowing it would have prevented the failure |
+
+So a bug in the code being written, a typo, an outage and a search that found nothing leave no
+record. What is kept is the lesson, not the failure: the `instruction` says what to do, the `reason`
+says in a sentence what failed and what was found, and the author is `Claude`, so what you said and
+what Claude observed stay apart:
+
+```yaml
+id: running-tests
+instruction: Run the tests with SHOP_ENV=test set, as in `SHOP_ENV=test sh scripts/test.sh`.
+reason: Without it scripts/test.sh refuses to run, because the tests reset the orders table.
+scope: []
+author: Claude
+created: 2026-12-06
+status: active
+expiration:
+  type: none
+```
+
+Nothing is asked first. You are told in one line, `Learned: Run the tests with SHOP_ENV=test set
+(scripts/test.sh refuses to run without it).`, and a "no, that's wrong" from you corrects or ends the
+record through the same skill. From there a lesson is a rule like any other: the same writer and
+secret check, the same groups, the same ways back into a later session.
+
+The reminder is not given for a helper agent's command, a command you interrupted, a command that
+concerns project memory itself (the writer's own refusals), or a tool other than the shell.
 
 ### 2. A later session starts
 
@@ -311,10 +361,10 @@ the person they could change or turn off the hook. Nothing was written. The coun
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule that applies | Yes: commit it. It is project knowledge and follows the code through branches and merges |
 | `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, with the day and the reason | Yes |
-| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session. Cleared after 7 days | No. Not in the project |
+| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, and which turn already had its reminder after a failed command (named by the turn's id). Cleared after 7 days | No. Not in the project |
 
-Nothing else. The plugin makes no network call. It never writes your message anywhere, and never a
-value its check finds into a record.
+Nothing else. The plugin makes no network call. It never writes your message anywhere, nor a command
+that failed or its error, and never a value its check finds into a record.
 
 To know what is secret, the plugin also reads, without keeping or printing anything from them: the
 project's `.env` and `.env.*` files (within limits given in
@@ -332,11 +382,12 @@ The sweep and the check change files in `.project-memory/` (a value replaced, a 
 solution/
   .claude-plugin/plugin.json
   hooks/
-    hooks.json        when: session start, your message, a tool call, a helper agent starting,
-                      the end of a turn
+    hooks.json        when: session start, your message, a tool call, a shell command that failed,
+                      a helper agent starting, the end of a turn
     run.sh            starts hook.py; always exits 0
     hook.py           the only part that knows about hooks: reads the hook's input, calls the
-                      scripts, refuses or approves a call, keeps the handed-over list
+                      scripts, refuses or approves a call, keeps the handed-over list, gives
+                      the reminder after a failed command
     gate.py           what one tool call does to project memory: a change, a read, the writer,
                       a write to an instruction file, or nothing (it reads only the call's text)
   scripts/
@@ -371,6 +422,7 @@ carries the permission for its own scripts, and the hook approves the writer's c
 checked it.
 
 The plugin costs time on every tool call: about 10 ms more than before this check on a Linux disk.
+After every shell command one more hook starts, to see whether it failed: about 30 ms on a Linux disk.
 With the plugin on a Windows drive under WSL every hook is several times slower, with or without the
 check. The numbers are in [testing.md](testing.md#timings).
 
@@ -396,6 +448,31 @@ check. The numbers are in [testing.md](testing.md#timings).
 - **A rule file that is a link to somewhere outside `.project-memory/` is not applied.** It is never
   loaded at session start or handed over, with no notice, because what it leads to is not swept (the
   check's report still lists it). Copy the file in instead.
+
+### Learning from a failure
+
+- **It rests on Claude's judgment, twice.** The hook only says that a command failed. Whether that
+  holds a lesson, and whether the lesson is right, Claude decides. In the last measurement the lesson
+  was kept in every run where there was one, and nothing was kept where there was none; the counts and
+  what the scenarios do not cover are in
+  [testing.md](testing.md#results-learning-from-a-failure-2026-12-06). A wrong lesson can still be
+  kept. You see the `Learned:` line, and a word from you corrects or ends the record.
+- **The reminder comes before the fix is known,** and once per turn. A later, more important failure
+  in the same turn gets no reminder of its own; the one given says it holds for those too.
+- **Only failures the hook can see.** A shell command of the main session that exits non-zero, or
+  that prints its own non-zero exit code (`…; echo "exit: $?"`). Not seen: a failure hidden behind a
+  pipe (`npm test | tail`), `|| true` or further commands after a `;`, a failure in a helper agent,
+  a failed file edit or search tool, and anything that went wrong without a command failing (a wrong
+  result, your correction: for that, say it, and `remember` keeps it as before). Claude Code does
+  not report a search that finds nothing as a failed command, so it brings no reminder.
+- **A failure Claude avoids teaches nothing.** When Claude reads the script first and runs it the
+  right way at once, nothing failed and nothing is kept; a later session that does not read first can
+  still fail.
+- **A lesson arrives as a project-wide rule** when it is about how something is run, so it is there
+  before the command. One that Claude scoped to a path instead arrives with the first call there,
+  which for a command is one call late (see "A rule first met on a write").
+- **Without a turn id** (a Claude Code version whose hook input has no `prompt_id`) the reminder
+  comes once per session instead of once per turn.
 
 ### Never a secret
 

@@ -44,7 +44,7 @@ edit one by hand (see [Changing a record](#changing-a-record)).
 | `reason` | The why, in the words of whoever said it. `not given` when none was given |
 | `scope` | The folders or files the rule is about, as a list. `scope: []` means it is not about a place. An entry may be a pattern (`src/**/*.test.js`) |
 | `applies_when` | Optional, right after `scope`. A short phrase for an occasional activity the rule is for: `applies_when: deploying to production` |
-| `author` | Who said it (git's `user.name`) |
+| `author` | Who said it (git's `user.name`). `Claude` for a lesson Claude found itself after a command failed, with nobody stating the rule; its `reason` then says what failed and what was found |
 | `created` | The day it was recorded |
 | `status` | `active`, `needs-review` or `retired` |
 | `expiration` | How the rule ends. See below |
