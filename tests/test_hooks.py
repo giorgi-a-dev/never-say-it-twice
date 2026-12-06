@@ -598,9 +598,9 @@ class HookTest(unittest.TestCase):
     def test_a_record_that_cannot_be_checked_is_not_read(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
-        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), adapter.REFUSE_UNCHECKED)
+        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), adapter.REFUSE_READ)
         self.assert_denied(self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
-                           adapter.REFUSE_UNCHECKED)
+                           adapter.REFUSE_READ)
         self.assertNotEqual(decided(self.read(shop, ".project-memory/rules/package-manager.yaml"))[0], "deny")
 
     def other_project(self, shop):
@@ -621,7 +621,7 @@ class HookTest(unittest.TestCase):
                    ("Glob", {"pattern": "**/.project-memory/**", "path": str(shop.tmp)})]
         for number, (name, tool_input) in enumerate(refused):
             done = self.tool(shop, name, tool_input, session="r%d" % number)
-            self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+            self.assert_denied(done, adapter.REFUSE_READ)
         # Named by its whole path, even behind a redirect, the other store is cleaned and the read goes on.
         done = self.tool(shop, "Bash", {"command": "cat <%s/.project-memory/rules/st.yaml" % other}, session="r9")
         self.assertNotEqual(decided(done)[0], "deny")
@@ -643,11 +643,32 @@ class HookTest(unittest.TestCase):
             done = self.tool(shop, name, tool_input, session="h%d" % number)
             self.assertEqual(decided(done)[0], "", (tool_input, done.stdout))
 
+    def test_reads_that_only_mention_the_store_go_on(self):
+        commands = ["grep -rn price --exclude-dir=.git --exclude-dir=.project-memory .",
+                    "git ls-files | head -100 && grep -rnI total --exclude-dir=.project-memory .",
+                    "rg total --glob=!.project-memory/**",
+                    "rg total --glob='!.project-memory/**'",
+                    "git diff -- . ':!.project-memory'",
+                    "git diff -- . ':(exclude).project-memory'"]
+        for shop in (self.shop(PNPM), self.shop()):
+            for number, command in enumerate(commands + ["ls .project-memory"]):
+                done = self.tool(shop, "Bash", {"command": command}, session="o%d" % number)
+                self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        self.assertFalse((shop.dir / ".project-memory").exists())
+
+    def test_a_read_that_excludes_the_store_still_cleans_it(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.tool(shop, "Bash", {"command": "grep -rn price --exclude-dir=.project-memory ."})
+        self.assertEqual(decided(done)[0], "", done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
         (shop.dir / "mem").symlink_to(shop.dir / ".project-memory")
-        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"), adapter.REFUSE_UNCHECKED)
+        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"), adapter.REFUSE_READ)
 
     def test_a_broken_gate_leaves_session_start_alone(self):
         shop = self.shop(PNPM)

@@ -69,6 +69,8 @@ REFUSE_SHELL = ("Project memory is changed only through the remember and recheck
 REFUSE_FOUND = ("Not done: %s. Name where the value lives instead, for example "
                 "\"the STAGING_TOKEN environment variable\".")
 REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
+REFUSE_READ = ("Not done: this read of project memory could not be checked first. To read a record, use the Read "
+               "tool with its path.")
 ALLOW_WRITER = "The project memory writer, checked."
 HELD_BACK = "Held back, could not be checked: %s"
 FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
@@ -221,16 +223,27 @@ STORE_TOKEN = re.compile(r"[^\s<>;|&()]*(?<![\w.-])\.project-memory(?![\w.-])[^\
 CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")
 
 
-def existing_store(path):
-    """The project folder of the .project-memory the path leads to by its text, when that folder
-    exists; else None."""
+# What comes before the path in a token that is an option's value or an exclusion: --exclude-dir=,
+# --glob=!, :!, :(exclude) (the shell has taken the quotes off), or a bare !.
+NOT_PATH = re.compile(r"^(?:.*=)?(?::!|:\(exclude\)|!)?")
+
+
+def store_to_sweep(path):
+    """(whether the store the path leads to by its text can be told, the project folder to sweep or
+    None). A .project-memory there that does not exist holds nothing to give back: (True, None). One
+    that exists but is not the folder the sweep looks at (another case of its name) cannot be told."""
     parts = pathlib.PurePath(os.path.normpath(path)).parts
     for at in range(len(parts) - 1, 0, -1):
         if parts[at].casefold() == ".project-memory":
-            if os.path.isdir(os.path.join(*parts[:at + 1])):
-                return pathlib.Path(*parts[:at])
-            return None
-    return None
+            named, root = os.path.join(*parts[:at + 1]), pathlib.Path(*parts[:at])
+            if not os.path.isdir(named):
+                return True, None
+            try:
+                same = os.path.samefile(named, str(root / ".project-memory"))
+            except OSError:
+                same = False
+            return (True, root) if same else (False, None)
+    return False, None
 
 
 def read_roots(verdict, tool_name, tool_input, cwd, recall):
@@ -240,7 +253,9 @@ def read_roots(verdict, tool_name, tool_input, cwd, recall):
     Read: the store the file is in. Grep and Glob: the store the search folder is in, else the one
     the literal start of the pattern leads to. A shell command: the store of every token that names
     one, by an absolute path, or by a relative one taken from cwd when the command has no cd or
-    pushd; a token with $ or ` in it cannot be told. Also the store cwd is in."""
+    pushd; a token with $ or ` in it cannot be told. In a token that is an option's value or an
+    exclusion (--exclude-dir=.project-memory, ':!.project-memory'), the path is the part after
+    NOT_PATH. Also the store cwd is in. A store that does not exist is not swept, and not refused."""
     if tool_name == "Read":
         found = store_root(verdict.detail)
         return [found] if found is not None else None
@@ -249,23 +264,29 @@ def read_roots(verdict, tool_name, tool_input, cwd, recall):
         if found is not None:
             return [found]
         pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
-        found = existing_store(os.path.join(verdict.detail, recall.fixed_start(pattern))) \
-            if isinstance(pattern, str) else None
-        return [found] if found is not None else None
+        if not isinstance(pattern, str):
+            return None
+        told, found = store_to_sweep(os.path.join(verdict.detail, recall.fixed_start(pattern)))
+        return ([found] if found is not None else []) if told else None
 
     import gate
     text = gate.unquoted(verdict.detail)
     moves = bool(CHANGES_FOLDER.search(text))
     roots = [store_root(cwd)] if cwd and store_root(cwd) else []
-    for token in STORE_TOKEN.findall(text):
-        if "$" in token or "`" in token or (moves and not os.path.isabs(token)):
+    tokens = STORE_TOKEN.findall(text)
+    for token in tokens:
+        path = token[NOT_PATH.match(token).end():]
+        if "$" in token or "`" in token or (moves and not os.path.isabs(path)):
             return None
-        token = token[:gate.STORE_WORD.search(token).end()]  # the store folder itself
-        found = existing_store(os.path.join(cwd, token))
-        if found is None:
+        match = gate.STORE_WORD.search(path)
+        if match is None:  # the store's name is only in what came before the path
             return None
-        roots.append(found)
-    if moves or not roots:  # a cd may lead into a store by a name not seen here
+        told, found = store_to_sweep(os.path.join(cwd, path[:match.end()]))
+        if not told:
+            return None
+        if found is not None:
+            roots.append(found)
+    if moves or not (tokens or roots):  # a cd may lead into a store by a name not seen here
         return None
     unique = []
     for one in roots:
@@ -307,7 +328,7 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
         import recall
         roots = read_roots(verdict, tool_name, tool_input, cwd, recall)
         if roots is None:  # a store it can reach could not be swept
-            return decision("deny", REFUSE_UNCHECKED), ""
+            return decision("deny", REFUSE_READ), ""
         cleaned = []
         for one_root in roots:
             swept = memory.sweep(one_root, datetime.date.today(), guard.known_values(one_root, cwd, walk=False))
@@ -318,7 +339,7 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
             else:  # a search or a shell command may read any file of the store
                 refused = bool(problems)
             if refused:
-                return decision("deny", REFUSE_UNCHECKED), ""
+                return decision("deny", REFUSE_READ), ""
         return "", recall.changes_text([], cleaned=cleaned) if cleaned else ""
 
     known = guard.known_values(root, cwd, deadline=deadline)
@@ -545,7 +566,7 @@ def answer(event, data):
             try:
                 decided, swept = guarded(verdict, name, given, data, cwd, root)
             except Exception:  # fail closed: what concerns memory and could not be checked is refused
-                return decision("deny", REFUSE_UNCHECKED)
+                return decision("deny", REFUSE_READ if verdict.kind == "read" else REFUSE_UNCHECKED)
             if decided is NO_ANSWER:  # neither approved nor refused: Claude Code's own rules decide
                 return ""
             if decided:
