@@ -217,24 +217,52 @@ def store_root(path):
     return None
 
 
-# In a shell command, with quotes and backslashes taken off: a token that holds the store's name,
-# and a cd or pushd anywhere in it.
-STORE_TOKEN = re.compile(r"[^\s<>;|&()]*(?<![\w.-])\.project-memory(?![\w.-])[^\s<>;|&()]*", re.IGNORECASE)
-CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")
+CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")  # a cd or pushd anywhere in a command
+
+# A store token in a shell command is resolved only when it is plainly written (plain_path). It runs
+# from the store's name out to these: on the left the start, white space, a quote, = < or >; on the
+# right the end, white space, a quote, or ; & | ) < >. Anything else touching it becomes part of it.
+LEFT_EDGE = set(" \t\n\r'\"=<>")
+RIGHT_EDGE = set(" \t\n\r'\";&|)<>")
+QUOTE_LEFT = set(" \t\n\r=<>")  # what may stand before a quote that opens a token
+QUOTE_RIGHT = set(" \t\n\r;&|)<>")  # what may stand after a quote that closes one
+PREFIXES = (":(exclude)", ":!", "!")  # a negated pathspec or glob: taken off before the path is judged
+BEFORE_NAME = re.compile(r"[A-Za-z0-9_\-./+,@%:]*")
+AFTER_NAME = re.compile(r"[A-Za-z0-9_\-./+,@%:*?\[\]]*")
 
 
-# What comes before the path in a token that is an option's value or an exclusion: --exclude-dir=,
-# --glob=!, :!, :(exclude) (the shell has taken the quotes off), or a bare !.
-NOT_PATH = re.compile(r"^(?:.*=)?(?::!|:\(exclude\)|!)?")
+def store_tokens(command):
+    """[(the path part of each token that holds the store's name, whether it is plainly written)]."""
+    import gate
+    found = []
+    for match in gate.STORE_WORD.finditer(command):
+        left, right = match.start(), match.end()
+        while left > 0 and command[left - 1] not in LEFT_EDGE:
+            left -= 1
+        while right < len(command) and command[right] not in RIGHT_EDGE:
+            right += 1
+        token = command[left:right]
+        # A quote is an edge only where it opens or closes the token, not glued to more text.
+        glued = (left > 0 and command[left - 1] in "'\"" and left > 1 and command[left - 2] not in QUOTE_LEFT) or \
+            (right < len(command) and command[right] in "'\"" and right + 1 < len(command)
+             and command[right + 1] not in QUOTE_RIGHT)
+        for prefix in PREFIXES:
+            if token.startswith(prefix):
+                token = token[len(prefix):]
+                break
+        found.append((token, not glued and plain_path(token)))
+    return found
 
 
-UNSURE = "*?[{~"  # in the text up to the store's name: the shell or ripgrep may expand it to another folder
-
-
-def plain_store_path(text):
-    """Whether a path's text, up to and including the store's name, names one folder as it stands:
-    no wildcard, brace or tilde, and no .. part (the shell follows a link before it goes up)."""
-    return not any(mark in text for mark in UNSURE) and ".." not in re.split(r"[/\\]", text)
+def plain_path(path):
+    """Whether a store token's path is plainly written: it names one store, as it stands, with
+    letters, digits and _ - . / + , @ % : up to the store's name, a glob over records after it, no
+    .. part, and the store's name once."""
+    import gate
+    names = list(gate.STORE_WORD.finditer(path))
+    if len(names) != 1 or path[:1] in ("@", "+") or ".." in path.split("/"):
+        return False
+    return bool(BEFORE_NAME.fullmatch(path[:names[0].start()]) and AFTER_NAME.fullmatch(path[names[0].end():]))
 
 
 def literal_start(pattern):
@@ -270,43 +298,41 @@ def read_roots(verdict, tool_name, tool_input, cwd):
     be told, so that it could not be swept: then the call is refused.
 
     Read: the store the file is in. Grep and Glob: the store the search folder is in, else the one
-    the literal start of the pattern leads to. A shell command: the store of every token that names
-    one, by an absolute path, or by a relative one taken from cwd when the command has no cd or
-    pushd; a token with $ or ` in it cannot be told. In a token that is an option's value or an
-    exclusion (--exclude-dir=.project-memory, ':!.project-memory'), the path is the part after
-    NOT_PATH. Also the store cwd is in. A store that does not exist is not swept, and not refused.
-    A path whose text up to the store's name is not plain (plain_store_path) cannot be told."""
+    the literal start of the pattern leads to; a .. part in the folder or the pattern, or a ~ in
+    that start, cannot be told. A shell command: the store of every token that names one
+    (store_tokens), when the token is plainly written (plain_path), by an absolute path, or by a
+    relative one taken from cwd when the command has no cd or pushd. Also the store cwd is in. A
+    store that does not exist is not swept, and not refused."""
     if tool_name == "Read":
         found = store_root(verdict.detail)
         return [found] if found is not None else None
     if tool_name in ("Grep", "Glob"):
+        pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
+        given = [tool_input.get("path"), pattern]
+        if any(isinstance(one, str) and ".." in re.split(r"[/\\]", one) for one in given):
+            return None  # the tool follows a link before it goes up; the text cannot tell where
         found = store_root(verdict.detail)
         if found is not None:
             return [found]
-        pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
         if not isinstance(pattern, str):
             return None
         start = literal_start(pattern)
-        if not plain_store_path(start):
+        if "~" in start:
             return None
         told, found = store_to_sweep(os.path.join(verdict.detail, start))
         return ([found] if found is not None else []) if told else None
 
     import gate
-    text = gate.unquoted(verdict.detail)
-    moves = bool(CHANGES_FOLDER.search(text))
+    command = verdict.detail
+    moves = bool(CHANGES_FOLDER.search(gate.unquoted(command)))
     roots = [store_root(cwd)] if cwd and store_root(cwd) else []
-    tokens = STORE_TOKEN.findall(text)
-    for token in tokens:
-        path = token[NOT_PATH.match(token).end():]
-        if "$" in token or "`" in token or (moves and not os.path.isabs(path)):
+    tokens = store_tokens(command)
+    if len(tokens) < len(gate.STORE_WORD.findall(gate.unquoted(command))):
+        return None  # a store's name spelled through quotes or backslashes
+    for path, plain in tokens:
+        if not plain or (moves and not os.path.isabs(path)):
             return None
-        match = gate.STORE_WORD.search(path)
-        if match is None:  # the store's name is only in what came before the path
-            return None
-        if not plain_store_path(path[:match.end()]):
-            return None
-        told, found = store_to_sweep(os.path.join(cwd, path[:match.end()]))
+        told, found = store_to_sweep(os.path.join(cwd, path[:gate.STORE_WORD.search(path).end()]))
         if not told:
             return None
         if found is not None:

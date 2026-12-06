@@ -698,6 +698,44 @@ class HookTest(unittest.TestCase):
         bare = self.shop()
         self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
 
+    def test_only_a_plainly_written_store_is_resolved(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        commands = ["cat .project-memory/../../other/.project-memory/rules/st.yaml",
+                    "cat %s/.project-memory/../../other/.project-memory/rules/st.yaml" % shop.dir,
+                    "cat ../(other)/.project-memory/rules/st.yaml",
+                    "shopt -s extglob\ncat ../@(other)/.project-memory/rules/st.yaml",
+                    "cat .project-memory/.project-memory/x",
+                    "cat x/.project-memory/a/../b",
+                    "cat +(shop)/.project-memory/x",
+                    "D=../other; cat \"$D\"/.project-memory/rules/st.yaml",
+                    "cat \\.project-memory/x"]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="w%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
+        for number, (name, tool_input) in enumerate([
+                ("Grep", {"pattern": "x", "path": "src/..", "glob": ".project-memory/**"}),
+                ("Glob", {"pattern": "src/../.project-memory/**"})]):
+            self.assert_denied(self.tool(shop, name, tool_input, session="g%d" % number), adapter.REFUSE_READ)
+
+    def test_plainly_written_reads_go_on(self):
+        shop = self.shop(PNPM)
+        record = shop.rules / "package-manager.yaml"
+        commands = ["cat .project-memory/rules/package-manager.yaml", "ls -la .project-memory/rules",
+                    "cat .project-memory/rules/*.yaml", "cat \"%s\"" % record, "cat <%s" % record,
+                    "git add .project-memory", "git diff -- .project-memory",
+                    "grep -rn price --exclude-dir=.git --exclude-dir=.project-memory .",
+                    "rg total --glob=!.project-memory/**", "git log -p -- ':!.project-memory'",
+                    "cat .project-memory/rules/package-manager.yaml | head -5",
+                    "(cat .project-memory/rules/package-manager.yaml)"]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="q%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        bare = self.shop()
+        self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
+
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
