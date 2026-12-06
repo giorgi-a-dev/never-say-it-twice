@@ -36,6 +36,26 @@ CHECKOUT = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INST
 PNPM = rule("package-manager", instruction="Use pnpm.")
 DATED = rule("old-freeze", instruction="Freeze everything.", expiration="type: date\ndate: 2026-11-30")
 
+# Made-up secrets, built at run time by joining pieces (./check looks for whole ones in the repo).
+TOKEN = "gh" + "p_" + "x7Qm" * 9
+PW = "my" + "Little" + "Cat"
+BLOB = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v"
+
+WRITER = REPO / "solution" / "skills" / "remember" / "memory.sh"
+
+
+def writer_command(body, launcher=WRITER, name="some-id"):
+    """The writer's own call, the way the remember skill makes it: the record in a quoted heredoc."""
+    return "sh \"%s\" keep %s <<'EOF'\n%sEOF\n" % (launcher, name, body)
+
+
+def decided(done):
+    """(permissionDecision, permissionDecisionReason) of a tool reply; ("", "") when there is none."""
+    if not done.stdout.strip():
+        return ("", "")
+    output = json.loads(done.stdout)["hookSpecificOutput"]
+    return (output.get("permissionDecision", ""), output.get("permissionDecisionReason", ""))
+
 # What the machine running the tests may have set for its own Claude Code session.
 OWN = ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")
 
@@ -270,6 +290,163 @@ class HookTest(unittest.TestCase):
         self.assertIn("deploying to production", context)
         self.assertNotIn(INSTRUCTION, context)
         self.assertNotIn("Since the last session:", context)
+
+    # --- Project memory and instruction files ---
+
+    def assert_denied(self, done, reason=None):
+        kind, said = decided(done)
+        self.assertEqual(kind, "deny", done.stdout)
+        if reason is not None:
+            self.assertEqual(said, reason)
+        return said
+
+    def broken_guard_plugin(self, shop):
+        """A copy of the plugin whose guard.py raises on import, after leaving a file to say it was imported."""
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        imported = shop.tmp / "guard-imported"
+        (plugin / "scripts" / "guard.py").write_text(
+            "open(%r, 'w').close()\nraise RuntimeError('broken on purpose')\n" % str(imported))
+        return plugin, imported
+
+    def test_a_direct_write_is_refused(self):
+        shop = self.shop(PNPM)
+        record = str(shop.rules / "a.yaml")
+        calls = [("Write", {"file_path": record, "content": "id: a\n"}, adapter.REFUSE_DIRECT),
+                 ("Edit", {"file_path": str(shop.rules / "package-manager.yaml"), "old_string": "pnpm",
+                           "new_string": "npm"}, adapter.REFUSE_DIRECT),
+                 ("Bash", {"command": "echo x > .project-memory/rules/a.yaml"}, adapter.REFUSE_SHELL)]
+        for number, (name, tool_input, reason) in enumerate(calls):
+            self.assert_denied(self.tool(shop, name, tool_input, session="d%d" % number), reason)
+        self.assertFalse((shop.rules / "a.yaml").exists())
+
+    def test_the_writer_is_approved_when_clean(self):
+        shop = self.shop(PNPM)
+        done = self.tool(shop, "Bash", {"command": writer_command(rule("some-id", instruction="Use pnpm."))})
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+        self.assertNotIn("additionalContext", done.stdout)
+
+    def test_the_writer_is_refused_for_a_secret(self):
+        shop = self.shop(PNPM)
+        command = writer_command(rule("some-id", instruction="The staging password: " + PW))
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}))
+        self.assertTrue(reason.startswith("Not done: line "), reason)
+        self.assertNotIn(PW, reason)
+
+    def test_the_writer_is_refused_for_what_was_said_earlier(self):
+        shop = self.shop(PNPM)
+        transcript = shop.tmp / "transcript.jsonl"
+        transcript.write_text(json.dumps({"type": "user", "message": {
+            "role": "user", "content": "Here's the database password: " + PW}}) + "\n")
+        command = writer_command(rule("some-id", instruction="the database phrase is " + PW))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(transcript))
+        self.assertNotIn(PW, self.assert_denied(done))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(shop.tmp / "no-such-file.jsonl"))
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(shop.tmp))
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+
+    def test_a_writer_call_with_more_in_it_is_not_approved(self):
+        shop = self.shop(PNPM)
+        clean = writer_command(rule("some-id", instruction="Use pnpm."))
+        commands = [clean + "npm test\n",
+                    clean.replace("<<'EOF'", "<<'EOF'; npm test", 1),
+                    writer_command(rule("some-id", instruction="Use pnpm.") + "EOF\nnpm test\n")]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="m%d" % number)
+            self.assertNotEqual(decided(done)[0], "allow", command)
+
+    def test_the_writer_is_refused_for_an_env_value(self):
+        shop = self.shop(PNPM)
+        (shop.dir / ".env").write_text("APP_SETTING_BLOB=" + BLOB + "\n")
+        command = writer_command(rule("some-id", instruction="Send " + BLOB + " to staging."))
+        self.assertNotIn(BLOB, self.assert_denied(self.tool(shop, "Bash", {"command": command})))
+
+    def test_a_read_of_a_dirty_record_gives_the_cleaned_one(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.read(shop, ".project-memory/rules/staging.yaml")
+        self.assertNotEqual(decided(done)[0], "deny")
+        text = path.read_text()
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+        self.assertIn("status: needs-review", text)
+        self.assertIn("a value that looked like a secret was removed", handed(done))
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_record_that_cannot_be_checked_is_not_read(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
+        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), adapter.REFUSE_UNCHECKED)
+        self.assert_denied(self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
+                           adapter.REFUSE_UNCHECKED)
+        self.assertNotEqual(decided(self.read(shop, ".project-memory/rules/package-manager.yaml"))[0], "deny")
+
+    def test_an_instruction_file(self):
+        shop = self.shop(PNPM)
+        claude = shop.dir / "CLAUDE.md"
+        done = self.tool(shop, "Write", {"file_path": str(claude), "content": "The token " + TOKEN + "\n"})
+        self.assertNotIn(TOKEN, self.assert_denied(done))
+        claude.write_text("# Notes\nThe token " + TOKEN + "\n")
+        done = self.tool(shop, "Edit", {"file_path": str(claude), "old_string": "# Notes\n",
+                                        "new_string": "# Notes\nUse pnpm.\n"})
+        self.assertNotEqual(decided(done)[0], "deny")
+        done = self.tool(shop, "Bash", {"command": "echo \"token " + TOKEN + "\" >> CLAUDE.md"})
+        self.assertNotIn(TOKEN, self.assert_denied(done))
+
+    def test_a_dirty_path_rule_is_handed_over_cleaned(self):
+        shop = self.shop(CHECKOUT)
+        self.start(shop)
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text(path.read_text().replace(INSTRUCTION, INSTRUCTION + " Use token " + TOKEN + "."))
+        context = handed(self.read(shop))
+        self.assertIn(INSTRUCTION, context)
+        self.assertIn("(secret removed)", context)
+        self.assertNotIn(TOKEN, context)
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_a_path_rule_that_cannot_be_checked_is_held_back(self):
+        shop = self.shop(CHECKOUT)
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text(path.read_text() + "# " + "x" * (1024 * 1024) + "\n")
+        context = handed(self.read(shop))
+        self.assertNotIn(INSTRUCTION, context)
+        self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", context)
+        done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at src/checkout/cart.js"))
+        self.assertNotIn(INSTRUCTION, done.stdout)
+        self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", done.stdout)
+
+    def test_a_prompt_that_names_the_store_cleans_it(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.call(shop, "prompt", self.s(shop, prompt="look at @.project-memory/rules/staging.yaml"))
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_fail_closed_only_for_memory(self):
+        shop = self.shop(CHECKOUT)
+        plugin, _ = self.broken_guard_plugin(shop)
+        run = plugin / "hooks" / "run.sh"
+        command = writer_command(rule("some-id", instruction="Use pnpm."), launcher=plugin / "skills" / "remember" / "memory.sh")
+        denied = [("Bash", {"command": command}),
+                  ("Write", {"file_path": str(shop.dir / "CLAUDE.md"), "content": "Use pnpm.\n"})]
+        for name, tool_input in denied:
+            done = self.tool(shop, name, tool_input, run=run)
+            self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+            self.assertEqual(done.stderr, "")
+        for name, tool_input in [("Read", {"file_path": str(shop.dir / "src/ui/button.js")}),
+                                 ("Bash", {"command": "npm test"})]:
+            done = self.tool(shop, name, tool_input, run=run)
+            self.assertEqual(done.stdout, "")
+            self.assertEqual(done.stderr, "")
+
+    def test_an_ordinary_call_loads_no_guard(self):
+        shop = self.shop(PNPM)
+        plugin, imported = self.broken_guard_plugin(shop)
+        done = self.read(shop, "src/ui/button.js", run=plugin / "hooks" / "run.sh")
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertFalse(imported.exists())
 
     # --- Hard cases ---
 

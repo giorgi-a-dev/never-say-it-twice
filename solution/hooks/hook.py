@@ -8,18 +8,32 @@ hook output:
   - session-start  checks the rules, then prints the start text (on a resume: only what the
                    check changed). On a new start, a clear or a compact it forgets what was
                    handed over, so each rule is handed over again.
-  - prompt         hands over the path rules for the paths the person's message names.
-  - tool           hands over the path rules for the place a tool call is aimed at.
+  - prompt         hands over the path rules for the paths the person's message names; when
+                   the message names .project-memory, it cleans the store first.
+  - tool           acts on what gate.py says the call does to project memory (see below), then
+                   hands over the path rules for the place the call is aimed at.
   - helper-start   gives a helper agent the start text.
 
 A path rule is handed over once per session and agent. What was handed over is kept as empty
 files named by the rule's file name in the state folder ($CLAUDE_PLUGIN_DATA/delivered, or a
 folder of the user's own in the system temp folder); nothing else is written there, and the
-prompt is never written anywhere.
+prompt is never written anywhere. Each rule's file goes through memory.checked first: a rule
+that held a secret value is cleaned on disk and handed over cleaned, and one that could not be
+checked is held back and named.
 
-It only adds context: it never denies, asks about or changes a tool call. Whatever goes wrong,
-it exits 0; at session start it then prints one line saying the project memory could not be
-loaded, and otherwise nothing more.
+For every other call it only adds context; for project memory and the instruction files
+(CLAUDE.md, CLAUDE.local.md, .claude/rules/) the tool event also decides:
+
+  - a change of the store other than through the writer is refused;
+  - the writer's own call is checked by all four detectors of guard.py, and approved (so it
+    runs without asking) when nothing is found;
+  - a read of the store cleans the store first; a file that could not be checked is not read;
+  - a change of an instruction file is refused when it adds a secret value.
+
+guard.py and memory.py are loaded only for those calls and for a rule about to be handed over.
+Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file is then
+refused as "could not be checked", and any other call gets nothing. At session start it then
+prints one line saying the project memory could not be loaded, and otherwise nothing more.
 """
 import datetime
 import json
@@ -34,12 +48,26 @@ import time
 STARTED = time.monotonic()
 STALE_DAYS = 7
 CHECK_SECONDS = 12  # the check's share of session start; hooks.json gives the hook 30 seconds in all
+GUARD_SECONDS = 6  # the guard's share of a tool call; hooks.json gives the hook 10 seconds
+
+REFUSE_DIRECT = "Project memory is changed only through the remember and recheck skills. Nothing was written."
+REFUSE_SHELL = ("Project memory is changed only through the remember and recheck skills, so this command was not "
+                "run. To read a record, use the Read tool; to commit project memory, use plain git add and git "
+                "commit commands.")
+REFUSE_FOUND = ("Not done: %s. Name where the value lives instead, for example "
+                "\"the STAGING_TOKEN environment variable\".")
+REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
+ALLOW_WRITER = "The project memory writer, checked."
+HELD_BACK = "Held back, could not be checked: %s"
+
+# What the raw input is looked for when even gate.py cannot be loaded, in lower case.
+MEMORY_MARKS = (".project-memory", "claude.md", ".claude/rules", "memory.sh")
 
 
-def read_input():
-    """The hook's JSON as a dict; {} when it is missing or not a JSON object."""
+def read_input(raw):
+    """The hook's JSON, from the raw bytes, as a dict; {} when it is missing or not a JSON object."""
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        data = json.loads(raw.decode("utf-8", "replace"))
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
@@ -153,6 +181,142 @@ def tool_paths(name, given, cwd, recall):
     return [os.path.join(cwd, place) for place in places if place]
 
 
+# --- Project memory and the instruction files ---------------------------------------------------
+
+def decision(kind, reason):
+    """The PreToolUse answer that allows ("allow") or refuses ("deny") the call, with the reason."""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": kind,
+                                              "permissionDecisionReason": reason}})
+
+
+def store_root(path):
+    """The folder holding the .project-memory the path is inside (the innermost one, in any case),
+    as given or with links resolved; None when it is inside none."""
+    for form in (os.path.normpath(path), os.path.realpath(path)):
+        parts = pathlib.PurePath(form).parts
+        for at in range(len(parts) - 1, 0, -1):
+            if parts[at].casefold() == ".project-memory":
+                return pathlib.Path(*parts[:at])
+    return None
+
+
+def read_roots(verdict, tool_name, cwd, root, find_project):
+    """The project folders whose stores a "read" verdict reads: for a path, the store it is in, else
+    the project found from it; for a shell command, the project and the store of each word that names one."""
+    if tool_name != "Bash":
+        return [store_root(verdict.detail) or project_root(verdict.detail, find_project)]
+    roots = [root]
+    for word in verdict.detail.split():
+        found = store_root(os.path.join(cwd, word.strip("'\"")))
+        if found is not None and os.path.realpath(str(found)) not in [os.path.realpath(str(one)) for one in roots]:
+            roots.append(found)
+    return roots
+
+
+def first_finding(text, known, said, before=None):
+    """The guard's line about the first secret value in the text, or "". With before, a value that
+    is also found in before does not count: it was there before this change."""
+    import guard
+    found = guard.findings(text, known, said)
+    if before is not None and found:
+        there = {before[one.start:one.end] for one in guard.findings(before, known, said)}
+        found = [one for one in found if text[one.start:one.end] not in there]
+    return guard.describe(found[0]) if found else ""
+
+
+def guarded(verdict, tool_name, tool_input, data, cwd, root, find_project):
+    """What the gate's verdict makes of the call: (the answer to print instead of the usual one, or
+    "", and the lines to add to the context). Raises when the guard cannot finish; the caller then
+    refuses the call."""
+    if verdict.kind == "direct":
+        return decision("deny", REFUSE_SHELL if tool_name == "Bash" else REFUSE_DIRECT), ""
+
+    import guard
+    import memory
+    deadline = STARTED + GUARD_SECONDS
+    if verdict.kind == "read":
+        cleaned = []
+        for one_root in read_roots(verdict, tool_name, cwd, root, find_project):
+            swept = memory.sweep(one_root, datetime.date.today(), guard.known_values(one_root, cwd, walk=False))
+            cleaned += swept
+            problems = {os.path.realpath(str(one_root / one.file)) for one in swept if one.problem}
+            if tool_name == "Read":
+                refused = os.path.realpath(verdict.detail) in problems
+            else:  # a search or a shell command may read any file of the store
+                refused = bool(problems)
+            if refused:
+                return decision("deny", REFUSE_UNCHECKED), ""
+        import recall
+        return "", recall.changes_text([], cleaned=cleaned) if cleaned else ""
+
+    known = guard.known_values(root, cwd, deadline=deadline)
+    said = guard.said_values(text_of(data, "transcript_path"), deadline)
+    if verdict.kind == "instruction":
+        given = dict(tool_input, **{"notebook_path" if tool_name == "NotebookEdit" else "file_path": verdict.detail})
+        import gate
+        before, after = gate.after_change(tool_name, given)
+        found = first_finding(after, known, said, before)
+    else:  # "writer" or "instruction-shell": the command's text
+        found = first_finding(verdict.detail, known, said)
+    if found:
+        return decision("deny", REFUSE_FOUND % found), ""
+    if verdict.kind == "writer":
+        return decision("allow", ALLOW_WRITER), ""
+    return "", ""
+
+
+def checked_rules(rules, recall, cwd):
+    """(the rules to hand over, the files held back): each rule's file is checked and cleaned first
+    (memory.checked, with the .env files near only); a cleaned rule is read again, so it is handed
+    over cleaned, and one that could not be checked is held back."""
+    if not rules:
+        return [], []
+    try:
+        import guard
+        import memory
+        root = rules[0].root
+        known = guard.known_values(root, cwd, walk=False)
+    except Exception:  # what cannot be checked is not handed over
+        return [], [rule.file for rule in rules]
+    today = datetime.date.today()
+    kept, held, again = [], [], []
+    for rule in rules:
+        try:
+            cleaned = memory.checked(pathlib.Path(rule.root) / rule.file, today, known)
+        except Exception:
+            held.append(rule.file)
+            continue
+        if cleaned is None:
+            kept.append(rule)
+        elif cleaned.problem:
+            held.append(rule.file)
+        else:
+            again.append(rule)
+            kept.append(rule)
+    if again:
+        try:
+            fresh = {rule.file: rule for rule in recall.load(again[0].root)[0]}
+        except Exception:
+            fresh = {}
+        for rule in again:
+            at = kept.index(rule)
+            if rule.file in fresh:
+                kept[at] = fresh[rule.file]
+            else:
+                del kept[at]
+                held.append(rule.file)
+    return kept, held
+
+
+def handed_text(rules, recall, heading, cwd):
+    """The hand-over of the rules, each checked first, with a line naming those held back."""
+    kept, held = checked_rules(rules, recall, cwd)
+    text = recall.handover_text(kept, heading)
+    if held:
+        text = "\n".join(part for part in (text, HELD_BACK % ", ".join(held)) if part)
+    return text
+
+
 # --- The events -------------------------------------------------------------------------------
 
 def project_root(cwd, find_project):
@@ -177,8 +341,10 @@ def answer(event, data):
     """What the hook prints for this event; "" for nothing."""
     here = pathlib.Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(here / "scripts"))
+    sys.path.insert(0, str(here / "hooks"))  # python3 -I leaves the script's own folder off the import path
     import recall  # also puts the recheck skill's folder on the path, for check_rules
     from check_rules import check_all, find_project
+    import gate
 
     cwd = text_of(data, "cwd") or os.getcwd()
     root = project_root(cwd, find_project)
@@ -202,19 +368,40 @@ def answer(event, data):
         return recall.start_text(root, recall.changes_text(outcomes))
 
     if event == "prompt":
-        rules = recall.rules_for_text(root, text_of(data, "prompt"))
-        return recall.handover_text(not_yet_handed(rules, state, session, "main"), recall.HEADING_TEXT)
+        prompt = text_of(data, "prompt")
+        swept = ""
+        if ".project-memory" in prompt.casefold():  # the message may bring a file of the store along
+            try:
+                import guard
+                import memory
+                cleaned = memory.sweep(root, datetime.date.today(), guard.known_values(root, cwd, walk=False))
+                swept = recall.changes_text([], cleaned=cleaned) if cleaned else ""
+            except Exception:  # a prompt cannot be refused; the gate still checks each read
+                pass
+        rules = recall.rules_for_text(root, prompt)
+        text = handed_text(not_yet_handed(rules, state, session, "main"), recall, recall.HEADING_TEXT, cwd)
+        return "\n\n".join(part for part in (text, swept) if part)
 
     if event == "tool":
         name = text_of(data, "tool_name")
         given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        verdict = gate.judge(name, given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here))
+        swept = ""
+        if verdict.kind:
+            try:
+                decided, swept = guarded(verdict, name, given, data, cwd, root, find_project)
+            except Exception:  # fail closed: what concerns memory and could not be checked is refused
+                return decision("deny", REFUSE_UNCHECKED)
+            if decided:
+                return decided
         if name == "Bash":
             command = given.get("command") if isinstance(given.get("command"), str) else ""
             rules = recall.rules_for_command(root, command, cwd)
         else:
             paths = tool_paths(name, given, cwd, recall)
             rules = recall.rules_for_paths(root, paths) if paths else []
-        text = recall.handover_text(not_yet_handed(rules, state, session, agent), recall.HEADING_PATHS)
+        text = handed_text(not_yet_handed(rules, state, session, agent), recall, recall.HEADING_PATHS, cwd)
+        text = "\n\n".join(part for part in (text, swept) if part)
         return context("PreToolUse", text) if text else ""
 
     if event == "helper-start":
@@ -225,20 +412,42 @@ def answer(event, data):
 FAILED_START = "Project memory could not be loaded: the plugin's loader failed. Rules in .project-memory/rules/ still apply."
 
 
+def names_memory(raw):
+    """Whether the raw input could concern memory or an instruction file: by gate.names_memory, or
+    when even gate.py cannot be loaded, by the marks in MEMORY_MARKS."""
+    try:
+        import gate
+        return gate.names_memory(raw)
+    except BaseException:
+        text = raw.decode("utf-8", "replace").replace("\\/", "/").casefold()
+        return any(mark in text for mark in MEMORY_MARKS)
+
+
+def say(text):
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    sys.stdout.flush()
+
+
 def main():
     event = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = b""
+    printed = False
     try:
-        text = answer(event, read_input())
+        raw = sys.stdin.buffer.read()
+        text = answer(event, read_input(raw))
         if text:
-            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
-            sys.stdout.flush()
+            printed = True
+            say(text)
     except BaseException:  # a hook must never fail; whatever was not printed stays unprinted
-        if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
-            try:
-                sys.stdout.buffer.write((FAILED_START + "\n").encode("utf-8"))
-                sys.stdout.flush()
-            except BaseException:
-                pass
+        if printed:
+            return 0
+        try:
+            if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
+                say(FAILED_START)
+            elif event == "tool" and names_memory(raw):  # and memory is not touched unchecked
+                say(decision("deny", REFUSE_UNCHECKED))
+        except BaseException:
+            pass
     return 0
 
 
