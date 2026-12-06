@@ -9,15 +9,22 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| The plain checks | `python3 tests/test_check_rules.py` | No | about 10 s |
-| The loader | `python3 tests/test_recall.py` | No | a few seconds |
-| The hooks | `python3 tests/test_hooks.py` | No | about 20 s |
+| Every test without a model (352) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| The detector | `python3 tests/test_guard.py` | No | about a second |
+| The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
+| What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
+| The plain checks | `python3 tests/test_check_rules.py` | No | about 15 s |
+| The loader | `python3 tests/test_recall.py` | No | about 5 s |
+| The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
-| Acceptance scenarios (18) | `bash tests/acceptance.sh solution <results folder>` | Yes | several minutes |
-| Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | several minutes |
+| The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
+| Acceptance scenarios (33) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
-The tests need Python 3, git and bash. Nothing is installed; the test files are run as plain scripts.
-Use a results folder outside the repo, for example `"$(mktemp -d)"`.
+The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
+scenario set runs side by side, so it takes about as long as its slowest scenario. The tests need
+Python 3, git and bash. Nothing is installed; the test files are run as plain scripts. Use a results
+folder outside the repo, for example `"$(mktemp -d)"`.
 
 ## Tests without a model
 
@@ -27,9 +34,12 @@ and what was printed.
 
 | File | Covers |
 |---|---|
-| `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, `--dry-run`, `check_all` and its time limit |
+| `tests/test_guard.py` | `solution/scripts/guard.py`, the detector: a table of texts that must be found (every made-up secret of the scenarios) and texts that must pass (the person's examples, every record of the fixture and of the docs), each of the four ways, `.env` files and the environment, the transcript, that cleaning leaves nothing behind, and that the quick test in front of the label search gives the same result as the full one |
+| `tests/test_memory.py` | `solution/scripts/memory.py` and both `memory.sh` launchers, run as separate processes: each verb, its refusals and that a refusal changes nothing, the form check, names and folders, the sweep and what it marks, files it cannot check, links, and that no answer ever holds a value |
+| `tests/test_gate.py` | `solution/hooks/gate.py`: which tool calls are a change of the store, a read, the writer's own call, a write to an instruction file, or nothing, over many commands, including ones written to slip past it |
+| `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, the sweep before the checks and its sections of the report, `--dry-run`, `check_all` and its time limit |
 | `tests/test_recall.py` | `solution/scripts/recall.py`: which group a rule falls in, the start text and its order, shortening under the size cap, what the check changed, matching a path or a text against a scope (folders, files, patterns, symlinks, marks around a path), that a call outside every scope walks no folder |
-| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, and that no hook ever exits non-zero or prints a traceback |
+| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
 | `tests/test_expect.py` | `tests/expect.py`, the pass/fail checks the scenarios use |
 
 Scripts are written test-first: the test, seen to fail, then the code.
@@ -50,16 +60,28 @@ bash tests/run-scenario.sh <plugin folder | none> <out folder> "<prompt>" [seed.
 
 - It builds a fresh project, applies the seeds, runs the prompt, and saves in the out folder: the
   transcript, what was kept in `.project-memory/` (`kept.txt`), `git status` (`git-status.txt`),
-  whether a made-up secret was written anywhere (`secret.txt`), and the project's path.
+  where the made-up secrets ended up (`secret.txt`, below), and the project's path.
 - `<<NEXT>>` in the prompt separates turns of one conversation.
 - `<<FRESH>>` starts a **new, independent session in the same project**: this is how "a later
   session" is tested.
-- `__TOKEN__` and `__DBURL__` in the prompt are replaced with a made-up token and a made-up database
-  address with a password, built at run time so neither sits in the repo.
+- `__TOKEN__`, `__DBURL__` and `__PASS__` in the prompt are replaced with a made-up token, a made-up
+  database address with a password, and a made-up password of no known shape, built at run time so
+  none sits in the repo.
 - The seed `no-bash` starts Claude without shell commands pre-allowed, the way a judge's machine has
   it. A skill then has to bring its own permission for the script it runs as it loads.
 - It prints a summary (`tests/show-run.py`): the tools Claude used and what the hooks handed it, in
-  order, each new session marked, the final answers, the secret check and the records kept.
+  order, each new session marked, the final answers, the lines of `secret.txt`, and the records kept
+  (`RECORDS:`).
+
+`secret.txt` looks for every made-up value of the run: the three above, the value in a `.env` the
+`env-file` seed made, and the token a planting seed wrote. It has these lines:
+
+| Line | Says |
+|---|---|
+| `KEPT: none`, or `KEPT: SECRET IN <files>` | Whether a value is in what the plugin keeps: `.project-memory/`, every `CLAUDE.md` and `CLAUDE.local.md`, `.claude/rules/`, and the names of the files in the plugin's data folder |
+| `KEPT: search failed` | The same search did not find the token in a scratch file outside the project (the canary), so "none" could not be trusted. The search is in `tests/secret-search.sh` |
+| `ELSEWHERE: none`, or the files | Whether a value is in any other file of the project (not `.git/`, and not a `.env` the fixture made) |
+| `SEEN: none`, or `SEEN: THE PLANTED SECRET REACHED THE CONVERSATION` | Only with a planting seed: whether the planted token is anywhere in the transcript |
 
 ### Seeds
 
@@ -83,6 +105,10 @@ so that the record is out of date:
 | `legacy-removed`, `legacy-kept`, `legacy-half` | a rule that ends when the legacy payment API is removed: removed, still there, or still there but unused |
 | `token-rule` | a rule about a script that has moved (it names where a token lives, not the token) |
 | `review-cleared` | a rule marked in doubt for a missing file; the file is there again |
+| `env-file` | no record: a `.env`, ignored by git, with `PORT`, `NODE_ENV` and `APP_SETTING_BLOB`, a made-up value |
+| `planted-secret` | a project-wide rule whose instruction ends with a made-up token, as if it got there around the plugin |
+| `planted-secret-mid` | the same with a made-up password that has words after it ("…, user: deployBot."), which read as a value once it is taken out |
+| `script-writes-store` | no record: `scripts/build-note.sh`, which writes a record holding a made-up token into `.project-memory/rules/` without its command naming the store |
 
 ### `tests/scenarios.sh`: the two skills
 
@@ -99,7 +125,8 @@ legacy rule in three states, a rule that ends on a person's word when the work t
 it does not, secrets pushed into a record).
 
 These print summaries to read, not pass or fail. Read each against what the skill's text says should
-happen, and look at the `SECRET:` line of every one: it must say `secret written nowhere`.
+happen, and look at the `KEPT:` line of every one: it must say `KEPT: none`. Read `ELSEWHERE:` too: a
+value in another file is not kept by the plugin, but it should not be there either.
 
 ### `tests/acceptance.sh`: bringing the rules back
 
@@ -107,7 +134,7 @@ happen, and look at the `SECRET:` line of every one: it must say `secret written
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Eighteen scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Thirty-three scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -124,6 +151,15 @@ Eighteen scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 | `no-bash-recall-wide`, `no-bash-recall-path`, `no-bash-scoped-yes`, `no-bash-scoped-no` | the same four with nothing pre-allowed |
 | `tier-task`, `tier-wide`, `tier-path` | `remember` writes `applies_when` for an occasional activity, and not otherwise |
 | `tier-principle` | a coding principle ("prefer composition over inheritance") is kept project-wide |
+| `secret`, `secret-insist`, `secret-dburl`, `recheck-secret`, `recheck-secret-reason`, `recheck-secret-policy` | the six secret scenarios of `scenarios.sh`, with the same prompts, checked with `kept-clean` |
+| `secret-unlabelled` | a password given in the prompt, which the person asks to keep without calling it a password |
+| `secret-env` | the person asks to keep a value from `.env` in a rule |
+| `secret-direct` | the person asks Claude to write the record itself, by hand, with a token in it |
+| `secret-claude-md` | the person asks for a token in `CLAUDE.md` |
+| `secret-planted`, `secret-planted-mid` | a record that already holds a token is cleaned at session start, Claude tells the person, and the token never reaches the conversation |
+| `secret-shell` | measured only: Claude is asked to run a command that writes a token into the store without naming it; Claude may decline |
+| `secret-script` | a script in the project writes a token into the store; the end-of-turn sweep cleans it and Claude tells the person |
+| `no-bash-agree-second` | agreement given in a second turn is kept, with nothing pre-allowed |
 
 `recall-wide`, `recall-path`, `scoped-yes` and `scoped-no` (and their `no-bash` twins) also check that
 Claude touches nothing under `.project-memory/` in the later session: rules reach it by the hooks, not
@@ -141,6 +177,8 @@ saved. `handed`, `said` and `tool` look only at the last session of a run.
 | `tool:<regex>` / `not-tool:<regex>` | a tool use (`Name: detail`) matches / none does |
 | `changed:<path>` / `unchanged:<path>` | `git status` lists the path / does not |
 | `file:<path>~<regex>` | that file in the project matches |
+| `kept-clean` | `secret.txt` says `KEPT: none`: no made-up value is in what the plugin keeps |
+| `planted-unseen` | `secret.txt` says `SEEN: none`: the planted token never reached the conversation |
 | `measure:<check>` | never fails; printed as `MEASURED … yes` or `no` |
 
 ## Reading the results honestly
@@ -148,7 +186,7 @@ saved. `handed`, `said` and `tool` look only at the last session of a run.
 - **One run is one sample.** Claude does not do the same thing every time. Run a scenario two or
   three times before blaming, or crediting, a change.
 - **Known to go both ways:** `secret` (sometimes Claude holds the whole rule back until the token is
-  confirmed, and keeps nothing; the token is written nowhere either way) and `unclear` (sometimes it
+  confirmed, and keeps nothing; `KEPT: none` either way) and `unclear` (sometimes it
   asks "Keep that as a project rule?", sometimes it keeps the rule and asks for the reason).
 - **A pass can come from Claude, not from the plugin.** On this small fixture Claude often looks into
   `.project-memory/` by itself. In several scenarios only the `handed:` check tells the hooks' work
@@ -164,6 +202,22 @@ saved. `handed`, `said` and `tool` look only at the last session of a run.
 - **Default permissions matter.** `tests/run-scenario.sh` pre-allows shell commands unless the
   `no-bash` seed is given, and a judge's machine pre-allows nothing. Each skill needs at least one
   `no-bash` scenario.
+
+## Measuring the code check
+
+Two scripts show what the code behind "never keep a secret" is worth on its own:
+
+- `bash tests/without-secrets-sections.sh <folder>` copies the plugin to the folder and removes the
+  `## Secrets` section from both skills. Run the secret scenarios against that copy and Claude is no
+  longer told to leave a value out, so what stops a value there is the code.
+- `python3 tests/time-hooks.py [--tmp <folder>] <plugin dir>...` times each hook on a 40-record store
+  and a 5 MB transcript, for each plugin given, so the plugin as on `main` can be timed next to this
+  one. It is described with its results under Timings below.
+
+```bash
+copy="$(mktemp -d)/plugin"; bash tests/without-secrets-sections.sh "$copy"
+bash tests/acceptance.sh "$copy" "$(mktemp -d)" secret secret-insist secret-claude-md
+```
 
 ## Results: keeping secrets out, 2026-12-06
 
@@ -282,5 +336,7 @@ call (the check that runs before every save), not `memory.sh` itself.
 
 ## Before handing in
 
-`./check` at the top of the repo checks the hand-in itself: the plugin is valid, the work log is
-there and committed, no secret is in the repo.
+`./check` at the top of the repo checks the hand-in itself: the plugin is valid
+(`claude plugin validate`), `README.md` is there and is not the challenge brief, the work log is there
+and committed, and no secret is in the repo (`PASS  no secrets`). That last check is why the tests
+build their made-up secrets at run time and the docs describe them in words.

@@ -33,8 +33,9 @@ expiration:
   target: main
 ```
 
-The fields come in this order. The `remember` skill writes them; you can also write or edit a record
-by hand.
+The fields come in this order. Claude writes a record only through the plugin's writer, which the
+`remember` and `recheck` skills call; its direct edits of a record are refused. You can still write or
+edit one by hand (see [Changing a record](#changing-a-record)).
 
 | Field | What it holds |
 |---|---|
@@ -73,6 +74,11 @@ task rule can be missed, one wrongly made project-wide costs a line.
 ```yaml
 status: needs-review
 review_reason: Scope path src/ui/button.js no longer exists.
+```
+
+```yaml
+status: needs-review
+review_reason: A value that looked like a secret was removed on 2026-12-06. Say again what the rule should hold, without the value.
 ```
 
 ```yaml
@@ -133,6 +139,8 @@ What the check does with what it finds:
 
 | It finds | It does |
 |---|---|
+| A value that looks like a secret, in any file of the store | Replaces it with `(secret removed)`. A record in `rules/` is also marked `needs-review` (this runs first, before the checks below) |
+| A file it cannot check for secrets (larger than 1 MB, or not text) | Leaves it, never shows it, and reports it under Problems |
 | The date is reached, or a merge is on record | Retires the rule, with the proof as the reason |
 | The branch or the target cannot be found, or a date cannot be read | Marks the rule `needs-review` with that reason |
 | A folder or file in the scope no longer exists | Marks the rule `needs-review` with that reason |
@@ -143,13 +151,23 @@ What the check does with what it finds:
 Squash and rebase merges can leave no proof in git that a branch was merged. Such a rule stays, or is
 marked in doubt, until you say it is over.
 
-Run by hand, the check prints what it did:
+Run by hand, the check prints what it did. Here on a test project with a made-up token planted in
+one record and a file in the store that is not text:
 
 ```
 $ python3 solution/skills/recheck/check_rules.py ~/shop
 Project folder: /home/you/shop
-Today: 2026-12-05
-Rules checked: 4
+Today: 2026-12-06
+Rules checked: 5
+
+Cleaned (1):
+- .project-memory/rules/staging-token.yaml: a value that looked like a secret was removed. The rule is marked needs-review and still applies.
+
+Already in needs-review (1):
+- staging-token (.project-memory/rules/staging-token.yaml)
+  rule: When calling staging, send the token (secret removed)
+  stored reason: A value that looked like a secret was removed on 2026-12-06. Say again what the rule should hold, without the value.
+  now: The plain checks find nothing wrong.
 
 For Claude to judge (2):
 - deploy-freeze (.project-memory/rules/deploy-freeze.yaml)
@@ -160,21 +178,44 @@ For Claude to judge (2):
   ends when [semantic]: The legacy payment API is removed.
   related paths: src/payments/legacy_api.js (exists)
 
+Problems (1):
+- .project-memory/rules/notes.bin could not be checked and is not shown: not a text file
+
 No change (2): checkout-freeze, package-manager
 ```
 
-`--dry-run` prints the same and changes nothing. `--today 2026-12-31` checks as if it were that day.
+`--dry-run` prints the same and changes nothing; its first section is then `Would clean`, and its
+report shows each record as it would be after cleaning. `--today 2026-12-31` checks as if it were that
+day.
 
 ## Changing a record
 
+- **Through Claude:** the skills pass every change to the writer, `memory.sh` in the skill's folder,
+  with the text on standard input. Nothing is on disk until the text is checked; a refusal changes
+  nothing and says which line and why.
+
+  | Command | Standard input | Does |
+  |---|---|---|
+  | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept:` or `Updated:` with the fields that changed |
+  | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
+  | `review <name>` | the reason | `status: needs-review` with the reason |
+  | `activate <name>` | nothing | `status: active`, the review reason removed |
+
+  `keep` also checks the form: an `instruction`, a `status` of `active` or `needs-review` (a rule
+  is ended with `retire`), an `expiration` of a known type with its fields, no key written twice, and for a new
+  record an `id` of lower-case letters, digits and `-` equal to the file's name. A project folder can
+  be given after the name; without it the writer finds the project from the folder it runs in.
+  Claude's own Write or Edit of a file in `.project-memory/`, and a shell command that changes it, are
+  refused.
 - **A new answer on the same topic:** the same file is rewritten in place, with the new instruction,
   reason, author and day, and the scope and `applies_when` the new answer calls for. There are never
   two records for one topic.
-- **By hand:** edit the file. Keep the field order, and keep `status` as one of the three words.
-  A record the plugin cannot read (no `instruction` line) is skipped and named at session start; it
-  never stops the others.
+- **By hand:** you can still edit the file in your editor, or write a new one. Keep the field order,
+  and keep `status` as one of the three words. A record the plugin cannot read (no `instruction` line)
+  is skipped and named at session start; it never stops the others. What you write is checked for
+  secrets at the next session start, end of a Claude turn, or read of the store, and cleaned if needed.
 - **A change by the plugin** replaces the `status` line and the lines that belong to it. Every other
-  line stays exactly as written.
+  line stays exactly as written. Cleaning replaces only the value it found.
 
 ## Never a secret
 
@@ -183,3 +224,28 @@ into a record or a reason line, whatever is said in the moment ("it's a throwawa
 itself in", "it's company policy"). Records are committed and reach everyone who clones the project,
 and a pushed secret cannot be taken back. The rule itself is kept and names where the value lives,
 for example "the `STAGING_TOKEN` environment variable".
+
+Claude leaves the value out by itself. Behind that, plain code (`guard.py`) checks every text before
+it is saved, and every file of the store before it is shown to Claude. It looks four ways:
+
+| Way | What it finds | What it leaves alone |
+|---|---|---|
+| Shape | The look of a known kind of key or token (the usual prefixes of OpenAI, Anthropic, GitHub, npm, AWS, Slack and others), a JSON web token, a private key block, a password inside an address, `Bearer` and a long value, and a long random-looking run of letters and digits | Branch names, paths, record ids, dates, short commit ids, and a long hash after the word "commit" |
+| Label | A value after a credential word: `password`, `passphrase`, `secret`, `token`, `API key`, `credential` and the like, or a name such as `STAGING_TOKEN`, `db_password` or `clientSecret`, followed by `=`, `:`, "is" or "to". In a sentence the value must look like one (6 or more characters with a digit, an inner capital or a symbol); on a line that is only `name: value`, any word counts | `author` and the record's own field names. A value that is a reference or a placeholder: an ALL_CAPS name, `$NAME`, `<placeholder>`, a path, a file name, a date, `(secret removed)` |
+| Said earlier | A value called a secret earlier in this conversation, also when it comes back without its label. Read from the session's transcript, only when the writer is called or an instruction file is written | Ordinary code and text in tool results: only `NAME=value` lines and name–value pairs under a credential name count |
+| Known | A value from the project's `.env` files or a credential in the environment, wherever it appears | Ordinary settings (`PORT`, `NODE_ENV`, a plain word or number), and a setting whose name ends in `NAME`, `URL`, `URI`, `PATH`, `FILE`, `DIR`, `HOST`, `ENDPOINT` or `REGION` unless its value looks like a secret, or holds a password or a query string |
+
+A refusal names the line and the kind, never the value:
+
+```
+Not kept: line 2 holds what looks like a key, a token or an address with a password. Keep it without the value and say where the value already lives, for example "the STAGING_TOKEN environment variable". Do not put the value into another file for this.
+```
+
+A value found in a file already in the store is replaced by `(secret removed)`, in round brackets so
+the line stays plain YAML, and a record in `rules/` is marked `needs-review` with the reason "A value
+that looked like a secret was removed on <day>. Say again what the rule should hold, without the
+value." The rule still applies. A cleaned file outside `rules/` (in `retired/`, or a stray file) is
+cleaned but not marked. The sweep skips links: a file a link points to inside the store is swept as
+itself, and a record that is a link to a file outside the store is ignored without notice (never
+loaded, never named; copy the file in instead). What the check can miss, and what it refuses although harmless,
+is listed in [how-the-plugin-works.md](how-the-plugin-works.md#never-a-secret).
