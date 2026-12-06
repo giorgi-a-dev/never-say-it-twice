@@ -16,7 +16,7 @@ Run by a command when this skill loads. It has already made the changes it lists
 
 !`sh "${CLAUDE_SKILL_DIR}/check.sh" "${CLAUDE_PROJECT_DIR}"`
 
-If no report is printed above, run `sh "${CLAUDE_SKILL_DIR}/check.sh"` and use its output. If it says the check did not run, go through the records in `.project-memory/rules/` yourself with "What counts as proof".
+If no report is printed above, run `sh "${CLAUDE_SKILL_DIR}/check.sh"` and use its output. If it says the check did not run or did not finish, say so to the person in one line and change no record.
 
 ## What is left for you
 

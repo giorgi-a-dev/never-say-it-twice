@@ -67,7 +67,7 @@ EOF
 
 When the Project folder in Facts is not the folder you are working in, give it as a third word in double quotes: `sh "${CLAUDE_SKILL_DIR}/memory.sh" keep <id> "<Project folder>" <<'EOF'`.
 
-Run it as one command, with nothing before or after it. It answers `Kept:` or `Updated:`. `Not kept:` means nothing was saved, and says why: put right what it names and run it again.
+Run it as a command of its own: nothing before or after it, no `;`, `&&` or pipe. It answers `Kept:` or `Updated:`. `Not kept:` means nothing was saved, and says why: put right what it names and run it again.
 
 ## Where it applies
 
