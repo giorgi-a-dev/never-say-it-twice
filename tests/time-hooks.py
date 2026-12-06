@@ -21,10 +21,15 @@ of 15 runs, in milliseconds, of:
   stop               Stop on the same store
 
 A row the plugin has no hook for (no Stop event, no Read in the tool matcher, no writer script)
-says "not present". Each row runs once first, not counted, and that run is checked: exit code 0;
-for the writer call an answer holding "permissionDecision": "allow"; for the ordinary call an
-empty answer or one with no decision. A row whose first run fails its check is not timed: it
-says "FAILED: <why>", and the script exits 1 at the end. The temp folder is removed at the end.
+says "not present". Each row runs once first, not counted, and that run is checked, since run.sh
+always exits 0 and a hook that crashed would otherwise be timed as a fast result: for every row,
+exit code 0 and nothing on standard error (a crash's traceback ends up there); for the writer call
+an answer holding "permissionDecision": "allow"; for the ordinary call no "permissionDecision";
+for session start an answer holding the instruction of one of the 40 records (RULE_SHOWN); for
+Stop, which says nothing on a clean store, no "decision". A row whose first run fails its check
+is not timed: it says "FAILED: <why>", and the script exits 1 at the end. A crash that hook.py
+catches itself prints nothing for the ordinary call and Stop, just as a healthy run does, so the
+check cannot see it there. The temp folder is removed at the end.
 Nothing in the store or the transcript looks like a secret. Python 3.7+ standard library only.
 """
 import json
@@ -150,12 +155,22 @@ def timed(command, data, env, cwd):
     return (time.perf_counter() - began) * 1000
 
 
+# The instruction of record 0, project-wide: session start must show it.
+RULE_SHOWN = "Keep rule number 0 in mind when working here."
+
+
 def warm_up(row, command, data, env, cwd):
     """The first run of a row, not counted, checked: "" when it answered as it should, else why
     not. A hook that crashed or refused early would otherwise be timed as a fast result."""
     done = subprocess.run(command, input=data, capture_output=True, text=True, env=env, cwd=cwd)
     if done.returncode != 0:
         return "exit code %d" % done.returncode
+    if done.stderr.strip():
+        return "standard error: %s" % done.stderr.strip().splitlines()[-1][:200]
+    if row == "session start" and RULE_SHOWN not in done.stdout:
+        return "the start text does not show the store's rules: %s" % (done.stdout.strip()[:200] or "no answer")
+    if row == "stop" and '"decision"' in done.stdout:
+        return "Stop gave a decision on a clean store: %s" % done.stdout.strip()[:200]
     if row == "writer call" and '"permissionDecision": "allow"' not in done.stdout:
         return "the writer's call was not allowed: %s" % (done.stdout.strip()[:200] or "no answer")
     if row == "ordinary call" and "permissionDecision" in done.stdout:

@@ -317,6 +317,14 @@ hook, after one checked run that is not counted. "Main" is the plugin as on `mai
 solution`). It has no writer and no Stop hook. The writer row times the hook's judgment of the writer's
 call (the check that runs before every save), not `memory.sh` itself.
 
+The checked run: every row must exit 0 with nothing on standard error; the writer call must be
+allowed; the ordinary call and Stop must carry no decision; session start must show one of the 40
+records. A row that fails its check says `FAILED` and is not timed. A crash that the hook itself
+catches leaves no trace in the ordinary call or Stop, which are silent when all is well, so the check
+cannot see that one. The table below was measured on `ef2b750`, when the checked run looked only at
+the exit code and at the writer's and the ordinary call's answers; run again with the fuller check,
+no row failed and every median was within 1 ms of the table.
+
 | Median, ms | Linux disk: this branch | Linux disk: main | Windows drive: this branch | Windows drive: main |
 |---|---|---|---|---|
 | `python3 -c pass` | 9.3 | 9.3 | 10.0 | 10.0 |

@@ -1017,7 +1017,7 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(INSTRUCTION, done.stdout)
         self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", done.stdout)
 
-    def test_a_path_rule_that_is_a_link_out_of_the_store_is_held_back(self):
+    def test_a_path_rule_that_is_a_link_out_of_the_store_is_passed_over(self):
         shop = self.shop()
         outside = shop.dir / "linked-rule.yaml"
         outside.write_text(CHECKOUT.replace(INSTRUCTION, INSTRUCTION + " Use token " + TOKEN + "."))
