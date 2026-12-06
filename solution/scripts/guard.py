@@ -475,6 +475,8 @@ _NOT_SECRET_NAMES = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME"
 
 # The last part of a name that says its value is a place or a name, not the secret itself.
 _PLACE_PARTS = {"NAME", "URL", "URI", "PATH", "FILE", "DIR", "HOST", "ENDPOINT", "REGION"}
+# A user:password@ part at the start of a value, with or without a scheme in front.
+_LOGIN_PART = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/?#@\s:]+:[^/?#@\s]+@")
 
 
 def _counts(name, value):
@@ -483,14 +485,14 @@ def _counts(name, value):
     word of 12+ characters with letters and digits, that is not an address, a path, a host, a
     version or a date. Never a value longer than KNOWN_LONGEST, or one holding the character
     that stands for bytes that were not UTF-8 (junk, not a secret). Never, unless the value has
-    a secret's shape (see _shapes): a value whose name ends in a part of _PLACE_PARTS (AUTH_URL,
-    KEY_VAULT_NAME), or an address with :// and no query string."""
+    a secret's shape (see _shapes), a query string (?) or a user:password@ part: a value whose
+    name ends in a part of _PLACE_PARTS (AUTH_URL, KEY_VAULT_NAME), or an address with ://."""
     if (name in _NOT_SECRET_NAMES or not value or value.startswith(("/", "~"))
             or len(value) > KNOWN_LONGEST or "\ufffd" in value):
         return False
     one_word = not re.search(r"\s", value)
-    if not _shapes(value) and (name.split("_")[-1].upper() in _PLACE_PARTS
-                               or ("://" in value and "?" not in value)):
+    if (not _shapes(value) and "?" not in value and not _LOGIN_PART.match(value)
+            and (name.split("_")[-1].upper() in _PLACE_PARTS or "://" in value)):
         return False
     if _is_label(name):
         return (value_like(value) and len(value) >= 6) or (one_word and len(value) >= 16)

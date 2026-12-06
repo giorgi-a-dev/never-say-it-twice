@@ -73,10 +73,11 @@ REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction
 REFUSE_READ = ("Not done: this read of project memory could not be checked first. To read a record, use the Read "
                "tool with its path.")
 # A read refused for a file of the store the sweep could not check: % (its path, why).
-REFUSE_PROBLEM = ("Not done: %s in project memory could not be checked for secrets (%s). Remove it or move it out "
-                  "of .project-memory, then try again.")
-REFUSE_PROBLEMS = ("Not done: %s and %d more %s in project memory could not be checked for secrets (%s). Remove "
-                   "them or move them out of .project-memory, then try again.")
+# Claude's own rm or mv on the store is refused, so it can only pass the advice on to the person.
+REFUSE_PROBLEM = ("Not done: %s in project memory could not be checked for secrets (%s). Ask the person to remove "
+                  "it or move it out of .project-memory, then try again.")
+REFUSE_PROBLEMS = ("Not done: %s and %d more %s in project memory could not be checked for secrets (%s). Ask the "
+                   "person to remove them or move them out of .project-memory, then try again.")
 ALLOW_WRITER = "The project memory writer, checked."
 HELD_BACK = "Held back, could not be checked: %s"
 FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."

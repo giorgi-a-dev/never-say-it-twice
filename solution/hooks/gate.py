@@ -56,10 +56,11 @@ WRITER_LINE = re.compile(
 READERS = ("cat", "ls", "head", "tail", "grep", "rg", "wc", "diff", "stat", "file", "tree", "less")
 # Commands that only talk about the store: they test or print words, or post a message, and write no
 # file without a redirect. printf only without -v; [ only with its closing ]. gh only as gh pr or gh
-# issue with one of GH_TALKS (checkout, merge, diff and develop write files or branches), and their
+# issue with one of GH_TALKS (checkout, merge, diff and develop write files or branches; close and
+# reopen are left out, since gh pr close --delete-branch can switch the checkout), and their
 # -b/--body and -t/--title values are messages, as git commit's -m value is.
 TALKERS = ("test", "[", "echo", "printf", "gh")
-GH_TALKS = ("create", "edit", "comment", "view", "list", "status", "close", "reopen", "ready", "review")
+GH_TALKS = ("create", "edit", "comment", "view", "list", "status", "ready", "review")
 GH_MESSAGE = ("-b", "--body", "-t", "--title")
 # Options that make a reader write or run something. Long ones are looked for anywhere in the part,
 # short ones as a letter of an option word.

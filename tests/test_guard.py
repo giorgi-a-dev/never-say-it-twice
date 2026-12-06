@@ -341,6 +341,9 @@ class KnownAndSaidTest(unittest.TestCase):
         random_run = "aB3dE5fG7hJ9" + "kL1mN3pQ5rS7tU9v"
         key_id = "AKIA" + "IOSFODNN7EXAMPLE"
         with_password = "postgres" + "://shop:" + "k9Vt2mQx4Lz8Rw" + "@db.example.test/shop"
+        # A place name does not cover a query string or a user:password@ part, with or without a scheme.
+        with_query = "https://login.example.test/cb?sig=" + "q7xk2m" + "9p4w1z"
+        with_login = "deploy:" + "k9vt2mqx" + "@db.internal"
         lines = {
             "AUTH_URL": ("https://login.example.test/realms/shop", False),
             "KEY_VAULT_NAME": ("shop-staging-keyvault", False),
@@ -353,6 +356,8 @@ class KnownAndSaidTest(unittest.TestCase):
             "DB_PASSWORD": ("correct-horse-battery-staple", True),
             "AUTH_URL_2": ("https://login.example.test/realms/shop?client_secret=x9Kq2mPz", True),
             "BACKUP_AUTH_URL": (with_password, True),
+            "CALLBACK_AUTH_URL": (with_query, True),
+            "REPLICA_SECRET_HOST": (with_login, True),
             "SIGNING_KEY_FILE": (random_run, True),
             "ACCESS_KEY_ID": (key_id, True),
         }

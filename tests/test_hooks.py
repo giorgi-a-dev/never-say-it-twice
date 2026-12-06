@@ -360,6 +360,22 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("huge", context)
         self.assertNotIn(TOKEN, path.read_text())
 
+    def test_helper_start_passes_over_a_record_linked_out_of_the_store(self):
+        # The sweep passes links over, so the loader must not follow one out of the store either.
+        shop = self.shop()
+        outside = shop.tmp / "linked-rule.yaml"
+        outside.write_text(rule("linked", instruction="Call staging with " + TOKEN + " in the header."))
+        shop.rules.mkdir(parents=True, exist_ok=True)
+        (shop.rules / "linked.yaml").symlink_to(outside)
+        done = self.helper_start(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertNotIn("Call staging", handed(done))
+        shop.keep("package-manager", PNPM)  # with a file the sweep checks, too
+        done = self.helper_start(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertIn("Use pnpm.", handed(done))
+        self.assertIn(TOKEN, outside.read_text())
+
     def test_helper_start_when_the_sweep_fails(self):
         shop = self.shop(PNPM)
         plugin, _ = self.broken_guard_plugin(shop)
@@ -659,7 +675,7 @@ class HookTest(unittest.TestCase):
         commands = ["git add .project-memory && git commit -m 'Rules'", "git status --short .project-memory",
                     "ls .project-memory/rules", "cat .project-memory/rules/package-manager.yaml"]
         one = ("Not done: .project-memory/image.bin in project memory could not be checked for secrets (not a text "
-               "file). Remove it or move it out of .project-memory, then try again.")
+               "file). Ask the person to remove it or move it out of .project-memory, then try again.")
         self.assertEqual(adapter.REFUSE_PROBLEM % (".project-memory/image.bin", "not a text file"), one)
         for number, command in enumerate(commands):
             with self.subTest(command=command):
@@ -670,8 +686,8 @@ class HookTest(unittest.TestCase):
         (folder / "zz.bin").write_bytes(b"\x00\x03")
         said = self.assert_denied(self.tool(shop, "Bash", {"command": "ls .project-memory"}, session="b"))
         self.assertEqual(said, "Not done: .project-memory/image.bin and 2 more files in project memory could not be "
-                               "checked for secrets (not a text file). Remove them or move them out of "
-                               ".project-memory, then try again.")
+                               "checked for secrets (not a text file). Ask the person to remove them or move "
+                               "them out of .project-memory, then try again.")
         # A name that looks like a secret is not printed.
         for name in ("image.bin", "notes.bin", "zz.bin"):
             (folder / name).unlink()
@@ -1009,8 +1025,7 @@ class HookTest(unittest.TestCase):
         (shop.rules / "linked.yaml").symlink_to(outside)
         done = self.read(shop)
         self.assertNotIn(TOKEN, done.stdout + done.stderr)
-        self.assertNotIn(INSTRUCTION, handed(done))
-        self.assertIn("Held back, could not be checked: .project-memory/rules/linked.yaml", handed(done))
+        self.assertNotIn(INSTRUCTION, handed(done))  # the loader passes the link over: nothing is handed
         done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at src/checkout/cart.js"))
         self.assertNotIn(TOKEN, done.stdout + done.stderr)
         self.assertIn(TOKEN, outside.read_text())

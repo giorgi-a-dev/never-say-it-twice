@@ -92,11 +92,16 @@ class Rule:
 
 
 def load(root):
-    """(rules, unreadable): the rules that apply, sorted by id, and the files that could not be read."""
+    """(rules, unreadable): the rules that apply, sorted by id, and the files that could not be read.
+    A record that is a link leading out of the store is passed over: the sweep does not check what
+    it leads to, so it is never loaded."""
     root = pathlib.Path(root)
     folder = root / ".project-memory" / "rules"
+    store = os.path.realpath(str(root / ".project-memory"))
     rules, unreadable = [], []
     for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
+        if not os.path.realpath(str(path)).startswith(store + os.sep):
+            continue
         try:
             record = Record(path)
             if record.status == "retired":
