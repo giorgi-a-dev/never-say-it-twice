@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """memory.py keep|retire|review|activate <name>   (free text on standard input)
+memory.py list [folder]
+memory.py sweep [folder] [--dry-run]
 
 The only code that changes .project-memory/. Every text is checked for secret values before it
 is on disk, and a refusal changes nothing.
@@ -9,15 +11,21 @@ is on disk, and a refusal changes nothing.
                    moves to retired/ (never over a record retired earlier under the same name)
   review <name>    standard input: the reason. status: needs-review with the reason
   activate <name>  status: active, the review reason removed
+  list [folder]    sweeps the store, then prints the records in rules/ (see listing)
+  sweep [folder]   cleans every file of the store that holds a secret value (see sweep) and
+                   prints one line for each file cleaned or not checked; with --dry-run it only
+                   prints them, and nothing on disk changes
 
 A name is one file name, the record's file name without .yaml (Checkout_Freeze for a record a
 person named so). A new record kept with keep has a name of lower-case letters, digits and -,
-and its id line says the same. The project folder is found by find_project, from
-CLAUDE_PROJECT_DIR when that names a folder, else from the working folder.
+and its id line says the same. The project folder is found by find_project, from the folder
+given to list or sweep, else from CLAUDE_PROJECT_DIR when that names a folder, else from the
+working folder.
 
-It prints one line and exits 0 when the change was made, and prints one line and exits 1 when
-it was refused or called wrongly; never 2, never a traceback. A refusal names the line and the
-kind of value it found, never the value.
+The four verbs print one line and exit 0 when the change was made, and print one line and exit 1
+when it was refused or called wrongly; list and sweep exit 0 (1 only when called wrongly). Never
+2, never a traceback. A refusal or a printed line names the line and the kind of value found,
+never the value.
 
 As a library (the other scripts of the plugin change the store only through these):
 
@@ -25,17 +33,26 @@ As a library (the other scripts of the plugin change the store only through thes
   move(source, target)           both inside .project-memory/, else Refused
   remove(path)                   inside .project-memory/, else Refused
   keep, retire, review, activate the verbs above; each returns the line to print
+  sweep(root, today, known=None, dry_run=False)
+                                 cleans the whole store; a list of Cleaned(file, lines, problem)
+  checked(path, today, known=None)
+                                 cleans one file of the store; its Cleaned, or None when clean;
+                                 Refused for a path outside .project-memory/
+  listing(root, today, known=None)
+                                 the text list prints
   find_project(start=None)       the project folder
 
 known=None means the values guard.known_values finds for the project (the environment and its
 .env files). It needs Python 3.7 or newer and no extra packages.
 """
+import collections
 import datetime
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import types
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off the import path
@@ -326,13 +343,190 @@ def activate(root, name, known=None):
     return "Active again: %s." % name
 
 
+# --- Cleaning what is already on disk ---------------------------------------------------------
+
+Cleaned = collections.namedtuple("Cleaned", "file lines problem")
+REVIEW_REASON = ("A value that looked like a secret was removed on %s. "
+                 "Say again what the rule should hold, without the value.")
+LARGEST = 1024 * 1024  # a file larger than this is not read, and comes back as a problem
+
+
+def _marked(text, today):
+    """The text of a record in rules/ marked needs-review with REVIEW_REASON, the way
+    check_rules.flag marks one. The text as it is when it has no status line, or when that
+    exact reason is there already."""
+    from check_rules import KEY, scalar, with_status, yaml_text
+    reason = REVIEW_REASON % today.isoformat()
+    lines = text.splitlines(keepends=True)
+    status_at = None
+    for number, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        found = KEY.match(line) if line and line[0] not in " \t" else None
+        if not found:
+            continue
+        if found.group(1) == "review_reason" and scalar(found.group(2) or "") == reason:
+            return text
+        if found.group(1) == "status" and status_at is None:
+            status_at = number
+    if status_at is None:
+        return text
+    record = types.SimpleNamespace(lines=lines, status_at=status_at)  # all that with_status reads
+    return with_status(record, ["status: needs-review", "review_reason: %s" % yaml_text(reason)], ("review_reason:",))
+
+
+def _check_file(path, shown, rule, today, known, dry_run):
+    """(a Cleaned or None, the text as it is after cleaning or None) for one file of the store.
+
+    The text is None when the file could not be checked; then the Cleaned says why."""
+    try:
+        with open(str(path), "rb") as handle:
+            data = handle.read(LARGEST + 1)
+    except OSError:
+        return Cleaned(shown, (), "could not be read"), None
+    if len(data) > LARGEST:
+        return Cleaned(shown, (), "larger than 1 MB"), None
+    if b"\0" in data:
+        return Cleaned(shown, (), "not a text file"), None
+    try:
+        text = data.decode("utf-8")
+        cleaned, found = guard.clean(text, known=known)
+        if not found:
+            return None, text
+        if rule:
+            cleaned = _marked(cleaned, today)
+    except UnicodeDecodeError:
+        return Cleaned(shown, (), "not a text file"), None
+    except Exception:  # fail closed: a text that could not be checked is not shown
+        return Cleaned(shown, (), "could not be read"), None
+    if not dry_run:
+        try:
+            save(path, cleaned, known)
+        except Exception:  # the file stays as it was
+            return Cleaned(shown, (), "could not be saved"), None
+    return Cleaned(shown, tuple(sorted({finding.line for finding in found})), ""), cleaned
+
+
+def _files(root):
+    """(the path to read, the path shown, whether it is a record in rules/) for every file under
+    .project-memory/, in the order of the path shown. A link is followed only when it leads to a
+    file inside the store; the file it leads to is then the one read."""
+    root = pathlib.Path(root)
+    folder = root / STORE
+    if not folder.is_dir():
+        return []
+    real = os.path.realpath(str(folder))
+    found = []
+    for top, folders, names in os.walk(str(folder)):
+        folders.sort()
+        for name in names:
+            path = pathlib.Path(top) / name
+            if path.is_symlink():
+                target = os.path.realpath(str(path))
+                if not (target.startswith(real + os.sep) and os.path.isfile(target)):
+                    continue
+                read = pathlib.Path(target)
+            elif path.is_file():
+                read = path
+            else:
+                continue
+            relative = path.relative_to(folder)
+            rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"
+            found.append((read, path.relative_to(root).as_posix(), rule))
+    return sorted(found, key=lambda one: one[1])
+
+
+def _swept(root, today, known, dry_run):
+    """[(the path shown, whether it is a record in rules/, a Cleaned or None, the text or None)]."""
+    files = _files(root)
+    if files and known is None:
+        known = guard.known_values(root)
+    return [(shown, rule) + _check_file(read, shown, rule, today, known, dry_run) for read, shown, rule in files]
+
+
+def sweep(root, today, known=None, dry_run=False):
+    """Checks every file under .project-memory/ and cleans each that holds a secret value: the value
+    is replaced by guard.MARK, and a record in rules/ is marked needs-review. Returns a Cleaned for
+    each file that was cleaned or could not be checked. With dry_run nothing on disk changes.
+
+    known=None means guard.known_values(root), gathered once. A bad file never stops the others."""
+    return [cleaned for _, _, cleaned, _ in _swept(root, today, known, dry_run) if cleaned is not None]
+
+
+def checked(path, today, known=None):
+    """Checks one file of the store and cleans it as sweep does. Returns its Cleaned, or None when
+    it was clean (or is a link leading outside the store, which is not followed)."""
+    root = _inside(path, "the file to check")
+    path = pathlib.Path(os.path.abspath(str(path)))
+    read = path
+    if path.is_symlink():
+        real, target = os.path.realpath(str(root / STORE)), os.path.realpath(str(path))
+        if not target.startswith(real + os.sep):
+            return None
+        read = pathlib.Path(target)
+    relative = path.relative_to(root)
+    rule = relative.parent.as_posix() == STORE + "/rules" and relative.suffix == ".yaml"
+    if known is None:
+        known = guard.known_values(root)
+    return _check_file(read, relative.as_posix(), rule, today, known, False)[0]
+
+
+def listing(root, today, known=None):
+    """What facts.sh prints under "Records already kept:": the store swept first, then for each
+    record in rules/ a --- line with its file and its text. A record that could not be checked is
+    named, and its text is not shown."""
+    shown = []
+    for name, rule, cleaned, text in _swept(root, today, known, False):
+        if not rule:
+            continue
+        shown.append("--- %s\n" % name)
+        if text is None:
+            shown.append("(could not be checked, so it is not shown: %s)\n" % cleaned.problem)
+        else:
+            shown.append(text if text.endswith("\n") or not text else text + "\n")
+    return "".join(shown) or "(none)\n"
+
+
+def _line_for(cleaned):
+    """The line the command line prints for one Cleaned."""
+    if cleaned.problem:
+        return "%s: could not be checked (%s)." % (cleaned.file, cleaned.problem)
+    return "%s: a value that looked like a secret was removed (line %s)." % (
+        cleaned.file, ", ".join(str(number) for number in cleaned.lines))
+
+
 # --- The command line -------------------------------------------------------------------------
 
-USAGE = "call it as memory.py keep|retire|review|activate <name>, with the text on standard input."
+USAGE = ("call it as memory.py keep|retire|review|activate <name>, with the text on standard input, "
+         "or as memory.py list [folder] or memory.py sweep [folder] [--dry-run].")
+
+
+def _look(arguments):
+    """list and sweep: they print what they found and exit 0, even when something went wrong."""
+    verb, rest = arguments[0], arguments[1:]
+    dry_run = verb == "sweep" and "--dry-run" in rest
+    rest = [one for one in rest if not (dry_run and one == "--dry-run")]
+    if len(rest) > 1 or (rest and rest[0].startswith("--")):
+        print("Not changed: %s" % USAGE)
+        return 1
+    try:
+        root, today = find_project(rest[0] if rest else None), datetime.date.today()
+        if verb == "list":
+            sys.stdout.write(listing(root, today))
+        else:
+            for cleaned in sweep(root, today, dry_run=dry_run):
+                print(_line_for(cleaned))
+    except Exception as problem:  # only the kind of problem: its text could hold part of a record
+        if verb == "list":
+            print("(the records could not be checked, so none is shown: %s)" % type(problem).__name__)
+        else:
+            print("The store could not be swept (%s)." % type(problem).__name__)
+    return 0
 
 
 def main(arguments):
     verb = arguments[0] if arguments else ""
+    if verb in ("list", "sweep"):
+        return _look(arguments)
     prefix = "Not kept" if verb == "keep" else "Not changed"
     try:
         if len(arguments) != 2 or verb not in ("keep", "retire", "review", "activate"):

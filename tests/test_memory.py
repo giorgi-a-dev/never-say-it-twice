@@ -341,6 +341,190 @@ class MemoryTest(unittest.TestCase):
             os.environ.clear()
             os.environ.update(saved)
 
+    # --- sweep, checked, listing --------------------------------------------------------------
+
+    def test_sweep_cleans_and_marks(self):
+        shop = Shop(self)
+        text = FREEZE.replace("Do not modify anything under src/checkout.",
+                              "Send the header Authorization: token %s to staging." % TOKEN)
+        path = shop.keep("checkout-freeze", text)
+        found = memory.sweep(shop.dir, TODAY, known=())
+        self.assertEqual(found, [memory.Cleaned(".project-memory/rules/checkout-freeze.yaml", (2,), "")])
+        after = path.read_text()
+        self.assertNotIn(TOKEN, after)
+        reason = memory.REVIEW_REASON % "2026-12-06"
+        self.assertEqual(after, text.replace(TOKEN, "(secret removed)").replace(
+            "status: active\n", "status: needs-review\nreview_reason: %s\n" % reason))
+        self.assertIn("removed on 2026-12-06.", after)
+        self.assertFalse(any(name.endswith(".tmp") for name in store(shop)))
+
+        # Line endings and the lines around the value stay as they were; a reason given earlier goes.
+        crlf = record(instruction="The staging password is %s." % PW, status="needs-review").replace(
+            "status: needs-review\n", "status: needs-review\nreview_reason: old\n").replace("\n", "\r\n")
+        other = shop.keep("package-manager", "")
+        other.write_bytes(crlf.encode("utf-8"))
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()),
+                         [memory.Cleaned(".project-memory/rules/package-manager.yaml", (2,), "")])
+        self.assertEqual(other.read_bytes().decode("utf-8"), crlf.replace(PW, "(secret removed)").replace(
+            "review_reason: old\r\n", "review_reason: %s\r\n" % reason))
+
+    def test_sweep_twice_changes_nothing_more(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        self.assertEqual(len(memory.sweep(shop.dir, TODAY, known=())), 1)
+        before = store(shop)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+        self.assertEqual(store(shop), before)
+
+        # A new value on the same day is cleaned, and the reason already there is not written twice.
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text(path.read_text().replace("author: Dana Tester", "author: Dana Tester %s" % TOKEN))
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()),
+                         [memory.Cleaned(".project-memory/rules/checkout-freeze.yaml", (6,), "")])
+        after = path.read_text()
+        self.assertNotIn(TOKEN, after)
+        self.assertEqual(after.count("review_reason:"), 1)
+
+    def test_sweep_retired_and_stray_files(self):
+        shop = Shop(self)
+        shop.retired.mkdir(parents=True)
+        retired = FREEZE.replace("status: active", "status: retired\nretired: 2026-12-02\nretired_reason: done") \
+            .replace("Lena is rewriting", "The staging password is %s. Lena is rewriting" % PW)
+        (shop.retired / "checkout-freeze.yaml").write_text(retired)
+        notes = shop.dir / ".project-memory" / "notes.txt"
+        notes.write_text("first line\nthe token is %s\nlast line\n" % TOKEN)
+        found = memory.sweep(shop.dir, TODAY, known=())
+        self.assertEqual(found, [memory.Cleaned(".project-memory/notes.txt", (2,), ""),
+                                 memory.Cleaned(".project-memory/retired/checkout-freeze.yaml", (3,), "")])
+        self.assertEqual(notes.read_text(), "first line\nthe token is (secret removed)\nlast line\n")
+        self.assertEqual((shop.retired / "checkout-freeze.yaml").read_text(), retired.replace(PW, "(secret removed)"))
+
+        # A value only the project's .env says is secret is found when known is not given.
+        (shop.dir / ".env").write_text("STAGING_TOKEN=%s\n" % STAGING)
+        notes.write_text("send %s to staging\n" % STAGING)
+        self.assertEqual(memory.sweep(shop.dir, TODAY), [memory.Cleaned(".project-memory/notes.txt", (1,), "")])
+        self.assertEqual(notes.read_text(), "send (secret removed) to staging\n")
+
+        # A link that leads outside the store is not followed, not changed and not reported.
+        outside = shop.dir / "outside.txt"
+        outside.write_text("the token is %s\n" % TOKEN)
+        (shop.dir / ".project-memory" / "link.txt").symlink_to(outside)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+        self.assertEqual(outside.read_text(), "the token is %s\n" % TOKEN)
+        self.assertTrue((shop.dir / ".project-memory" / "link.txt").is_symlink())
+
+    def test_sweep_leaves_what_it_cannot_read(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        big = shop.rules / "big.yaml"
+        big.write_bytes(b"\x00\x01" * (1024 * 1024))
+        binary = shop.dir / ".project-memory" / "image.bin"
+        binary.write_bytes(b"token " + TOKEN.encode() + b"\x00\x01")
+        found = memory.sweep(shop.dir, TODAY, known=())
+        self.assertEqual(found, [memory.Cleaned(".project-memory/image.bin", (), "not a text file"),
+                                 memory.Cleaned(".project-memory/rules/big.yaml", (), "larger than 1 MB")])
+        self.assertEqual(big.read_bytes(), b"\x00\x01" * (1024 * 1024))
+        self.assertEqual(binary.read_bytes(), b"token " + TOKEN.encode() + b"\x00\x01")
+        self.assertIsNone(memory.checked(shop.rules / "checkout-freeze.yaml", TODAY, known=()))
+        self.assertEqual(memory.checked(binary, TODAY, known=()),
+                         memory.Cleaned(".project-memory/image.bin", (), "not a text file"))
+
+        # A save that fails leaves the file as it was, names it, and does not stop the others.
+        notes = shop.dir / ".project-memory" / "notes.txt"
+        notes.write_text("the token is %s\n" % TOKEN)
+        shop.keep("leak", "the token is %s\n" % TOKEN)
+
+        def failing(path, text, known=None):
+            if path.name == "notes.txt":
+                raise memory.Refused("the file could not be written (Permission denied).")
+            return original(path, text, known)
+        original = memory.save
+        memory.save = failing
+        try:
+            found = memory.sweep(shop.dir, TODAY, known=())
+        finally:
+            memory.save = original
+        self.assertIn(memory.Cleaned(".project-memory/notes.txt", (), "could not be saved"), found)
+        self.assertIn(memory.Cleaned(".project-memory/rules/leak.yaml", (1,), ""), found)
+        self.assertEqual(notes.read_text(), "the token is %s\n" % TOKEN)
+        for one in found:
+            self.assertNotIn(TOKEN, one.problem)
+
+    def test_sweep_dry_run(self):
+        shop = Shop(self)
+        path = shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        (shop.dir / ".project-memory" / "notes.txt").write_text("password: %s\n" % PW)
+        before = store(shop)
+        times = {name: os.stat(str(shop.dir / ".project-memory" / name)).st_mtime_ns for name in before}
+        dry = memory.sweep(shop.dir, TODAY, known=(), dry_run=True)
+        self.assertEqual(store(shop), before)
+        self.assertEqual({name: os.stat(str(shop.dir / ".project-memory" / name)).st_mtime_ns for name in before},
+                         times)
+        self.assertEqual(dry, [memory.Cleaned(".project-memory/notes.txt", (1,), ""),
+                               memory.Cleaned(".project-memory/rules/checkout-freeze.yaml", (3,), "")])
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), dry)
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_sweep_without_a_store(self):
+        shop = Shop(self)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+        self.assertEqual(memory.sweep(shop.dir, TODAY), [])
+        self.assertFalse((shop.dir / ".project-memory").exists())
+        self.assertEqual(memory.listing(shop.dir, TODAY, known=()), "(none)\n")
+        self.assertFalse((shop.dir / ".project-memory").exists())
+
+    def test_listing(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        shop.keep("package-manager", record())
+        (shop.rules / "broken.yaml").write_bytes(b"id: broken\n\x00\x01")
+        shop.retired.mkdir(parents=True)
+        (shop.retired / "old.yaml").write_text("id: old\n")
+        text = memory.listing(shop.dir, TODAY, known=())
+        cleaned = (shop.rules / "checkout-freeze.yaml").read_text()
+        self.assertNotIn(TOKEN, cleaned)
+        self.assertEqual(text, "".join([
+            "--- .project-memory/rules/broken.yaml\n",
+            "(could not be checked, so it is not shown: not a text file)\n",
+            "--- .project-memory/rules/checkout-freeze.yaml\n", cleaned,
+            "--- .project-memory/rules/package-manager.yaml\n", record(),
+        ]))
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+
+    def test_command_line_list_and_sweep(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        (shop.dir / ".project-memory" / "image.bin").write_bytes(b"\x00")
+        before = store(shop)
+        script = str(REPO / "solution" / "scripts" / "memory.py")
+
+        def call(*arguments, cwd=shop.dir):
+            done = subprocess.run([sys.executable, script] + list(arguments), capture_output=True, cwd=str(cwd),
+                                  env=BASE_ENV)
+            out = done.stdout.decode("utf-8")
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""), out)
+            self.assertNotIn("Traceback", out)
+            self.assertNotIn(TOKEN, out)
+            return out
+
+        expected = (".project-memory/image.bin: could not be checked (not a text file).\n"
+                    ".project-memory/rules/checkout-freeze.yaml: a value that looked like a secret was removed (line 3).\n")
+        self.assertEqual(call("sweep", str(shop.dir), "--dry-run", cwd=shop.tmp), expected)
+        self.assertEqual(store(shop), before)
+        self.assertEqual(call("sweep"), expected)
+        self.assertNotIn(TOKEN, (shop.rules / "checkout-freeze.yaml").read_text())
+        self.assertEqual(call("sweep", str(shop.dir)), ".project-memory/image.bin: could not be checked (not a text file).\n")
+        listed = call("list", str(shop.dir / "src"))
+        self.assertTrue(listed.startswith("--- .project-memory/rules/checkout-freeze.yaml\nid: checkout-freeze\n"), listed)
+
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text("a: %s\nb: %s\n" % (TOKEN, TOKEN))
+        (shop.dir / ".project-memory" / "image.bin").unlink()
+        self.assertEqual(call("sweep"), ".project-memory/rules/checkout-freeze.yaml: "
+                                        "a value that looked like a secret was removed (line 1, 2).\n")
+        self.assertEqual(call("sweep"), "")
+
     # --- calls that go wrong ------------------------------------------------------------------
 
     def test_never_a_traceback_never_exit_2(self):
