@@ -279,6 +279,13 @@ class MemoryTest(unittest.TestCase):
             self.assertEqual(self.answer(run([verb, "nope"], "why", cwd=shop.dir), code=1),
                              "Not changed: no record named nope.")
 
+        # A record with no status line is not changed, and the answer gives no leave to edit it.
+        shop.keep("no-status", FREEZE.replace("id: checkout-freeze", "id: no-status").replace("status: active\n", ""))
+        for verb in ("retire", "review", "activate"):
+            self.assertEqual(self.answer(run([verb, "no-status"], "why", cwd=shop.dir), code=1),
+                             "Not changed: the record no-status has no status line, so it cannot be changed this way."
+                             " Tell the person which file it is.")
+
     def test_library_fixes_today_and_takes_known_values(self):
         shop = Shop(self)
         shop.keep("checkout-freeze", FREEZE)

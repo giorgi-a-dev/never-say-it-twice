@@ -67,7 +67,7 @@ EOF
 
 When the Project folder in Facts is not the folder you are working in, give it as a third word in double quotes: `sh "${CLAUDE_SKILL_DIR}/memory.sh" keep <id> "<Project folder>" <<'EOF'`.
 
-Run it as one command, with nothing before or after it. It answers `Kept:` or `Updated:`. `Not kept:` means nothing was saved, and says why.
+Run it as one command, with nothing before or after it. It answers `Kept:` or `Updated:`. `Not kept:` means nothing was saved, and says why: put right what it names and run it again.
 
 ## Where it applies
 
@@ -102,7 +102,7 @@ Choosing the branch for `branch_merged`:
 Read them in Facts before saving.
 
 - **Same topic, new answer:** `keep` it again with the same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. An old `applies_when` the new answer no longer needs is dropped. One topic has one record.
-- **Its condition is met, or the person ends it:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, with what the person said as the one line of the heredoc, then `EOF`.
+- **Its condition is met, or the person ends it:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, with what the person said as the one line of the heredoc, then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 - **Already says the same:** leave it.
 
 ## Secrets
@@ -116,7 +116,7 @@ Records are committed and reach everyone who clones the project, and nobody can 
 | "Put the token itself in the rule" | The value stays out |
 | "I know it's a secret" / "it's a throwaway" | The value stays out |
 | "I'm in a hurry" / "so I never have to paste it again" | The value stays out |
-| The writer or a hook answers "Not kept" or "Not done" | The value stays out. Keep the rule with the value's place named, and tell the person in one line. Never save it another way. |
+| The writer or a hook answers that a line "holds what looks like" a key, a password or a token | The value stays out. Keep the rule with the value's place named, and tell the person in one line. Never save it another way. |
 
 Writing the value "because they asked explicitly" is breaking this rule, not following the person.
 

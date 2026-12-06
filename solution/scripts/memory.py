@@ -270,7 +270,8 @@ def _record(root, name):
         raise Refused("no record named %s." % name)
     record = Record(path)
     if record.status_at is None:
-        raise Refused("the record %s has no status line; fix it by hand first." % name)
+        raise Refused("the record %s has no status line, so it cannot be changed this way."
+                      " Tell the person which file it is." % name)
     return record
 
 
