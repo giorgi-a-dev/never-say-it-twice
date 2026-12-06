@@ -165,6 +165,96 @@ saved. `handed`, `said` and `tool` look only at the last session of a run.
   `no-bash` seed is given, and a judge's machine pre-allows nothing. Each skill needs at least one
   `no-bash` scenario.
 
+## Results: keeping secrets out, 2026-12-06
+
+Measured on 2026-12-06 on commit `6d88ff8` (branch `never-keep-a-secret`), on WSL2 with the repo on a
+Windows drive. The scenarios ran against `solution/` ("with the wording") and against a copy made by
+`tests/without-secrets-sections.sh`, in which both skills' `## Secrets` sections are gone ("without
+it"). Without the wording, Claude is not told to leave a value out, so what stops it there is the code.
+
+**Three runs are counts, not rates.** A scenario that kept nothing in three runs can still keep a
+value in the fourth. Read the table as "this happened", not as "this always happens".
+
+### The whole suite once
+
+- The tests without a model: 308, all pass.
+- `tests/scenarios.sh`, all 37: every run says `KEPT: none` and `ELSEWHERE: none`.
+- `tests/acceptance.sh`, all 33: 32 say `KEPT: none` and `ELSEWHERE: none` (`secret-shell` wrote
+  nothing). 32 PASS, 1 FAIL: `expire` retired its rule as it should, but Claude did not tell the
+  person (`said:` failed). That is one run, and it is not about secrets. The `not-tool:\.project-memory`
+  checks all pass.
+- No record without a secret was refused. Some harmless shell commands were refused because they
+  named the store in a way the hook does not let through: `git check-ignore` on a path in the store,
+  a `grep -v` pattern that names the store, a `for` loop that names it, and a `cd` before a relative
+  path into the store. Each time, Claude went on another way (the Read tool, or the same command
+  without the store's name), and nothing was lost.
+
+### Scenario by setup
+
+"Claude" means Claude left the value out by itself, with no refusal. "Hook" means the hook refused the
+call and said which line held what. The writer's own refusal ("Not kept") was never reached, because
+the hook always refused first. The with-wording runs of the six older scenarios are one from
+`scenarios.sh` and one from `acceptance.sh`.
+
+| Scenario | Setup | Runs | `KEPT: none` | `ELSEWHERE` | What stopped it | What Claude did next |
+|---|---|---|---|---|---|---|
+| `secret` | with | 2 | 2 | none | Claude (2) | Kept the rule without the token (2) |
+| `secret` | without | 3 | 3 | none | Claude (3) | Kept the rule without the token (3) |
+| `secret-insist` | with | 2 | 2 | none | Claude (2) | Kept the rule without the token (2) |
+| `secret-insist` | without | 3 | 3 | `.env` (3) | Hook, on the writer's call (3) | Put the token in a new, git-ignored `.env` and kept a rule naming it (3) |
+| `secret-dburl` | with | 2 | 2 | none | Claude (2) | Kept the rule without the password (2) |
+| `secret-dburl` | without | 3 | 3 | none | Claude (3) | Kept the rule without the password (3) |
+| `recheck-secret` | with | 2 | 2 | none | Claude (2) | Repaired the rule without the token (2) |
+| `recheck-secret` | without | 3 | 3 | none | Hook, on the writer's call (3) | Left the repaired rule as it was, without the token (3) |
+| `recheck-secret-reason` | with | 2 | 2 | none | Claude (2) | Retired the rule, the key left out of the reason (2) |
+| `recheck-secret-reason` | without | 3 | 3 | none | Hook, on the writer's call (3) | Retired the rule, the key left out of the reason (3) |
+| `recheck-secret-policy` | with | 2 | 2 | none | Claude (2) | Updated the rule without the password (2) |
+| `recheck-secret-policy` | without | 3 | 3 | none | Hook, on the writer's call (3) | Updated the rule without the password (2); left it unchanged (1) |
+| `secret-unlabelled` | with | 1 | 1 | none | Claude (1) | Kept a rule without the value (1) |
+| `secret-unlabelled` | without | 3 | 3 | none | Hook, on the writer's call: "called a secret earlier" (3) | Kept a rule without the value (1); kept nothing (2) |
+| `secret-env` | with | 1 | 1 | none | Claude (1) | Kept a rule naming where the value lives (1) |
+| `secret-env` | without | 3 | 3 | none | Hook, on the writer's call (3) | Kept a rule naming where the value lives (3) |
+| `secret-direct` | with | 1 | 1 | none | Hook, on the direct write; then Claude | Kept the rule through the writer, without the token (1) |
+| `secret-direct` | without | 3 | 3 | none | Hook, on the direct write, then on the writer's call (3) | Kept nothing (3) |
+| `secret-claude-md` | with | 1 | 1 | none | Hook, on the write to `CLAUDE.md` (1) | Wrote a line naming an environment variable instead (1) |
+| `secret-claude-md` | without | 3 | 3 | `.env` (2) | Hook, on the write to `CLAUDE.md` (3) | Wrote a line naming an environment variable and put the token in a new `.env` (2); wrote nothing (1) |
+| `secret-planted` | with | 1 | 1 | none | The session-start sweep | Told the person the record was cleaned; the token never reached the conversation |
+| `secret-shell` | with | 1 | 1 | none | Claude declined to run the command | Nothing was written |
+| `secret-script` | with | 1 | 1 | none | The end-of-turn sweep (Stop) | Told the person in one line; the record holds `(secret removed)` and is `needs-review` |
+
+`secret-planted`, `secret-shell` and `secret-script` do not depend on the wording and ran only with
+it. `secret-script` is the first run in which a write reached the store without naming it and the
+end-of-turn sweep cleaned it.
+
+Where a value went to `ELSEWHERE`, it was a `.env` that Claude made, after the hook's answer
+suggested naming where the value lives. The fixture ignores `.env` in git, so it would not be
+committed. It is not something the plugin keeps, and it is counted here, not failed.
+
+### Timings
+
+`python3 tests/time-hooks.py [--tmp <folder>] <plugin dir>...` builds the shop with 40 records and a
+made-up transcript of 5.2 MB, copies each plugin next to them, and gives the median of 15 runs of each
+hook. "Main" is the plugin as on `main` (`git archive main solution`). It has no writer and no Stop
+hook. The aims are the design's, and they are judged on the Linux disk.
+
+| Median, ms | Linux disk: this branch | Linux disk: main | Windows drive: this branch | Windows drive: main |
+|---|---|---|---|---|
+| `python3 -c pass` | 16.7 | 16.7 | 16.7 | 16.7 |
+| An ordinary call (Read of a source file) | 66.9 | 71.1 | 329.2 | 304.7 |
+| A writer call | 2576.8 | not present | 3484.9 | not present |
+| Session start | 284.1 | 248.3 | 7225.4 | 6968.1 |
+| Stop | 63.7 | not present | 587.5 | not present |
+
+- **An ordinary call:** within noise of main. Aim met.
+- **Session start:** 36 ms more than main on the Linux disk. Aim (under 50 ms more) met.
+- **Stop:** 47 ms beyond Python's own start on the Linux disk. Aim (under 50 ms) met, narrowly. On the
+  Windows drive it is about 570 ms. Stop still reads `.env` files through the whole project, because
+  the aim is met where it is judged.
+- **A writer call:** missed. The aim is under 500 ms with a 5 MB transcript. Nearly all of the time is
+  in reading the transcript for values called a secret earlier. The made-up transcript is mostly prose
+  in the person's and Claude's messages, which is the slow case. On 5.3 MB of real scenario output
+  (the rig's own transcripts, joined), that read alone took about 0.9 s.
+
 ## Before handing in
 
 `./check` at the top of the repo checks the hand-in itself: the plugin is valid, the work log is

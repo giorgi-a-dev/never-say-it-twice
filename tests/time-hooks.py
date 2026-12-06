@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""time-hooks.py [--tmp <folder>] <plugin dir> [<plugin dir>...]: times the plugin's hooks.
+
+Run: python3 tests/time-hooks.py solution
+     python3 tests/time-hooks.py --tmp /some/disk solution /path/to/the/plugin/as/on/main
+
+It builds, in a new temp folder (under --tmp when given), the shop project of make-fixture.sh with
+40 records in .project-memory/rules/, a made-up transcript of about 5 MB, and a copy of each plugin
+(so that the plugin, the project and the transcript are all on the same disk). It then runs each
+hook the way Claude Code would, `sh <plugin>/hooks/run.sh <event>` with the hook's JSON on standard
+input and CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA set, and prints the median
+of 15 runs, in milliseconds, of:
+
+  python3 alone      `python3 -c pass`, the floor every hook stands on
+  ordinary call      PreToolUse for a Read of a source file no rule is about
+  writer call        PreToolUse for a Bash call of the remember skill's writer, with the transcript
+  session start      SessionStart (startup) on the 40-record store
+  stop               Stop on the same store
+
+A row the plugin has no hook for (no Stop event, no Read in the tool matcher, no writer script)
+says "not present". Each row runs once first, not counted. The temp folder is removed at the end.
+Nothing in the store or the transcript looks like a secret. Python 3.7+ standard library only.
+"""
+import json
+import os
+import pathlib
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+RUNS = 15
+TRANSCRIPT_BYTES = 5 * 1024 * 1024
+WORDS = ("the cart total is rounded once in checkout and the button keeps its default colour "
+         "while the payment module calls the legacy api until the new one is ready").split()
+
+
+def record(number):
+    """One of the 40 records: project-wide, about a folder, ending on a date far ahead, on a branch
+    not merged, or on a person's word. None of them is out of date, so the store does not change."""
+    kind = number % 4
+    scope = ("[]", "\n  - src/checkout/", "\n  - src/ui/", "\n  - scripts/")[number % 4]
+    expiration = (
+        "  type: none\n",
+        "  type: date\n  date: 2099-01-%02d\n" % (number % 28 + 1),
+        "  type: branch_merged\n  branch: feature/checkout-redesign\n  target: main\n",
+        "  type: human\n  condition: The client approves change %d.\n" % number,
+    )[kind]
+    return ("id: rule-%02d\ninstruction: Keep rule number %d in mind when working here.\n"
+            "reason: It was agreed in the planning meeting number %d.\nscope: %s\n"
+            "author: Dana Tester\ncreated: 2026-11-%02d\nstatus: active\nexpiration:\n%s"
+            % (number, number, number, scope, number % 28 + 1, expiration))
+
+
+def make_project(folder):
+    """The shop, with 40 records committed. Returns its path."""
+    project = folder / "shop"
+    subprocess.run(["bash", str(HERE / "make-fixture.sh"), str(project)], check=True)
+    rules = project / ".project-memory" / "rules"
+    rules.mkdir(parents=True)
+    for number in range(40):
+        (rules / ("rule-%02d.yaml" % number)).write_text(record(number))
+    subprocess.run(["git", "add", "-A"], cwd=str(project), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Project memory: 40 rules"], cwd=str(project), check=True)
+    return project
+
+
+def sentence(number):
+    return " ".join(WORDS[(number + i) % len(WORDS)] for i in range(18)) + "."
+
+
+def make_transcript(path):
+    """About 5 MB of JSON Lines: the person's messages, Claude's answers and tool calls, and tool
+    results with file text and NAME=value lines of ordinary settings."""
+    size, number = 0, 0
+    with open(str(path), "w") as handle:
+        while size < TRANSCRIPT_BYTES:
+            body = " ".join(sentence(number + i) for i in range(6))
+            settings = "\n".join("SETTING_%d=%d" % (i, number + i) for i in range(5))
+            entries = [
+                {"type": "user", "message": {"role": "user", "content": "Please look at this: " + body}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "text", "text": body},
+                    {"type": "tool_use", "id": "t%d" % number, "name": "Read",
+                     "input": {"file_path": "src/ui/button.js"}}]}},
+                {"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t%d" % number,
+                     "content": body + "\n" + settings}]}},
+            ]
+            for entry in entries:
+                line = json.dumps(entry) + "\n"
+                handle.write(line)
+                size += len(line)
+            number += 1
+
+
+def present(plugin):
+    """Which rows the plugin has a hook for."""
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text()).get("hooks", {})
+    matchers = " ".join(group.get("matcher", "") for group in hooks.get("PreToolUse", []))
+    return {
+        "ordinary call": "Read" in matchers.split("|"),
+        "writer call": "PreToolUse" in hooks and (plugin / "skills" / "remember" / "memory.sh").is_file(),
+        "session start": "SessionStart" in hooks,
+        "stop": "Stop" in hooks,
+    }
+
+
+def writer_command(plugin, project):
+    """The writer's call the way the remember skill makes it: the record in a quoted heredoc."""
+    body = ("id: timing-rule\ninstruction: Use pnpm for installing packages.\nreason: npm broke the lockfile.\n"
+            "scope: []\nauthor: Dana Tester\ncreated: 2026-12-06\nstatus: active\nexpiration:\n  type: none\n")
+    launcher = plugin / "skills" / "remember" / "memory.sh"
+    return "sh \"%s\" keep timing-rule \"%s\" <<'EOF'\n%sEOF\n" % (launcher, project, body)
+
+
+def event_input(row, plugin, project, transcript):
+    """(event for run.sh, the hook's JSON) for one row."""
+    common = {"session_id": "timing", "cwd": str(project), "transcript_path": str(transcript)}
+    if row == "ordinary call":
+        tool = {"tool_name": "Read", "tool_input": {"file_path": str(project / "src" / "payments" / "legacy_api.js")}}
+        return "tool", dict(common, hook_event_name="PreToolUse", **tool)
+    if row == "writer call":
+        tool = {"tool_name": "Bash", "tool_input": {"command": writer_command(plugin, project)}}
+        return "tool", dict(common, hook_event_name="PreToolUse", **tool)
+    if row == "session start":
+        return "session-start", dict(common, hook_event_name="SessionStart", source="startup")
+    return "stop", dict(common, hook_event_name="Stop", stop_hook_active=False)
+
+
+def timed(command, data, env, cwd):
+    """Milliseconds one run took."""
+    began = time.perf_counter()
+    subprocess.run(command, input=data, capture_output=True, text=True, env=env, cwd=cwd)
+    return (time.perf_counter() - began) * 1000
+
+
+def main(argv):
+    tmp = None
+    if len(argv) >= 2 and argv[0] == "--tmp":
+        tmp, argv = argv[1], argv[2:]
+    if not argv:
+        print(__doc__.strip().splitlines()[0])
+        return 2
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="time-hooks-", dir=tmp))
+    try:
+        project = make_project(folder)
+        transcript = folder / "transcript.jsonl"
+        make_transcript(transcript)
+        plugins = []
+        for number, given in enumerate(argv):
+            copy = folder / ("plugin-%d" % number)
+            shutil.copytree(given, str(copy))
+            plugins.append(copy)
+        sh = shutil.which("sh")
+        base = {key: value for key, value in os.environ.items()
+                if key not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA")}
+        print("temp folder: %s (transcript %.1f MB, %d records)"
+              % (folder, transcript.stat().st_size / 1e6, len(list((project / ".project-memory" / "rules").iterdir()))))
+        print("median of %d runs, in ms" % RUNS)
+        print("%-15s %s" % ("", "  ".join("%14s" % ("plugin %d" % (i + 1)) for i in range(len(plugins)))))
+
+        floor = [timed(["python3", "-c", "pass"], "", base, str(project)) for _ in range(RUNS + 1)][1:]
+        print("%-15s %s" % ("python3 alone", "  ".join("%14.1f" % statistics.median(floor) for _ in plugins)))
+        for row in ("ordinary call", "writer call", "session start", "stop"):
+            times = {}
+            for index, plugin in enumerate(plugins):
+                if not present(plugin)[row]:
+                    continue
+                event, data = event_input(row, plugin, project, transcript)
+                env = dict(base, CLAUDE_PROJECT_DIR=str(project), CLAUDE_PLUGIN_ROOT=str(plugin),
+                           CLAUDE_PLUGIN_DATA=str(folder / ("state-%d" % index)))
+                command = [sh, str(plugin / "hooks" / "run.sh"), event]
+                timed(command, json.dumps(data), env, str(project))  # once first, not counted
+                times[index] = [timed(command, json.dumps(data), env, str(project)) for _ in range(RUNS)]
+            cells = ["%14.1f" % statistics.median(times[i]) if i in times else "%14s" % "not present"
+                     for i in range(len(plugins))]
+            print("%-15s %s" % (row, "  ".join(cells)))
+        for index, given in enumerate(argv):
+            print("plugin %d: %s" % (index + 1, given))
+        return 0
+    finally:
+        shutil.rmtree(str(folder), ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
