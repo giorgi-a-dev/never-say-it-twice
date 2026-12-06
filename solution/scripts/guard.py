@@ -280,6 +280,8 @@ def describe(finding):
 # --- Known values: the environment and .env files ------------------------------------------
 
 # Names whose values are never secrets, though some of them hold a label part.
+KNOWN_LONGEST = 4096
+
 _NOT_SECRET_NAMES = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
                      "GIT_COMMITTER_EMAIL", "SSH_AUTH_SOCK", "XAUTHORITY", "GPG_AGENT_INFO"}
 
@@ -288,8 +290,10 @@ def _counts(name, value):
     """True when the value of NAME=value is worth matching bare in a text: under a label name a
     value-like word of 6+ characters or one word of 16+; under any other name a generated-looking
     word of 12+ characters with letters and digits, that is not an address, a path, a host, a
-    version or a date."""
-    if name in _NOT_SECRET_NAMES or not value or value.startswith(("/", "~")):
+    version or a date. Never a value longer than KNOWN_LONGEST, or one holding the character
+    that stands for bytes that were not UTF-8 (junk, not a secret)."""
+    if (name in _NOT_SECRET_NAMES or not value or value.startswith(("/", "~"))
+            or len(value) > KNOWN_LONGEST or "\ufffd" in value):
         return False
     one_word = not re.search(r"\s", value)
     if _is_label(name):
@@ -382,7 +386,7 @@ def dotenv_values(root, cwd=None, walk=True, deadline=None):
                     continue
                 seen.add(real)
                 with open(real, "rb") as handle:
-                    text = handle.read(ENV_BYTES).decode("utf-8", "replace")
+                    text = handle.read(ENV_BYTES).decode("utf-8-sig", "replace")
             except (OSError, ValueError):
                 continue
             for pair_name, value in _env_pairs(text):
@@ -414,9 +418,9 @@ def known_values(root, cwd=None, walk=True, deadline=None):
 
 # --- Said earlier: the transcript ------------------------------------------------------------
 
-# The forms a tool result can name a secret in: a whole NAME=value line, the pair as Python
+# The forms a tool result can name a secret in: a whole NAME=value or export NAME=value line, the pair as Python
 # prints it, and the pair as a row of a markdown table.
-_RESULT_LINE = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)=(\S+)[ \t]*")
+_RESULT_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(\S+)[ \t]*")
 _RESULT_PAIR = re.compile(r"\(\s*(['\"])([A-Za-z0-9_]+)\1\s*,\s*(['\"])([^'\"\s]+)\3\s*\)")
 _RESULT_ROW = re.compile(r"`([A-Za-z0-9_]+)`\s*\|\s*`([^`\s]+)`")
 

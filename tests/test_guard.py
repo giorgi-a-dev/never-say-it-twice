@@ -272,13 +272,36 @@ class KnownAndSaidTest(unittest.TestCase):
             (top / ".env").mkdir()
             (top / ".env.big").write_bytes(b"STAGING_TOKEN=\xff\xfe" + b"\xc3\x28" * 500000)
             locked = write(top / ".env.locked", "STAGING_TOKEN=" + "abc12345")
+            readable = "x9Kq" + "2mPz"
+            write(top / ".env.local", "STAGING_TOKEN=" + readable)
             os.chmod(str(locked), 0)
             try:
-                guard.dotenv_values(root)
-                guard.dotenv_values(root, cwd=root, walk=False)
+                for found in (guard.dotenv_values(root), guard.dotenv_values(root, cwd=root, walk=False)):
+                    self.assertIn(readable, found)
+                    self.assertFalse(any("\ufffd" in value or len(value) > 4096 for value in found))
                 self.assertEqual(guard.dotenv_values(str(top / "no-such-folder")), set())
             finally:
                 os.chmod(str(locked), 0o600)
+
+    def test_dotenv_junk_is_never_a_value(self):
+        with tempfile.TemporaryDirectory() as root:
+            pathlib.Path(root, ".env").write_bytes(b"STAGING_TOKEN=\xff\xfe" + b"\xc3\x28" * 500000)
+            self.assertEqual(len(guard.dotenv_values(root)), 0)
+        self.assertEqual(len(guard.env_values({"STAGING_TOKEN": "x9Kq2mPz" + "a" * 4096})), 0)
+
+    def test_dotenv_byte_order_mark(self):
+        first, second = "abc" + "12345", "abc" + "12345x"
+        with tempfile.TemporaryDirectory() as root:
+            pathlib.Path(root, ".env").write_bytes(
+                b"\xef\xbb\xbf" + ("API_KEY=" + first + "\nDB_PASSWORD=" + second + "\n").encode())
+            self.assertEqual(guard.dotenv_values(root), {first, second})
+
+    def test_said_values_export_line_in_a_tool_result(self):
+        value = "abc" + "12345"
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(pathlib.Path(folder, "t.jsonl"), transcript_line("user", [{
+                "type": "tool_result", "content": 'export STAGING_TOKEN="' + value + '"'}]) + "\n")
+            self.assertEqual(guard.said_values(str(path)), frozenset({value}))
 
     def test_said_values(self):
         with tempfile.TemporaryDirectory() as folder:
