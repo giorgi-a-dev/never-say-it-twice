@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Tests for solution/scripts/memory.py, the only code that changes .project-memory/, and for the
+memory.sh launchers of the remember and recheck skills.
+
+Run: python3 tests/test_memory.py
+
+Most tests run memory.sh as a separate process in the throwaway shop of make-fixture.sh and look
+at what it printed and what it left on disk. Every made-up secret is built at run time by joining
+pieces, so that no file in the repo holds one whole (./check looks for them).
+"""
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+
+from test_check_rules import ENV, REPO, Shop
+
+sys.path.insert(0, str(REPO / "solution" / "scripts"))
+import guard  # noqa: E402
+import memory  # noqa: E402
+
+SH = shutil.which("sh")  # by its full path, so a test can give the launcher a PATH without python3
+LAUNCHERS = [REPO / "solution" / "skills" / "remember" / "memory.sh",
+             REPO / "solution" / "skills" / "recheck" / "memory.sh"]
+TODAY = datetime.date(2026, 12, 6)
+
+TOKEN = "gh" + "p_" + "x7Qm" * 9
+PW = "my" + "Little" + "Cat"
+STAGING = "Qx7m" + "T2vL" + "9pR4wZ"  # a value only the shop's .env says is secret
+
+# What the machine running the tests may have set for its own Claude Code session.
+OWN = ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")
+BASE_ENV = {key: value for key, value in ENV.items() if key not in OWN}
+
+RECORD = """\
+id: {id}
+instruction: {instruction}
+reason: not given
+scope: {scope}
+author: Dana Tester
+created: 2026-12-05
+status: {status}
+expiration:
+{expiration}
+"""
+
+FREEZE = """\
+id: checkout-freeze
+instruction: Do not modify anything under src/checkout.
+reason: Lena is rewriting it on the redesign branch, and edits would conflict.
+scope:
+  - src/checkout/
+author: Dana Tester
+created: 2026-12-01
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/checkout-redesign
+  target: main
+"""
+
+
+def record(rule_id="package-manager", instruction="Use pnpm, never npm.", scope="[]", status="active",
+           expiration="type: none"):
+    indented = "\n".join("  " + line for line in expiration.splitlines())
+    return RECORD.format(id=rule_id, instruction=instruction, scope=scope, status=status, expiration=indented)
+
+
+def run(verb_and_name, text="", cwd=None, env=None, launcher=LAUNCHERS[0]):
+    """Runs `sh memory.sh <verb> <name>` with text (str or bytes) on standard input."""
+    data = text.encode("utf-8") if isinstance(text, str) else text
+    return subprocess.run([SH, str(launcher)] + list(verb_and_name), input=data, capture_output=True,
+                          cwd=str(cwd), env=dict(BASE_ENV, **(env or {})))
+
+
+def store(shop):
+    """Every file under the shop's .project-memory/, with its bytes."""
+    folder = shop.dir / ".project-memory"
+    return {path.relative_to(folder).as_posix(): path.read_bytes()
+            for path in folder.rglob("*") if path.is_file()} if folder.exists() else None
+
+
+class MemoryTest(unittest.TestCase):
+    maxDiff = None
+
+    def answer(self, done, code=0):
+        """The one line the writer printed; checks the exit code, an empty stderr and no traceback."""
+        out, err = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
+        self.assertEqual(done.returncode, code, out + err)
+        self.assertEqual(err, "")
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        return out.strip()
+
+    # --- keep ---------------------------------------------------------------------------------
+
+    def test_keep_creates_the_store(self):
+        shop = Shop(self)
+        self.assertFalse((shop.dir / ".project-memory").exists())
+        text = record()
+        line = self.answer(run(["keep", "package-manager"], text, cwd=shop.dir))
+        self.assertEqual(line, "Kept: package-manager.")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), text)
+        self.assertEqual(sorted(store(shop)), ["rules/package-manager.yaml"])
+
+    def test_keep_saves_the_text_with_one_closing_newline(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record() + "\n\n", cwd=shop.dir))
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), record())
+
+    def test_keep_from_a_subfolder_and_a_path_with_a_space(self):
+        first = Shop(self)
+        shop = first.tmp / "my shop"
+        shutil.copytree(str(first.dir), str(shop), symlinks=True)
+        line = self.answer(run(["keep", "package-manager"], record(), cwd=shop / "src" / "ui"))
+        self.assertEqual(line, "Kept: package-manager.")
+        self.assertEqual((shop / ".project-memory" / "rules" / "package-manager.yaml").read_text(), record())
+        self.assertFalse((shop / "src" / "ui" / ".project-memory").exists())
+
+        other = first.tmp / "elsewhere"
+        other.mkdir()
+        text = record("deploy-freeze", "Do not deploy on Fridays.")
+        line = self.answer(run(["keep", "deploy-freeze"], text, cwd=other, env={"CLAUDE_PROJECT_DIR": str(shop)}))
+        self.assertEqual(line, "Kept: deploy-freeze.")
+        self.assertEqual((shop / ".project-memory" / "rules" / "deploy-freeze.yaml").read_text(), text)
+        self.assertFalse((other / ".project-memory").exists())
+
+    def test_keep_replaces_and_names_what_changed(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        new = record(instruction="Use yarn, never npm.", scope="\n  - src/")
+        line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: instruction, scope).")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_keep_refuses_a_secret_and_writes_nothing(self):
+        shop = Shop(self)
+        (shop.dir / ".env").write_text("STAGING_TOKEN=%s\n" % STAGING)
+        cases = [
+            ("shape", record(instruction="Send the header Authorization: token %s to staging." % TOKEN), TOKEN),
+            ("label", record(instruction="The staging password is %s." % PW), PW),
+            ("known", record(instruction="Send the header X-Staging: %s to staging." % STAGING), STAGING),
+        ]
+        for fresh in (True, False):
+            if not fresh:
+                self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+            for kind, text, value in cases:
+                with self.subTest(kind=kind, fresh=fresh):
+                    before = store(shop)
+                    line = self.answer(run(["keep", "package-manager"], text, cwd=shop.dir), code=1)
+                    self.assertTrue(line.startswith("Not kept: line 2 holds what looks like "), line)
+                    self.assertIn(guard.WORDS[kind], line)
+                    self.assertTrue(line.endswith('Name where the value lives instead, for example '
+                                              '"the STAGING_TOKEN environment variable".'), line)
+                    self.assertNotIn(value, line)
+                    self.assertEqual(store(shop), before)
+                    self.assertFalse(any(name.endswith(".tmp") for name in before or {}))
+
+    def test_keep_refuses_a_bad_form(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        no_instruction = "".join(line for line in record().splitlines(True) if not line.startswith("instruction"))
+        cases = [
+            ("package-manager", no_instruction, "Not kept: the record has no instruction line."),
+            ("package-manager", record(instruction=""), "Not kept: the record has no instruction line."),
+            ("package-manager", record(status="retired"),
+             "Not kept: a record is not kept as retired; use retire."),
+            ("package-manager", record(status="paused"),
+             "Not kept: the record's status must be active or needs-review."),
+            ("package-manager", record(expiration="type: someday"),
+             "Not kept: the expiration type must be one of none, date, branch_merged, semantic, human."),
+            ("package-manager", record(expiration="type: date\ndate: soon"),
+             "Not kept: the expiration date cannot be read; write it as 2026-12-31."),
+            ("package-manager", record(expiration="type: branch_merged\nbranch: feature/x"),
+             "Not kept: an expiration of type branch_merged needs a branch and a target line."),
+            ("package-manager", record(expiration="type: human"),
+             "Not kept: an expiration of type human needs a condition line."),
+            ("npm-rule", record(), "Not kept: a new record's id line must be id: npm-rule, the name it is kept under."),
+            ("Package-Manager", record(),
+             "Not kept: a new record's name is lower-case letters, digits and -, starting with a letter or digit."),
+        ]
+        bad_name = ("Not kept: a name is one file name: letters, digits, '.', '_' or '-', "
+                    "starting with a letter or digit.")
+        for name in ("../x", ".hidden", "a/b", ""):
+            cases.append((name, record(), bad_name))
+        before = store(shop)
+        for name, text, expected in cases:
+            with self.subTest(name=name, expected=expected):
+                self.assertEqual(self.answer(run(["keep", name], text, cwd=shop.dir), code=1), expected)
+                self.assertEqual(store(shop), before)
+        self.assertFalse((shop.dir / "x.yaml").exists())
+        self.assertFalse((shop.dir / ".project-memory" / "x.yaml").exists())
+        # A record that exists keeps the name it has, and its form is checked all the same.
+        self.assertEqual(self.answer(run(["keep", "checkout-freeze"], record(status="retired"), cwd=shop.dir), 1),
+                         "Not kept: a record is not kept as retired; use retire.")
+        self.assertEqual(store(shop), before)
+
+    # --- retire, review, activate -------------------------------------------------------------
+
+    def test_retire_review_activate(self):
+        shop = Shop(self)
+        path = shop.keep("checkout-freeze", FREEZE)
+        today = datetime.date.today().isoformat()
+
+        line = self.answer(run(["review", "checkout-freeze"], "Scope path src/x no longer exists.\nAsk Lena.",
+                               cwd=shop.dir))
+        self.assertEqual(line, "Marked for review: checkout-freeze.")
+        self.assertEqual(path.read_text(), FREEZE.replace(
+            "status: active\n", "status: needs-review\nreview_reason: Scope path src/x no longer exists. Ask Lena.\n"))
+
+        line = self.answer(run(["activate", "checkout-freeze"], cwd=shop.dir))
+        self.assertEqual(line, "Active again: checkout-freeze.")
+        self.assertEqual(path.read_text(), FREEZE)
+
+        # A secret in a reason is refused, and nothing changes.
+        before = store(shop)
+        for verb, number in (("review", 9), ("retire", 10)):
+            line = self.answer(run([verb, "checkout-freeze"], "the token is " + TOKEN, cwd=shop.dir), code=1)
+            self.assertTrue(line.startswith("Not changed: line %d holds what looks like " % number), line)
+            self.assertNotIn(TOKEN, line)
+            self.assertEqual(store(shop), before)
+
+        # Never over a record that was retired earlier under the same name.
+        shop.retired.mkdir(parents=True)
+        (shop.retired / "checkout-freeze.yaml").write_text("earlier\n")
+        line = self.answer(run(["retire", "checkout-freeze"], "Lena said the redesign is over.", cwd=shop.dir))
+        self.assertEqual(line, "Retired: checkout-freeze.")
+        self.assertFalse(path.exists())
+        self.assertEqual((shop.retired / "checkout-freeze.yaml").read_text(), "earlier\n")
+        self.assertEqual((shop.retired / ("checkout-freeze-%s.yaml" % today)).read_text(), FREEZE.replace(
+            "status: active\n",
+            "status: retired\nretired: %s\nretired_reason: Lena said the redesign is over.\n" % today))
+
+        # A record named by hand is reached by its file name.
+        hand = shop.keep("Checkout_Freeze", FREEZE.replace("status: active", "status: needs-review\nreview_reason: x"))
+        line = self.answer(run(["retire", "Checkout_Freeze"], "Not needed any more.", cwd=shop.dir))
+        self.assertEqual(line, "Retired: Checkout_Freeze.")
+        self.assertFalse(hand.exists())
+        self.assertEqual((shop.retired / "Checkout_Freeze.yaml").read_text(), FREEZE.replace(
+            "status: active\n", "status: retired\nretired: %s\nretired_reason: Not needed any more.\n" % today))
+        self.assertFalse(any(name.endswith(".tmp") for name in store(shop)))
+
+        for verb in ("retire", "review", "activate"):
+            self.assertEqual(self.answer(run([verb, "nope"], "why", cwd=shop.dir), code=1),
+                             "Not changed: no record named nope.")
+
+    def test_library_fixes_today_and_takes_known_values(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        self.assertEqual(memory.retire(shop.dir, "checkout-freeze", "Over.", TODAY, known=()), "Retired: checkout-freeze.")
+        self.assertIn("retired: 2026-12-06\n", (shop.retired / "checkout-freeze.yaml").read_text())
+        with self.assertRaises(memory.Refused) as refused:
+            memory.keep(shop.dir, "package-manager", record(instruction="Send %s." % STAGING), TODAY, known={STAGING})
+        self.assertNotIn(STAGING, str(refused.exception))
+        self.assertFalse(shop.rules.exists() and any(shop.rules.iterdir()))
+
+    def test_library_refuses_outside_the_store_and_fails_closed(self):
+        shop = Shop(self)
+        outside = shop.dir / "notes.yaml"
+        with self.assertRaises(memory.Refused):
+            memory.save(outside, "id: x\n", known=())
+        with self.assertRaises(memory.Refused):
+            memory.save(shop.dir / ".project-memory" / ".." / "notes.yaml", "id: x\n", known=())
+        self.assertFalse(outside.exists())
+        (shop.dir / "README.md").write_text("keep me\n")
+        with self.assertRaises(memory.Refused):
+            memory.remove(shop.dir / "README.md")
+        path = shop.keep("checkout-freeze", FREEZE)
+        with self.assertRaises(memory.Refused):
+            memory.move(path, shop.dir / "checkout-freeze.yaml")
+        with self.assertRaises(memory.Refused):
+            memory.move(outside, shop.retired / "x.yaml")
+        self.assertTrue(path.exists())
+        self.assertEqual((shop.dir / "README.md").read_text(), "keep me\n")
+
+        def broken(*args, **kwargs):
+            raise guard.GuardError("cannot finish")
+        original = guard.findings
+        guard.findings = broken
+        try:
+            with self.assertRaises(memory.Refused) as refused:
+                memory.save(shop.rules / "package-manager.yaml", record(), known=())
+        finally:
+            guard.findings = original
+        self.assertIn("could not be checked", str(refused.exception))
+        self.assertFalse((shop.rules / "package-manager.yaml").exists())
+
+        memory.move(path, shop.retired / "checkout-freeze.yaml")
+        self.assertEqual((shop.retired / "checkout-freeze.yaml").read_text(), FREEZE)
+        memory.remove(shop.retired / "checkout-freeze.yaml")
+        self.assertFalse((shop.retired / "checkout-freeze.yaml").exists())
+
+    def test_find_project(self):
+        shop = Shop(self)
+        bare = shop.tmp / "bare" / "deep"
+        bare.mkdir(parents=True)
+        env = dict(BASE_ENV, GIT_CEILING_DIRECTORIES=str(shop.tmp))
+        saved, here = dict(os.environ), os.getcwd()
+        try:
+            os.environ.clear()
+            os.environ.update(env)
+            self.assertEqual(memory.find_project(shop.dir / "src" / "ui"), shop.dir.resolve())
+            self.assertEqual(memory.find_project(bare), bare.resolve())
+            (shop.tmp / "bare" / ".project-memory").mkdir()
+            self.assertEqual(memory.find_project(bare), (shop.tmp / "bare").resolve())
+            os.environ["CLAUDE_PROJECT_DIR"] = str(shop.dir)
+            self.assertEqual(memory.find_project(), shop.dir.resolve())
+            os.environ["CLAUDE_PROJECT_DIR"] = str(shop.tmp / "not-there")
+            os.chdir(str(bare))
+            self.assertEqual(memory.find_project(), (shop.tmp / "bare").resolve())
+        finally:
+            os.chdir(str(here))
+            os.environ.clear()
+            os.environ.update(saved)
+
+    # --- calls that go wrong ------------------------------------------------------------------
+
+    def test_never_a_traceback_never_exit_2(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        calls = [
+            (["keep", "package-manager"], b""),
+            (["retire", "checkout-freeze"], b""),
+            (["review", "checkout-freeze"], b""),
+            (["keep", "package-manager"], b"id: package-manager\ninstruction: \xff\xfe broken\n"),
+            (["review", "checkout-freeze"], b"\xff\xfe"),
+            (["forget", "checkout-freeze"], b""),
+            (["keep"], b""),
+            ([], b""),
+            (["keep", "a", "b"], b""),
+        ]
+        for arguments, data in calls:
+            with self.subTest(arguments=arguments, data=data):
+                line = self.answer(run(arguments, data, cwd=shop.dir), code=1)
+                self.assertTrue(line.startswith(("Not kept: ", "Not changed: ")), line)
+        self.assertEqual(shop.rules.joinpath("checkout-freeze.yaml").read_text(), FREEZE)
+        self.assertEqual(sorted(store(shop)), ["rules/checkout-freeze.yaml"])
+
+    def test_without_python(self):
+        shop = Shop(self)
+        empty = shop.tmp / "bin"
+        empty.mkdir()
+        (empty / "sh").symlink_to(os.path.realpath(SH))
+        for launcher in LAUNCHERS:
+            with self.subTest(launcher=launcher):
+                done = run(["keep", "package-manager"], record(), cwd=shop.dir, env={"PATH": str(empty)},
+                           launcher=launcher)
+                self.assertEqual(self.answer(done, code=1),
+                                 "Not kept: Python 3 (python3) was not found, and without it the plugin keeps nothing.")
+        self.assertIsNone(store(shop))
+
+    def test_both_launchers_run_the_writer(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir, launcher=LAUNCHERS[1]))
+        self.assertTrue((shop.rules / "package-manager.yaml").exists())
+        self.assertEqual(LAUNCHERS[0].read_bytes(), LAUNCHERS[1].read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
