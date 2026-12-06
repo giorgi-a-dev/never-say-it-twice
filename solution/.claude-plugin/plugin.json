@@ -1,5 +1,5 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "Gives Claude Code a memory for one project: rules you state once are kept in .project-memory/, handed to Claude where they apply, and retired when they are over. Secrets it detects are kept out of that memory and out of CLAUDE.md, so they are not committed with the project."
 }
