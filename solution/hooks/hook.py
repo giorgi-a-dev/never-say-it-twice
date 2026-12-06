@@ -216,7 +216,10 @@ def store_root(path):
     return None
 
 
-CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")  # a cd or pushd anywhere in a command
+CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd|popd)(?![\w.-])")  # a cd, pushd or popd anywhere
+# A cd as the very first word of a command, its target (bare or in one pair of quotes), and then an edge.
+LEADING_CD = re.compile(r"[ \t]*cd[ \t]+(?:'([^']*)'|\"([^\"]*)\"|([^\s'\";&|()<>]+))(?=$|[\s;&|])")
+PLAIN_FOLDER = re.compile(r"/[A-Za-z0-9_\-./+,@%:]*")
 
 # A store token in a shell command is resolved only when it is plainly written (plain_path). It runs
 # from the store's name out to these: on the left the start, white space, a quote, = < or >; on the
@@ -264,6 +267,20 @@ def plain_path(path):
     return bool(BEFORE_NAME.fullmatch(path[:names[0].start()]) and AFTER_NAME.fullmatch(path[names[0].end():]))
 
 
+def leading_cd(command, unquoted):
+    """The folder of the command's one cd, when that cd is its very first word and its target is a
+    plainly written absolute folder (no .. part); else None. unquoted is the command as gate.unquoted
+    reads it: it must hold no other cd, pushd or popd."""
+    match = LEADING_CD.match(command)
+    if not match or len(CHANGES_FOLDER.findall(unquoted)) != 1:
+        return None
+    target = match.group(1) if match.group(1) is not None else match.group(2) if match.group(2) is not None \
+        else match.group(3)
+    if not PLAIN_FOLDER.fullmatch(target) or ".." in target.split("/"):
+        return None
+    return target
+
+
 def literal_start(pattern):
     """The path segments of a Grep or Glob pattern before the first one with * ? [ or {, joined with /."""
     start = []
@@ -301,8 +318,10 @@ def read_roots(verdict, tool_name, tool_input, cwd):
     that start, cannot be told. A pattern that starts with ! (an exclusion) is judged without the
     ! as a shell token's path is (plain_path). A shell command: the store of every token that names one
     (store_tokens), when the token is plainly written (plain_path), by an absolute path, or by a
-    relative one taken from cwd when the command has no cd or pushd. Also the store cwd is in. A
-    store that does not exist is not swept, and not refused."""
+    relative one taken from cwd. A command with a cd, pushd or popd is refused, unless it is one cd
+    as its very first word to a plainly written absolute folder (leading_cd): then a relative path
+    is taken from both cwd and that folder, and the store that folder is in counts too. Also the
+    store cwd is in. A store that does not exist is not swept, and not refused."""
     if tool_name == "Read":
         found = store_root(verdict.detail)
         return [found] if found is not None else None
@@ -331,20 +350,31 @@ def read_roots(verdict, tool_name, tool_input, cwd):
 
     import gate
     command = verdict.detail
-    moves = bool(CHANGES_FOLDER.search(gate.unquoted(command)))
+    unquoted = gate.unquoted(command)
+    bases = [cwd]
     roots = [store_root(cwd)] if cwd and store_root(cwd) else []
+    if CHANGES_FOLDER.search(unquoted):
+        # One leading cd to a plain absolute folder: the shell may be there or, when the cd failed or
+        # was passed by ||, still in cwd, so relative paths are taken from both.
+        folder = leading_cd(command, unquoted)
+        if folder is None:
+            return None
+        bases.append(folder)
+        if store_root(folder) is not None:
+            roots.append(store_root(folder))
     tokens = store_tokens(command)
-    if len(tokens) < len(gate.STORE_WORD.findall(gate.unquoted(command))):
+    if len(tokens) < len(gate.STORE_WORD.findall(unquoted)):
         return None  # a store's name spelled through quotes or backslashes
     for path, plain in tokens:
-        if not plain or (moves and not os.path.isabs(path)):
+        if not plain:
             return None
-        told, found = store_to_sweep(os.path.join(cwd, path[:gate.STORE_WORD.search(path).end()]))
-        if not told:
-            return None
-        if found is not None:
-            roots.append(found)
-    if moves or not (tokens or roots):  # a cd may lead into a store by a name not seen here
+        for base in bases if not os.path.isabs(path) else [cwd]:
+            told, found = store_to_sweep(os.path.join(base, path[:gate.STORE_WORD.search(path).end()]))
+            if not told:
+                return None
+            if found is not None:
+                roots.append(found)
+    if not (tokens or roots):  # it reaches the store by a name not seen here
         return None
     unique = []
     for one in roots:

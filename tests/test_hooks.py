@@ -617,7 +617,7 @@ class HookTest(unittest.TestCase):
         shop = self.shop(PNPM)
         record = self.other_project(shop)
         other = shop.tmp / "other"
-        refused = [("Bash", {"command": "cd %s && cat .project-memory/rules/st.yaml" % other}),
+        refused = [("Bash", {"command": "cd ../other && cat .project-memory/rules/st.yaml"}),
                    ("Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "*/.project-memory/**"}),
                    ("Glob", {"pattern": "**/.project-memory/**", "path": str(shop.tmp)})]
         for number, (name, tool_input) in enumerate(refused):
@@ -780,6 +780,44 @@ class HookTest(unittest.TestCase):
                 {"pattern": "x", "path": str(shop.tmp), "glob": "!*/.project-memory/**"},
                 {"pattern": "x", "path": str(shop.dir), "glob": "!../other/.project-memory/**"}]):
             self.assert_denied(self.tool(shop, "Grep", tool_input, session="x%d" % number), adapter.REFUSE_READ)
+
+    def test_a_read_after_one_leading_cd_to_an_absolute_folder_sweeps_both_places(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        own = shop.rules / "staging.yaml"
+        own_dirty = rule("staging", instruction="Call staging with " + TOKEN + " in the header.")
+        (shop.dir / "src/checkout/payment.js").write_text("// legacy\n")
+        run = ("cd %s; cat .project-memory/rules/staging.yaml; echo ---; cat src/checkout/payment.js; "
+               "grep -rn \"legacy\" --exclude-dir=.git --exclude-dir=.project-memory . | head -30; "
+               "git log --stat --oneline | head -40" % shop.dir)
+        cases = [("cd %s; cat .project-memory/rules/staging.yaml" % shop.dir, [own]),
+                 (run, [own]),
+                 ("cd %s && cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd '%s' || cat .project-memory/rules/package-manager.yaml" % other, [record, own])]
+        for number, (command, cleaned) in enumerate(cases):
+            record.write_text(dirty)
+            own.write_text(own_dirty)
+            done = self.tool(shop, "Bash", {"command": command}, session="c%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+            self.assertNotIn(TOKEN, done.stdout)
+            for path in cleaned:
+                self.assertNotIn(TOKEN, path.read_text(), (command, path))
+        refused = ["cd ../other && cat .project-memory/rules/st.yaml",
+                   "cd %s && cd src && cat ../.project-memory/rules/st.yaml" % other,
+                   "ls; cd %s && cat .project-memory/rules/st.yaml" % other,
+                   "(cd %s && cat .project-memory/rules/st.yaml)" % other,
+                   "pushd %s && cat .project-memory/rules/st.yaml" % other,
+                   "cd %s/../other && cat .project-memory/rules/st.yaml" % other,
+                   "cd %s/oth* && cat .project-memory/rules/st.yaml" % shop.tmp,
+                   "cd - && cat .project-memory/rules/st.yaml",
+                   "cd && cat .project-memory/rules/st.yaml"]
+        record.write_text(dirty)
+        for number, command in enumerate(refused):
+            done = self.tool(shop, "Bash", {"command": command}, session="f%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
 
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
