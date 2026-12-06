@@ -490,6 +490,152 @@ class HookTest(unittest.TestCase):
             "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop", "timeout": 10}]}])
         self.assertIn("secret", config["description"])
 
+    # --- A failed command ---
+
+    def failed(self, shop, command="sh scripts/test.sh", session="s1", turn="t1", **more):
+        """The hook after a shell command that failed, in the turn `turn` (None: the input has no turn id)."""
+        kwargs = {key: more.pop(key) for key in ("state", "env", "cwd", "run") if key in more}
+        data = self.s(shop, session, hook_event_name="PostToolUseFailure", tool_name="Bash",
+                      tool_input={"command": command}, error="Exit code 1\nboom zebra-4471-quagga",
+                      is_interrupt=False, tool_use_id="toolu_1")
+        if turn is not None:
+            data["prompt_id"] = turn
+        data.update(more)
+        return self.call(shop, "failed", data, **kwargs)
+
+    def assert_reminded(self, done, event="PostToolUseFailure"):
+        output = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual(output["hookEventName"], event)
+        self.assertIn("a command failed", output["additionalContext"])
+        self.assertIn("remember skill", output["additionalContext"])
+
+    def test_a_failed_command_brings_the_reminder_once_per_turn(self):
+        shop = self.shop()
+        self.assert_reminded(self.failed(shop))
+        self.assertEqual(self.failed(shop).stdout, "")
+        self.assertEqual(self.failed(shop, command="sh scripts/smoke.sh").stdout, "")
+        self.assert_reminded(self.failed(shop, turn="t2"))
+        self.assertEqual(self.failed(shop, turn="t2").stdout, "")
+        self.assert_reminded(self.failed(shop, session="s2"))
+
+    def test_no_reminder_for_a_helper_agent_an_interrupt_or_another_tool(self):
+        shop = self.shop()
+        self.assertEqual(self.failed(shop, agent_id="a1", agent_type="general-purpose").stdout, "")
+        self.assertEqual(self.failed(shop, is_interrupt=True).stdout, "")
+        self.assertEqual(self.failed(shop, tool_name="Read", tool_input={"file_path": "nothing.js"}).stdout, "")
+        self.assert_reminded(self.failed(shop))  # none of them used up the turn's reminder
+
+    def test_no_reminder_for_a_command_that_concerns_project_memory(self):
+        shop = self.shop(PNPM)
+        self.assertEqual(self.failed(shop, command=writer_command("id: x\n")).stdout, "")
+        self.assertEqual(self.failed(shop, command="cat .project-memory/rules/nothing.yaml").stdout, "")
+        self.assertEqual(self.failed(shop, command="echo 'Use pnpm.' >> CLAUDE.md").stdout, "")
+        self.assert_reminded(self.failed(shop, command="grep -c pnpm CLAUDE.md"))  # a read of it is like any other
+
+    def test_a_failed_command_leaves_only_an_empty_marker(self):
+        shop = self.shop(PNPM)
+        before = {path: path.read_bytes() for path in files_under(shop.dir)}
+        self.assert_reminded(self.failed(shop, command="sh scripts/test.sh --tag okapi-7203-ibex"))
+        self.assertEqual({path: path.read_bytes() for path in files_under(shop.dir)}, before)
+        state = shop.tmp / "state"
+        left = sorted(files_under(state))
+        self.assertEqual([path.relative_to(state).as_posix() for path in left], ["delivered/s1/reminded/t1"])
+        self.assertEqual(left[0].read_bytes(), b"")
+        for path in files_under(shop.tmp):  # neither the command nor its error is written anywhere
+            self.assertNotIn(b"okapi-7203-ibex", path.read_bytes(), path)
+            self.assertNotIn(b"zebra-4471-quagga", path.read_bytes(), path)
+
+    def test_a_turn_id_stays_one_file_name_in_the_state_folder(self):
+        shop = self.shop()
+        self.assert_reminded(self.failed(shop, turn="../../../escaped"))
+        self.assertFalse((shop.tmp / "escaped").exists())
+        self.assertEqual(self.failed(shop, turn="../../../escaped").stdout, "")
+
+    def test_without_a_turn_id_the_reminder_comes_once_per_session(self):
+        shop = self.shop()
+        self.assert_reminded(self.failed(shop, turn=None))
+        self.assertEqual(self.failed(shop, turn=None).stdout, "")
+        self.assert_reminded(self.failed(shop, turn=None, session="s2"))
+
+    def test_the_reminder_is_given_when_no_marker_can_be_made(self):
+        shop = self.shop()
+        blocked = shop.tmp / "blocked"
+        blocked.write_text("")  # a file where the state folder should be
+        self.assert_reminded(self.failed(shop, state=blocked))
+        self.assert_reminded(self.failed(shop, state=blocked))
+
+    def test_a_new_start_forgets_the_turns_reminded(self):
+        shop = self.shop()
+        self.assert_reminded(self.failed(shop, turn=None))
+        self.start(shop, "clear")
+        self.assert_reminded(self.failed(shop, turn=None))
+
+    def test_a_failed_event_that_cannot_be_read_says_nothing(self):
+        shop = self.shop()
+        for data in ("", "not json", "[]"):
+            done = self.call(shop, "failed", data)
+            self.assertEqual(done.stdout, "")
+            self.assertEqual(done.stderr, "")
+
+    def ran(self, shop, command, stdout="", stderr="", turn="t1", **more):
+        """The hook after a shell command that exited 0 and printed stdout and stderr."""
+        data = self.s(shop, "s1", hook_event_name="PostToolUse", tool_name="Bash", tool_input={"command": command},
+                      tool_response={"stdout": stdout, "stderr": stderr, "interrupted": False}, prompt_id=turn)
+        data.update(more)
+        return self.call(shop, "ran", data)
+
+    def test_an_exit_code_the_command_printed_itself_counts_as_a_failure(self):
+        shop = self.shop()
+        hidden = [('sh scripts/test.sh; echo "exit: $?"', "error: boom\nexit: 1", ""),
+                  ('git describe --tags; echo "exit=$?"', "fatal: No names found\nexit=128", ""),
+                  ("bash scripts/test.sh; echo exit code $?", "exit code 2", ""),
+                  ("sh scripts/test.sh; echo $?", "error: boom\n1", ""),
+                  ("sh scripts/test.sh\necho \"status $?\" >&2", "", "status 3"),
+                  ("sh scripts/test.sh; printf 'rc=%s\\n' $?", "rc=1", ""),
+                  ('sh a.sh; echo "a: $?"; sh b.sh; echo "b: $?"', "a: 0\nb: 1", "")]
+        for number, (command, stdout, stderr) in enumerate(hidden):
+            self.assert_reminded(self.ran(shop, command, stdout, stderr, turn="t%d" % number), "PostToolUse")
+
+    def test_a_command_that_ran_brings_no_reminder(self):
+        shop = self.shop()
+        fine = [("sh scripts/test.sh", "all tests passed"),
+                ('sh scripts/test.sh; echo "exit: $?"', "all tests passed\nexit: 0"),
+                ("sh scripts/test.sh; echo $?", "12 tests passed\n0"),
+                ("cat scripts/test.sh", "#!/bin/sh\necho failed\nexit 1\n"),  # a script's text, not a failure
+                ("grep -c 'exit: 1' notes.txt", "exit: 1"),  # the command prints no exit code of its own
+                ("echo 'see $? for the code'", "see $? for the code"),
+                ("git log --oneline | head -3", "1a2b3c4 exit: 1 handled\n")]
+        for command, stdout in fine:
+            self.assertEqual(self.ran(shop, command, stdout).stdout, "", command)
+        self.assertEqual(files_under(shop.tmp / "state"), set())
+
+    def test_a_printed_failure_and_a_failed_command_share_the_turns_reminder(self):
+        shop = self.shop()
+        self.assert_reminded(self.ran(shop, 'git describe --tags; echo "exit: $?"', "exit: 128"), "PostToolUse")
+        self.assertEqual(self.failed(shop).stdout, "")
+        self.assertEqual(self.ran(shop, 'sh scripts/test.sh; echo "exit: $?"', "exit: 1").stdout, "")
+        self.assertEqual(self.ran(shop, 'sh x.sh; echo "exit: $?"', "exit: 1", turn="t2",
+                                  agent_id="a1", agent_type="general-purpose").stdout, "")
+
+    def test_a_ran_event_that_cannot_be_read_says_nothing(self):
+        shop = self.shop()
+        for data in ("", "not json", "[]", self.s(shop, tool_name="Bash", tool_input="x", tool_response=None),
+                     self.s(shop, tool_name="Bash", tool_input={"command": "sh x.sh; echo $?"}, tool_response="7")):
+            done = self.call(shop, "ran", data)
+            self.assertEqual(done.stderr, "")
+            if isinstance(data, dict) and data.get("tool_response") == "7":
+                self.assert_reminded(done, "PostToolUse")  # an answer given as plain text is read too
+            else:
+                self.assertEqual(done.stdout, "")
+
+    def test_hooks_json_has_the_failure_event(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            config = json.load(handle)
+        self.assertEqual(config["hooks"]["PostToolUse"], [{"matcher": "Bash", "hooks": [{
+            "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" ran", "timeout": 10}]}])
+        self.assertEqual(config["hooks"]["PostToolUseFailure"], [{"matcher": "Bash", "hooks": [{
+            "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" failed", "timeout": 10}]}])
+
     # --- Project memory and instruction files ---
 
     def assert_denied(self, done, reason=None):
@@ -1278,6 +1424,7 @@ class HookTest(unittest.TestCase):
             self.call(shop, "prompt", self.s(shop, prompt="look at src/checkout/cart.js"))
             self.call(shop, "helper-start", self.s(shop, agent_id="a1", agent_type="general-purpose"))
             self.stop(shop)
+            self.failed(shop)
             self.call(shop, "nonsense", self.s(shop))
 
     def test_the_raw_marks_name_every_instruction_file(self):
@@ -1296,7 +1443,8 @@ class HookTest(unittest.TestCase):
         with open(str(HOOKS / "hooks.json")) as handle:
             config = json.load(handle)
         events = config["hooks"]
-        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop"})
+        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                                       "SubagentStart", "Stop"})
         for groups in events.values():
             for group in groups:
                 for entry in group["hooks"]:

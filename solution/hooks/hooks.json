@@ -1,5 +1,5 @@
 {
-  "description": "Brings the project's kept rules back: checks them at session start and hands each one over where it applies. Keeps secret values out of project memory: checks each change and read of it, and cleans it at session start and at the end of each turn.",
+  "description": "Brings the project's kept rules back: checks them at session start and hands each one over where it applies. Keeps secret values out of project memory: checks each change and read of it, and cleans it at session start and at the end of each turn. After a shell command that failed, reminds Claude once per turn that a lesson about the project may be worth keeping.",
   "hooks": {
     "SessionStart": [
       { "matcher": "startup|resume|clear|compact",
@@ -11,6 +11,14 @@
     "PreToolUse": [
       { "matcher": "Read|Edit|Write|NotebookEdit|Glob|Grep|Bash",
         "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" tool", "timeout": 10 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash",
+        "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" ran", "timeout": 10 } ] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash",
+        "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" failed", "timeout": 10 } ] }
     ],
     "SubagentStart": [
       { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" helper-start", "timeout": 10 } ] }

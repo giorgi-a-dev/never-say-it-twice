@@ -19,6 +19,14 @@ hook output:
   - stop           at the end of each turn, sweeps the store; when it cleaned a file, asks Claude
                    to go on once and tell the person (not when Claude already goes on because of
                    a Stop hook). Without a store it returns at once and loads nothing.
+  - failed         after a shell command of the main session that failed, reminds Claude that a
+                   lesson about the project may follow and is kept with the remember skill: once
+                   per turn, and not for a command that concerns project memory. What was reminded
+                   is kept as an empty file named by the turn's id, next to the handed-over list;
+                   the command and its error are written nowhere.
+  - ran            after a shell command that exited 0: the same reminder when the command printed
+                   a non-zero exit code of its own (`sh test.sh; echo "exit: $?"`), which hides
+                   the failure from the event above. Otherwise nothing, and nothing is loaded.
 
 A path rule is handed over once per session and agent. What was handed over is kept as empty
 files named by the rule's file name in the state folder ($CLAUDE_PLUGIN_DATA/delivered, or a
@@ -83,6 +91,14 @@ HELD_BACK = "Held back, could not be checked: %s"
 FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
 STOP_REASON = ("Project memory: a value that looked like a secret was removed from %s. Tell the person in one "
                "line, and that a value already committed stays in git history.")  # % the files, comma-separated
+
+# What Claude is told after a failed shell command, once per turn. The remember skill has the rest:
+# what makes a lesson worth keeping, and how its record is written.
+REMINDER = ("Project memory: a command failed. Carry on with the task. If you find out why, and have seen what "
+            "works instead, and the cause is how this project works (the right command, a step that has to come "
+            "first, a setting it needs), keep that with the remember skill before you finish this turn. Keep "
+            "nothing for a bug in the code you are working on, a typo, a search that found nothing, or an outage "
+            "that will pass. This note comes once per turn and holds for every later failure in it.")
 
 # What the raw input is looked for when even gate.py cannot be loaded, in lower case.
 MEMORY_MARKS = (".project-memory", "claude.md", "claude.local.md", ".claude/rules", "memory.sh")
@@ -182,6 +198,30 @@ def not_yet_handed(rules, state, session, agent):
             pass
         fresh.append(rule)
     return fresh
+
+
+def first_in_turn(state, session, turn):
+    """Whether this turn of the session had no reminder yet; it is marked as reminded now, by an empty
+    file named after the turn, made with O_EXCL like the handed-over markers. When the marker cannot
+    be made for another reason, the answer is yes: a reminder twice is better than never."""
+    folder = state / safe(session) / "reminded"
+    try:
+        state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # only the user may look in
+    except OSError:
+        pass
+    if not own(state):
+        return True
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        os.close(os.open(str(folder / safe(turn)), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 # --- Where a tool call is aimed -----------------------------------------------------------------
@@ -650,8 +690,58 @@ def stop(data):
     return json.dumps({"decision": "block", "reason": STOP_REASON % ", ".join(files)})
 
 
+def failed(event, data, here):
+    """After a shell command that failed (event "failed": it exited non-zero; event "ran": it exited 0
+    but printed a non-zero exit code of its own): the reminder that a lesson may follow, as added context.
+    "" for another tool, a helper agent's call, a command the person interrupted, a command that
+    concerns project memory or an instruction file (the writer's own refusals teach nothing about
+    the project), and a turn that already had its reminder. A session without a turn id (prompt_id)
+    gets it once."""
+    if text_of(data, "tool_name") != "Bash" or text_of(data, "agent_id") or data.get("is_interrupt") is True:
+        return ""
+    given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    if event == "ran" and not printed_failure(text_of(given, "command"), data.get("tool_response")):
+        return ""
+    import gate
+    cwd = text_of(data, "cwd") or os.getcwd()
+    if gate.judge("Bash", given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here)).kind:
+        return ""
+    session = text_of(data, "session_id") or "no-session"
+    if not first_in_turn(state_folder(), session, text_of(data, "prompt_id") or "no-turn"):
+        return ""
+    return context("PostToolUse" if event == "ran" else "PostToolUseFailure", REMINDER)
+
+
+# A command that prints an exit code itself: echo, then the words in front of $? (after an opening
+# quote); or printf with a format that has words and then its first %s or %d, and $? as the value.
+ECHOES_EXIT = re.compile(r"""\becho\s+(?:-\w+\s+)*["']?([^"'\n;&|$]*)\$\?""")
+PRINTFS_EXIT = re.compile(r"""\bprintf\s+["']([^"'%\n]*)%[sd][^"'\n]*["']\s+["']?\$\?""")
+
+
+def printed_failure(command, response):
+    """Whether a shell command that exited 0 printed a non-zero exit code of its own. Claude often
+    ends a command with `; echo "exit: $?"`, so that it sees the code and the next part still runs;
+    the command as a whole then exits 0. The output is searched for the words the command puts in
+    front of $?, followed by a number that is not 0; for a bare `echo $?`, for a line that is only
+    such a number. A command that prints no $? is never taken for a failure by what it printed."""
+    if isinstance(response, dict):
+        output = "\n".join(response[key] for key in ("stdout", "stderr") if isinstance(response.get(key), str))
+    else:
+        output = response if isinstance(response, str) else ""
+    words = [match.group(1) for pattern in (ECHOES_EXIT, PRINTFS_EXIT) for match in pattern.finditer(command)]
+    for before in words:
+        if before.strip():
+            codes = re.findall(re.escape(before) + r"(\d{1,3})\b", output)
+        else:
+            codes = re.findall(r"(?m)^[ \t]*(\d{1,3})[ \t]*$", output)
+        if any(int(code) for code in codes):
+            return True
+    return False
+
+
 def context(event_name, text):
-    """The JSON form, the one whose text reaches the model for PreToolUse and SubagentStart."""
+    """The JSON form, the one whose text reaches the model for PreToolUse, PostToolUse,
+    PostToolUseFailure and SubagentStart."""
     return json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}})
 
 
@@ -662,6 +752,8 @@ def answer(event, data):
     sys.path.insert(0, str(here / "hooks"))  # python3 -I leaves the script's own folder off the import path
     if event == "stop":
         return stop(data)
+    if event in ("failed", "ran"):
+        return failed(event, data, here)
     import recall  # also puts the recheck skill's folder on the path, for check_rules
     from check_rules import check_all, find_project
 
