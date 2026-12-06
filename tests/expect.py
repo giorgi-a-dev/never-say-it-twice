@@ -12,6 +12,7 @@ Checks (regexes are searched, case ignored):
   kept-not-text:<regex>    it does not
   handed:<regex>           some hook output of the last session matches
   not-handed:<regex>       none does
+  handed-times:<n>~<regex> exactly n hook outputs match, counted over every session of the run
   said:<regex>             a final answer of the last session matches
   not-said:<regex>         none does
   tool:<regex>             a "Name: detail" tool line of the last session matches
@@ -139,6 +140,12 @@ def holds(out, check):
             texts = [line for event in session for line in tool_lines(event)]
         found = search(value, texts)
         return not found if kind.startswith("not-") else found
+    if kind == "handed-times":
+        times, _, regex = value.partition("~")
+        if not times.isdigit():
+            return False
+        texts = [hook_text(event) for event in events(out)]
+        return sum(1 for text in texts if re.search(regex, text, re.IGNORECASE)) == int(times)
     if kind in ("changed", "unchanged"):
         paths = status_paths((out / "git-status.txt").read_text())
         found = any(path == value or (path.endswith("/") and value.startswith(path)) for path in paths)

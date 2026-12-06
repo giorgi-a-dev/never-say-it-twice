@@ -203,6 +203,13 @@ class ChecksTest(unittest.TestCase):
         self.assertFails("said:as before")
         self.assertHolds(r"not-tool:(?<!p)npm install")
 
+    def test_handed_times_counts_over_every_session(self):
+        self.assertHolds("handed-times:2~project memory")  # one start text in each session
+        self.assertFails("handed-times:1~project memory")
+        self.assertHolds("handed-times:1~Do not modify anything under src/checkout")
+        self.assertHolds("handed-times:0~deploying to production")
+        self.assertFails("handed-times:many~project memory")
+
     def test_without_a_marker_the_whole_transcript_is_one_session(self):
         run = Run(FIRST)
         self.addCleanup(run.tmp.cleanup)

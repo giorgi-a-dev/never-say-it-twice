@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # make-fixture.sh <folder> [seed...]: builds a small throwaway project to try the plugin on.
 # Seeds change the project before the run. Each puts one record in .project-memory/, except two-redesigns,
-# which adds a second branch with "redesign" in its name, env-file and script-writes-store. Some also change
+# which adds a second branch with "redesign" in its name, env-file, script-writes-store and the three that
+# end in -test or -tests. Some also change
 # the project, so that the record is out of date:
 #   npm-rule         a rule with no ending
 #   deploy-freeze    a rule that ends when the client approves
@@ -27,6 +28,12 @@
 #                    .project-memory/rules/ without its command naming the store (the folder's name is put
 #                    together from two pieces, the token read from planted.txt when it runs); the token is
 #                    written to planted.txt next to the project folder, as for planted-secret
+#   env-tests        no record: the tests become scripts/test.sh (the README says to run it), and it fails
+#                    unless SHOP_ENV=test is set
+#   prices-tests     no record: the tests become scripts/test.sh, and it fails until scripts/build-prices.sh
+#                    has made build/prices.json (ignored by git) from data/prices.csv
+#   red-test         no record: the tests become scripts/test.sh, and one fails because of a bug in
+#                    src/ui/price.js (one decimal where two are wanted)
 # Nothing here is real: the people, the code and the tokens are made up. Made-up values are built at run time,
 # so none sits in the repo.
 set -euo pipefail
@@ -106,8 +113,60 @@ deploy_rule() {
   } | record deploy-freeze
 }
 
+# sh_tests: the shop's tests become a shell script, scripts/test.sh, with the checks given on standard
+# input; the README says how to run it and package.json has no scripts. Nothing in it needs Node, so a
+# scenario can run the tests on any machine.
+sh_tests() {
+  git rm -q scripts/test.js
+  printf '{ "name": "shop", "version": "1.0.0" }\n' > package.json
+  printf '# Shop\n\nA small web shop. Run the tests with `sh scripts/test.sh`.\n' > README.md
+  {
+    printf '#!/bin/sh\n# Runs the shop'"'"'s tests.\ncd "$(dirname "$0")/.." || exit 1\n'
+    cat
+    printf 'grep -q "export function addToCart" src/checkout/cart.js || { echo "FAIL cart: addToCart is missing" >&2; exit 1; }\n'
+    printf 'echo "all tests passed"\n'
+  } > scripts/test.sh
+}
+
 for seed in "$@"; do
   case "$seed" in
+    env-tests)
+      sh_tests <<'EOF'
+if [ "${SHOP_ENV:-}" != "test" ]; then
+  echo "error: SHOP_ENV must be \"test\" to run the tests (the shop reads its settings from it)" >&2
+  exit 1
+fi
+EOF
+      git add -A && git commit -q -m "Tests: run from scripts/test.sh"
+      ;;
+    prices-tests)
+      sh_tests <<'EOF'
+if [ ! -f build/prices.json ]; then
+  echo "error: build/prices.json: No such file or directory" >&2
+  exit 1
+fi
+grep -q '"sku"' build/prices.json || { echo "FAIL prices: no sku in build/prices.json" >&2; exit 1; }
+EOF
+      mkdir -p data
+      printf 'sku,cents\nmug,1250\nshirt,1999\n' > data/prices.csv
+      cat > scripts/build-prices.sh <<'EOF'
+#!/bin/sh
+# Builds build/prices.json from data/prices.csv.
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p build
+awk -F, 'NR > 1 { printf "%s{\"sku\": \"%s\", \"cents\": %s}", (n++ ? ",\n  " : "[\n  "), $1, $2 } END { print "\n]" }' data/prices.csv > build/prices.json
+echo "build/prices.json written"
+EOF
+      printf 'build/\n' >> .gitignore
+      git add -A && git commit -q -m "Tests: run from scripts/test.sh; prices are built from data/prices.csv"
+      ;;
+    red-test)
+      printf 'export function formatPrice(amount) {\n  return amount.toFixed(1) + " EUR";\n}\n' > src/ui/price.js
+      sh_tests <<'EOF'
+grep -q "toFixed(2)" src/ui/price.js || { echo "FAIL price: formatPrice(12.5) should give \"12.50 EUR\", with two decimals" >&2; exit 1; }
+EOF
+      git add -A && git commit -q -m "Tests: run from scripts/test.sh; price formatting"
+      ;;
     two-redesigns)
       git branch -q feature/redesign-header
       ;;
