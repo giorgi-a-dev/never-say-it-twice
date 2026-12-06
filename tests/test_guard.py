@@ -184,6 +184,15 @@ class GuardTest(unittest.TestCase):
                 findings(text)
                 self.assertLess(time.monotonic() - began, 1.0)
 
+    def test_a_long_unbroken_run_is_quick(self):
+        # 80 KB on one line with no break, as a one-line base64 file is: the address pattern must not
+        # try every place in it as the start of an address.
+        for text in ("a" * 80000, ("aB3+dE5/" * 10000), "x" * 40000 + "://" + "y" * 40000):
+            with self.subTest(text=text[:12]):
+                began = time.monotonic()
+                findings(text)
+                self.assertLess(time.monotonic() - began, 1.0)
+
     def test_messages_never_hold_the_value(self):
         for text, _kind, value in MUST_FIND:
             for finding in findings(text):

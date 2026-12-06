@@ -70,7 +70,9 @@ SHAPES = [re.compile(source) for source in (
     _EDGE + r"fc-[0-9a-fA-F]{24,}",
     _EDGE + r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
     r"-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}",
-    r"[A-Za-z][A-Za-z0-9+.-]*:" + r"//[^\s/:@]*:([^\s/@]+)@",
+    # An address starts only where a scheme can start, and a scheme is short: on a long run with
+    # no break, the search does not try every place in it.
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}:" + r"//[^\s/:@]*:([^\s/@]+)@",
     _EDGE + r"[Bb]earer [A-Za-z0-9._~+/-]{20,}",
 )]
 
