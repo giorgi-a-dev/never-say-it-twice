@@ -175,6 +175,31 @@ def _is_label(name):
     return any(part in _NAME_PARTS for part in parts)
 
 
+# The quick test, which lets most ordinary text go without the slow work. A name _is_label
+# accepts either holds a name part, in some letter case, with nothing inside it (a part is never
+# split by "_" or by a capital), or is a label word once it is in lower case and its " ", "_" and
+# "-" are taken out. The test looks for both in the text the same way: in lower case, and for the
+# label words also with those three taken out. (lower() also makes a Kelvin sign a "k", as it does
+# for _is_label.) Text with neither holds no label, so nothing in it can be found by label.
+def _shortest(words):
+    """The words that hold no shorter one of them: where a longer one is, a shorter one is too."""
+    return sorted(word for word in words if not any(other != word and other in word for other in words))
+
+
+_QUICK_PARTS = _shortest({part.lower() for part in _NAME_PARTS})
+_QUICK_WORDS = _shortest(_LABEL_WORDS)
+_SEPARATORS = str.maketrans("", "", " _-")
+
+
+def _may_hold_label(text):
+    """False when the text holds no name _is_label could accept; True when it might."""
+    low = text.lower()
+    if any(part in low for part in _QUICK_PARTS):
+        return True
+    joined = low.translate(_SEPARATORS)
+    return any(word in joined for word in _QUICK_WORDS)
+
+
 # A label in a sentence: a two-word form, or any single word (checked by _is_label).
 _LABEL = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:(?:api|access|secret|private)[ -]key|[A-Za-z0-9_]+)"
                     r"(?![A-Za-z0-9_])")
@@ -210,6 +235,8 @@ def _lines(text):
 def labelled(text):
     """Detector 2: [(value, start, end)] for each value given after a credential label."""
     found = []
+    if not _may_hold_label(text):
+        return found
     marks = _marks(text)
 
     def add(word, start, plain_word_counts):
@@ -221,6 +248,8 @@ def labelled(text):
             found.append((core, start, end))
 
     for line, offset in _lines(text):
+        if not _may_hold_label(line):  # every form below takes its label from this line
+            continue
         whole = _LINE.fullmatch(line)
         if whole and _is_label(whole.group(2).strip()):
             add(whole.group(3), offset + whole.start(3), True)
@@ -435,6 +464,8 @@ def _unquote(value):
 def _result_values(text):
     """The values a tool result names under a label name, by the three forms above."""
     pairs = []
+    if not _may_hold_label(text):
+        return set()
     for line in text.splitlines():
         match = _RESULT_LINE.fullmatch(line)
         if match:

@@ -341,5 +341,177 @@ class KnownAndSaidTest(unittest.TestCase):
                     self.assertNotIn(folder, str(caught.exception))
 
 
+# --- The transcript is read fast, with the same result ----------------------------------------
+
+PROSE = ("the cart total is rounded once in checkout and the button keeps its default colour "
+         "while the payment module calls the legacy api until the new one is ready").split()
+
+
+def prose(number, sentences=6):
+    """Ordinary sentences with no credential word in them, different for each number."""
+    return " ".join(" ".join(PROSE[(number + i + j) % len(PROSE)] for j in range(18)) + "."
+                    for i in range(sentences))
+
+
+def value(number):
+    """A made-up value that looks like a secret, different for each number."""
+    return "q%03d" % number + "Xz" + "7m"
+
+
+# Each form gives the value under a label in a message's text; labelled finds all of them. The
+# last ones are the odd spellings _is_label accepts: a quick test must let them through too.
+TEXT_FORMS = [
+    "password: %s",
+    "The database password is %s.",
+    "Set the staging token to %s before calling.",
+    "STAGING_TOKEN=%s",
+    "export API_KEY='%s'",
+    '"password": "%s"',
+    '"clientSecret": "%s"',
+    "accessToken: %s",
+    "dbPassword = %s",
+    "apiKey: %s",
+    "PASSWORD: %s",
+    "THE API KEY IS %s",
+    "Our Secret Is %s",
+    "pass word: %s",
+    "to-ken: %s",
+    "p_w_d is %s",
+    "the toKen is %s",  # a Kelvin sign for the k: lower() makes it "token"
+]
+# The forms a tool result names a value in.
+RESULT_FORMS = [
+    "DB_PASSWORD=%s",
+    'export STAGING_TOKEN="%s"',
+    "('API_" + "KEY', '%s')",
+    "| `CLIENT_" + "SECRET` | `%s` |",
+]
+# Forms with no label: nothing is found in them.
+NO_LABEL_FORMS = [
+    "the value is %s",
+    "PORT=%s",
+    "monkey: %s",
+    "hotkeyBinding: %s",
+    "authorName: %s",
+    "The key is %s",
+    "pass %s to the build",
+]
+
+
+def entry(kind, content):
+    return json.dumps({"type": kind, "message": {"role": kind, "content": content}})
+
+
+def generated_transcript(path, messages, sprinkle_every):
+    """A transcript of prose like the one tests/time-hooks.py builds, with a value given in one form
+    or another every sprinkle_every messages (never when it is None). Returns the values a reader must find."""
+    want, number = set(), 0
+    with open(str(path), "w") as handle:
+        for message in range(messages):
+            body = prose(message)
+            text, result = body, body + "\n" + "\n".join("SETTING_%d=%d" % (i, message + i) for i in range(5))
+            if sprinkle_every and message % sprinkle_every == 0:
+                number += 1
+                forms = TEXT_FORMS + RESULT_FORMS + NO_LABEL_FORMS
+                form = forms[number % len(forms)]
+                if form in RESULT_FORMS:
+                    result = body + "\n" + form % value(number) + "\n" + body
+                    want.add(value(number))
+                else:
+                    text = body + "\n" + form % value(number) + "\n" + body
+                    if form in TEXT_FORMS:
+                        want.add(value(number))
+            where = message % 2
+            lines = [
+                entry("user", "Please look at this: " + (text if where == 0 else body)),
+                entry("assistant", [{"type": "text", "text": text if where == 1 else body},
+                                    {"type": "tool_use", "id": "t%d" % message, "name": "Read",
+                                     "input": {"file_path": "src/ui/button.js"}}]),
+                entry("user", [{"type": "tool_result", "tool_use_id": "t%d" % message, "content": result}]),
+            ]
+            handle.write("\n".join(lines) + "\n")
+    return want
+
+
+class SaidValuesSameResultTest(unittest.TestCase):
+    def test_every_form_in_every_place(self):
+        values = iter(range(1, 1000))
+        want, lines = set(), []
+        for form in TEXT_FORMS:
+            one, two, three = next(values), next(values), next(values)
+            lines.append(entry("user", "Some words first.\n" + form % value(one)))
+            lines.append(entry("assistant", [{"type": "text", "text": prose(one, 1) + "\n" + form % value(two)}]))
+            # A tool result is read only in the result forms: of these, only the NAME=value lines.
+            lines.append(entry("user", [{"type": "tool_result", "content": form % value(three)}]))
+            want |= {value(one), value(two)}
+            if form in ("STAGING_TOKEN=%s", "export API_KEY='%s'"):
+                want.add(value(three))
+        for form in RESULT_FORMS:
+            one, two = next(values), next(values)
+            lines.append(entry("user", [{"type": "tool_result", "content": "ok\n" + form % value(one)}]))
+            lines.append(entry("user", [{"type": "tool_result", "content": [
+                {"type": "text", "text": form % value(two)}]}]))
+            want |= {value(one), value(two)}
+        for form in NO_LABEL_FORMS:
+            one = next(values)
+            lines.append(entry("user", form % value(one)))
+            lines.append(entry("assistant", [{"type": "text", "text": form % value(one)}]))
+        lines += [
+            entry("system", "password: " + value(900)),  # not a message: not read
+            entry("user", prose(901)),
+            "this line is not JSON {",
+            entry("user", "password: " + value(902))[:-5],  # cut short
+            "[1, 2, 3]",
+            "",
+            entry("assistant", [{"type": "text", "text": "password:\n" + value(903)}]),  # no value on the line
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(pathlib.Path(folder, "t.jsonl"), "\n".join(lines) + "\n")
+            self.assertEqual(guard.said_values(str(path)), frozenset(want))
+
+    def test_a_long_transcript_gives_the_same_values(self):
+        # The values below are what said_values returned before the quick test was added
+        # (109 values: every labelled form above, sprinkled through prose). If the quick test let a
+        # labelled value through unread, one of them would be missing here.
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder, "t.jsonl")
+            want = generated_transcript(path, 3600, 25)
+            self.assertEqual(len(want), 109)
+            self.assertEqual(guard.said_values(str(path)), frozenset(want))
+
+    def test_a_long_transcript_of_prose_is_read_quickly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder, "t.jsonl")
+            generated_transcript(path, 2400, None)
+            self.assertGreater(path.stat().st_size, 5000000)
+            began = time.monotonic()
+            self.assertEqual(guard.said_values(str(path)), frozenset())
+            self.assertLess(time.monotonic() - began, 2.0)
+
+
+class QuickTestTest(unittest.TestCase):
+    def test_every_name_a_label_is_let_through(self):
+        # _is_label is the gate of every finding of labelled and of the tool result forms: every
+        # name it accepts, in any spelling, must pass the quick test.
+        words = sorted(guard._LABEL_WORDS | {part.lower() for part in guard._NAME_PARTS})
+        spellings = []
+        for word in words:
+            for sep in ("", " ", "_", "-"):
+                spread = sep.join(word)
+                for name in (spread, spread.upper(), spread.title(), word + "s", "staging_" + word,
+                             "STAGING_" + word.upper(), "client" + word.title(), word.replace("k", "K")):
+                    spellings.append(name)
+        accepted = [name for name in spellings if guard._is_label(name)]
+        self.assertGreater(len(accepted), 200)
+        for name in accepted:
+            with self.subTest(name=name):
+                self.assertTrue(guard._may_hold_label("a line with " + name + " in it"))
+
+    def test_text_with_no_credential_word_is_let_go(self):
+        for text in (prose(1), "PORT=3000", "the value is x9Kq2mPz", ""):
+            with self.subTest(text=text):
+                self.assertFalse(guard._may_hold_label(text))
+
+
 if __name__ == "__main__":
     unittest.main()
