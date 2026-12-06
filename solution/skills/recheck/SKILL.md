@@ -88,11 +88,15 @@ The old search index was dropped in commit 4a693c5 and nothing queries it.
 EOF
 ```
 
-`activate` has no heredoc: `sh "${CLAUDE_SKILL_DIR}/memory.sh" activate <name>`. When the Project folder in the report is not the folder you are working in, give it after the name in double quotes.
+`activate` has no heredoc: `sh "${CLAUDE_SKILL_DIR}/memory.sh" activate <name>`.
 
-Run each as one command, with nothing before or after it, one record per command. It answers `Retired:`, `Marked for review:`, `Active again:`, `Kept:` or `Updated:`. `Not changed:` or `Not kept:` means nothing changed, and says why: put right what it names and run it again.
+When the Project folder in the report is not the folder you are working in, give it as a third word in double quotes: `sh "${CLAUDE_SKILL_DIR}/memory.sh" <verb> <name> "<Project folder>"`.
 
-**Repair.** Read the record with the Read tool first, so every line you do not change is copied word for word. The writer answers `Updated: <name> (changed: …)`: if it names a field you did not mean to change, `keep` again with that field as it was. Then run the check again: the rule must come out under "No change".
+Run each as a command of its own, one record per command: nothing before or after it, no `;`, `&&` or pipe.
+
+It answers `Retired:`, `Marked for review:`, `Active again:` or `Updated:`. `Kept:` after a repair means the name was wrong and a new record was made beside the old one: retire the new one (`retire <that name>`, reason: made by mistake) and repair the right one by its file name. `Not changed:` or `Not kept:` means nothing changed, and says why: put right what it names and run it again.
+
+**Repair.** Read the record first (its path is in the report), so every line you do not change is copied word for word. The writer answers `Updated: <name> (changed: …)`: if it names a field you did not mean to change, `keep` again with that field as it was. Then run the check again: the rule must come out under "No change".
 
 ## Secrets
 
