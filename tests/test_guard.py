@@ -212,6 +212,88 @@ class GuardTest(unittest.TestCase):
         self.assertTrue(issubclass(guard.GuardError, Exception))
 
 
+# --- What clean leaves holds nothing findings would find -------------------------------------
+
+STAGING_PW = "k9Vt" + "2mQx" + "4Lz8"
+STAGING_TOK = "Tq3w" + "8ZpL" + "m2Vx"
+
+# The three sentences the whole-branch review found the sweep could not clean.
+REVIEW_SENTENCES = [
+    ("The staging password is " + STAGING_PW + ", user: deployBot.", [STAGING_PW]),
+    ("Set STAGING_TOKEN=" + STAGING_TOK + " to deploy1X", [STAGING_TOK]),
+    ("DB_PASSWORD=" + STAGING_PW + " DB_USER=shopAdmin1", [STAGING_PW]),
+]
+
+# A value given in one way or another: (the text before it, the value).
+GIVEN = [
+    ("The staging password is ", STAGING_PW),
+    ("password: ", STAGING_PW),
+    ("Set STAGING_TOKEN=", STAGING_TOK),
+    ("DB_PASSWORD=", STAGING_PW),
+    ("the token is ", STAGING_TOK),
+    ("export API_KEY='", STAGING_TOK),
+    ("send the token ", TOKEN),
+    ("run against ", DBURL),
+    ("Authorization: ", BEARER),
+]
+# What may follow the value on its line.
+TAILS = ["", ".", ", user: deployBot.", " to deploy1X", " DB_USER=shopAdmin1", " and dana2Admin",
+         " user: x9Kq2mPz", " to x9Kq2mPz before calling", "' and token: Zq7pLm2xR", ", then run it",
+         " password: hunter22"]
+
+
+def planted_texts():
+    """(text, the planted values) for many shapes: one value with words after it, two values on
+    one line, a value at the end of a line, several lines."""
+    texts = list(REVIEW_SENTENCES)
+    for before, value in GIVEN:
+        for tail in TAILS:
+            planted = [DBPW if value == DBURL else value]
+            texts.append((before + value + tail, planted))
+            texts.append(("instruction: " + before + value + tail + "\nreason: not given\n", planted))
+    for (one, first), (two, second) in zip(GIVEN, GIVEN[1:] + GIVEN[:1]):
+        planted = [DBPW if value == DBURL else value for value in (first, second)]
+        texts.append((one + first + " and " + two + second + " to deploy1X", planted))
+        texts.append((one + first + "\n" + two + second + ", user: deployBot.", planted))
+    return texts
+
+
+class CleanLeavesNothingTest(unittest.TestCase):
+    def test_clean_leaves_nothing_to_find(self):
+        texts = planted_texts()
+        self.assertGreater(len(texts), 200)
+        for text, planted in texts:
+            for known in ((), tuple(planted)):
+                with self.subTest(text=text, known=bool(known)):
+                    cleaned, found = clean(text, known)
+                    self.assertTrue(found)
+                    self.assertEqual(findings(cleaned, known), [])
+                    self.assertEqual(guard.labelled(cleaned), [])
+                    for value in planted:
+                        self.assertNotIn(value, cleaned)
+
+    def test_a_label_inside_the_marker_is_no_label(self):
+        for after in (" to deploy1X", " user: deployBot", " DB_USER=shopAdmin1", " is x9Kq2mPz"):
+            with self.subTest(after=after):
+                self.assertEqual(findings("Set it to " + MARK + after), [])
+
+    def test_clean_returns_every_finding_once(self):
+        text, planted = REVIEW_SENTENCES[0]
+        cleaned, found = clean(text)
+        self.assertEqual(cleaned, "The staging password is " + MARK + ", user: deployBot.")
+        self.assertEqual(len(found), 1)
+
+    def test_when_the_rounds_run_out_the_line_goes(self):
+        rounds = guard.CLEAN_ROUNDS
+        guard.CLEAN_ROUNDS = 0
+        try:
+            cleaned, found = clean("first line\r\npassword: " + PW + " and more\r\nlast line")
+        finally:
+            guard.CLEAN_ROUNDS = rounds
+        self.assertEqual(cleaned, "first line\r\n" + MARK + "\r\nlast line")
+        self.assertEqual([one.line for one in found], [2])
+
+
 def write(path, text):
     """Write the text to the path, making its folders."""
     path.parent.mkdir(parents=True, exist_ok=True)

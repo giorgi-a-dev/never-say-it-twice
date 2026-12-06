@@ -390,6 +390,23 @@ class HookTest(unittest.TestCase):
         self.assertEqual(done.stdout, "")
         self.assertNotIn(TOKEN, path.read_text())
 
+    def test_a_value_with_words_after_it_is_cleaned_at_stop_and_at_session_start(self):
+        # Once the value is out, the words after it read as a value of their own: the hooks must
+        # still take the value out of the file.
+        sentence = "The staging password is " + PW + ", user: deployBot."
+        for event in ("stop", "session-start"):
+            with self.subTest(event=event):
+                shop = self.shop(PNPM)
+                path = shop.keep("staging", rule("staging", instruction=sentence))
+                done = self.stop(shop) if event == "stop" else self.start(shop)
+                self.assertNotIn(PW, done.stdout)
+                self.assertIn(".project-memory/rules/staging.yaml", done.stdout)
+                self.assertNotIn("could not be checked", done.stdout)
+                text = path.read_text()
+                self.assertNotIn(PW, text)
+                self.assertIn("The staging password is (secret removed), user: deployBot.", text)
+                self.assertIn("status: needs-review", text)
+
     def test_stop_names_only_the_files_it_cleaned(self):
         shop = self.shop(PNPM)
         shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))

@@ -399,6 +399,31 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(other.read_bytes().decode("utf-8"), crlf.replace(PW, "(secret removed)").replace(
             "review_reason: old\r\n", "review_reason: %s\r\n" % reason))
 
+    def test_sweep_cleans_a_value_with_words_after_it(self):
+        # The words after the value read as a value of their own once the value is out; the sweep
+        # must still take the value out of the file, not leave it there as "could not be saved".
+        shop = Shop(self)
+        sentence = "The staging password is %s, user: deployBot." % PW
+        path = shop.keep("staging-login", record("staging-login", instruction=sentence))
+        found = memory.sweep(shop.dir, TODAY, known=())
+        self.assertEqual(found, [memory.Cleaned(".project-memory/rules/staging-login.yaml", (2,), "")])
+        after = path.read_text()
+        self.assertNotIn(PW, after)
+        self.assertIn("instruction: The staging password is (secret removed), user: deployBot.\n", after)
+        self.assertIn("status: needs-review\n", after)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+
+    def test_keep_refuses_a_value_with_words_after_it(self):
+        shop = Shop(self)
+        for sentence in ("The staging password is %s, user: deployBot." % PW,
+                         "Set STAGING_TOKEN=%s to deploy1X" % PW, "DB_PASSWORD=%s DB_USER=shopAdmin1" % PW):
+            with self.subTest(sentence=sentence):
+                out = self.answer(run(["keep", "staging-login"], record("staging-login", instruction=sentence),
+                                      cwd=shop.dir), 1)
+                self.assertTrue(out.startswith("Not kept: line 2 holds what looks like "), out)
+                self.assertNotIn(PW, out)
+                self.assertFalse((shop.rules / "staging-login.yaml").exists())
+
     def test_sweep_twice_changes_nothing_more(self):
         shop = Shop(self)
         shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))

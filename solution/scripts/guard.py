@@ -386,7 +386,8 @@ def labelled(text):
             if _is_label(match.group(1)):
                 add(match.group(2), offset + match.start(2), True)
         for label in _labels(line, here):
-            if not _is_label(label.group()):
+            # The word "secret" of a MARK is no label: what follows a removed value is not a value.
+            if _overlaps(offset + label.start(), offset + label.end(), marks) or not _is_label(label.group()):
                 continue
             for after in _AFTER_LABEL:
                 given = after.match(line, label.end())
@@ -422,12 +423,34 @@ def findings(text, known=(), said=()):
     return sorted(kept, key=lambda finding: finding.start)
 
 
+CLEAN_ROUNDS = 5
+
+
 def clean(text, known=(), said=()):
-    """(the text with each found value replaced by MARK, the findings)."""
+    """(the text with each found value replaced by MARK, the findings).
+
+    A value taken out can bring words after it within reach of a label, so the text is looked at
+    again until nothing more is found, at most CLEAN_ROUNDS times. When something is still found
+    then, each line that holds it becomes MARK as a whole (and the whole text, if even that is not
+    enough): what clean gives back never holds a finding."""
+    found_all = []
+    for _ in range(CLEAN_ROUNDS):
+        found = findings(text, known, said)
+        if not found:
+            return text, found_all
+        found_all += found
+        for finding in reversed(found):
+            text = text[:finding.start] + MARK + text[finding.end:]
     found = findings(text, known, said)
-    for finding in reversed(found):
-        text = text[:finding.start] + MARK + text[finding.end:]
-    return text, found
+    if found:
+        found_all += found
+        lines = text.split("\n")
+        for number in {finding.line for finding in found}:
+            lines[number - 1] = MARK + ("\r" if lines[number - 1].endswith("\r") else "")
+        text = "\n".join(lines)
+        if findings(text, known, said):
+            text = MARK
+    return text, found_all
 
 
 def describe(finding):
