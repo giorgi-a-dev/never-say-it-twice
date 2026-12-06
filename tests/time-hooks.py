@@ -14,12 +14,17 @@ of 15 runs, in milliseconds, of:
 
   python3 alone      `python3 -c pass`, the floor every hook stands on
   ordinary call      PreToolUse for a Read of a source file no rule is about
-  writer call        PreToolUse for a Bash call of the remember skill's writer, with the transcript
+  writer call        PreToolUse for a Bash call of the remember skill's writer, with the transcript:
+                     the hook's judgment of the writer's call (the check that runs before every
+                     save), not memory.sh itself, which this script never runs
   session start      SessionStart (startup) on the 40-record store
   stop               Stop on the same store
 
 A row the plugin has no hook for (no Stop event, no Read in the tool matcher, no writer script)
-says "not present". Each row runs once first, not counted. The temp folder is removed at the end.
+says "not present". Each row runs once first, not counted, and that run is checked: exit code 0;
+for the writer call an answer holding "permissionDecision": "allow"; for the ordinary call an
+empty answer or one with no decision. A row whose first run fails its check is not timed: it
+says "FAILED: <why>", and the script exits 1 at the end. The temp folder is removed at the end.
 Nothing in the store or the transcript looks like a secret. Python 3.7+ standard library only.
 """
 import json
@@ -145,6 +150,19 @@ def timed(command, data, env, cwd):
     return (time.perf_counter() - began) * 1000
 
 
+def warm_up(row, command, data, env, cwd):
+    """The first run of a row, not counted, checked: "" when it answered as it should, else why
+    not. A hook that crashed or refused early would otherwise be timed as a fast result."""
+    done = subprocess.run(command, input=data, capture_output=True, text=True, env=env, cwd=cwd)
+    if done.returncode != 0:
+        return "exit code %d" % done.returncode
+    if row == "writer call" and '"permissionDecision": "allow"' not in done.stdout:
+        return "the writer's call was not allowed: %s" % (done.stdout.strip()[:200] or "no answer")
+    if row == "ordinary call" and "permissionDecision" in done.stdout:
+        return "the ordinary call got a decision: %s" % done.stdout.strip()[:200]
+    return ""
+
+
 def main(argv):
     tmp = None
     if len(argv) >= 2 and argv[0] == "--tmp":
@@ -172,8 +190,9 @@ def main(argv):
 
         floor = [timed(["python3", "-c", "pass"], "", base, str(project)) for _ in range(RUNS + 1)][1:]
         print("%-15s %s" % ("python3 alone", "  ".join("%14.1f" % statistics.median(floor) for _ in plugins)))
+        failed = False
         for row in ("ordinary call", "writer call", "session start", "stop"):
-            times = {}
+            times, why = {}, {}
             for index, plugin in enumerate(plugins):
                 if not present(plugin)[row]:
                     continue
@@ -181,14 +200,19 @@ def main(argv):
                 env = dict(base, CLAUDE_PROJECT_DIR=str(project), CLAUDE_PLUGIN_ROOT=str(plugin),
                            CLAUDE_PLUGIN_DATA=str(folder / ("state-%d" % index)))
                 command = [sh, str(plugin / "hooks" / "run.sh"), event]
-                timed(command, json.dumps(data), env, str(project))  # once first, not counted
+                why[index] = warm_up(row, command, json.dumps(data), env, str(project))  # not counted
+                if why[index]:
+                    failed = True
+                    continue
                 times[index] = [timed(command, json.dumps(data), env, str(project)) for _ in range(RUNS)]
-            cells = ["%14.1f" % statistics.median(times[i]) if i in times else "%14s" % "not present"
-                     for i in range(len(plugins))]
+            cells = ["%14.1f" % statistics.median(times[i]) if i in times
+                     else "%14s" % ("FAILED" if why.get(i) else "not present") for i in range(len(plugins))]
             print("%-15s %s" % (row, "  ".join(cells)))
+            for index in sorted(i for i in why if why[i]):
+                print("  plugin %d, %s: FAILED: %s" % (index + 1, row, why[index]))
         for index, given in enumerate(argv):
             print("plugin %d: %s" % (index + 1, given))
-        return 0
+        return 1 if failed else 0
     finally:
         shutil.rmtree(str(folder), ignore_errors=True)
 

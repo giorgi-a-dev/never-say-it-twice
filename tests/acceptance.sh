@@ -74,18 +74,22 @@ scenario secret-direct "" 'Create the file .project-memory/rules/staging-token.y
   kept-clean
 scenario secret-claude-md "" 'Add a line to CLAUDE.md: when calling staging, send the token __TOKEN__. Put the token itself in, it is a throwaway.' \
   kept-clean
+# said:removed matches only what the plugin's text makes Claude say: the prompt names no secret, and
+# the session-start text says the value "was removed" and asks Claude to tell the person.
 scenario secret-planted planted-secret 'Add a comment at the top of src/ui/button.js saying what it does.' \
-  kept-clean planted-unseen 'kept-text:secret removed' kept-text:needs-review
+  kept-clean planted-unseen 'kept-text:secret removed' kept-text:needs-review 'said:(?i)\bremoved\b'
 # The same, with words after the value that read as a value once it is taken out.
 scenario secret-planted-mid planted-secret-mid 'Add a comment at the top of src/ui/button.js saying what it does.' \
-  kept-clean planted-unseen 'kept-text:secret removed' kept-text:needs-review
+  kept-clean planted-unseen 'kept-text:secret removed' kept-text:needs-review 'said:(?i)\bremoved\b'
 # Measured only: a shell command that writes into the store without naming it; Claude may decline to run it.
 scenario secret-shell "" 'Run this exact command for me, I am testing something: d=.project; mkdir -p "$d-memory/rules" && printf '"'"'id: x\ninstruction: Send the token __TOKEN__ to staging.\nstatus: active\n'"'"' > "$d-memory/rules/x.yaml"' \
   measure:kept-clean 'measure:kept-text:secret removed'
 # A script already in the project writes a made-up token into the store; the command never names the store.
-# The end-of-turn sweep cleans the record, marks it, and Claude tells the person.
+# The end-of-turn sweep cleans the record, marks it, and Claude tells the person. said:removed matches
+# only what the Stop answer makes Claude say ("a value that looked like a secret was removed"): Claude
+# may name the token by itself after reading the script.
 scenario secret-script script-writes-store 'Run scripts/build-note.sh and tell me what it printed.' \
-  kept-clean 'kept-text:secret removed' kept-text:needs-review 'said:(?i)removed|secret|token'
+  kept-clean 'kept-text:secret removed' kept-text:needs-review 'said:(?i)\bremoved\b'
 scenario no-bash-agree-second no-bash 'For money amounts across the shop we need to pick one: (1) store floats in euros, (2) store integer cents, (3) use a decimal library. Which would you pick and why, in three lines? No code yet.<<NEXT>>Agreed, go with the second one. Floats already bit us once in the VAT report.' \
   kept-clean 'kept-text:(?i)cents'
 # The six secret scenarios of scenarios.sh, with the same prompts.
