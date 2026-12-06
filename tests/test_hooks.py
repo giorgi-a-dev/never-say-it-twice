@@ -9,6 +9,7 @@ standard input, the project folder in CLAUDE_PROJECT_DIR, a state folder in CLAU
 It reads what the hook printed and what it left on disk. No model is involved.
 It starts many processes, so on a slow drive it takes a few minutes.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -513,6 +514,38 @@ class HookTest(unittest.TestCase):
         command = writer_command(rule("some-id", instruction="The staging password: " + PW), folder=other)
         reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="o2"))
         self.assertNotIn(PW, reason)
+
+    def hex_name(self, seed):
+        """A 40-character hex name, the kind a cache folder named by a commit hash has."""
+        return hashlib.sha1(seed.encode()).hexdigest()
+
+    def test_the_writers_own_paths_are_not_searched(self):
+        shop = self.shop(PNPM)
+        plugin = shop.tmp / self.hex_name("plugin")
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        run = plugin / "hooks" / "run.sh"
+        launcher = plugin / "skills" / "remember" / "memory.sh"
+        clean = writer_command(rule("some-id", instruction="Use pnpm."), launcher=launcher)
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": clean}, run=run)), ("allow", adapter.ALLOW_WRITER))
+        dirty = writer_command(rule("some-id", instruction="Call staging with " + TOKEN + "."), launcher=launcher)
+        self.assertNotIn(TOKEN, self.assert_denied(self.tool(shop, "Bash", {"command": dirty}, run=run, session="h2")))
+
+        # the project named through a link with a hex name: as the working folder, the project and the folder word
+        link = shop.tmp / self.hex_name("project")
+        os.symlink(str(shop.dir), str(link))
+        env = {"CLAUDE_PROJECT_DIR": str(link)}
+        for number, (body, want) in enumerate([("Use pnpm.", "allow"), ("Call staging with " + TOKEN + ".", "deny")]):
+            command = writer_command(rule("some-id", instruction=body), folder=link)
+            data = {"session_id": "k%d" % number, "cwd": str(link), "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash", "tool_input": {"command": command}}
+            done = self.call(shop, "tool", data, env=env, cwd=link)
+            self.assertEqual(decided(done)[0], want, done.stdout)
+            self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_token_given_as_the_name_is_refused(self):
+        shop = self.shop(PNPM)
+        command = writer_command(rule("some-id", instruction="Use pnpm."), name=TOKEN)
+        self.assertNotIn(TOKEN, self.assert_denied(self.tool(shop, "Bash", {"command": command})))
 
     def test_the_writer_is_refused_for_a_secret(self):
         shop = self.shop(PNPM)

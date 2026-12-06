@@ -2,6 +2,7 @@
 
     judge(tool_name, tool_input, cwd, plugin_root) -> Verdict(kind, detail)
     writer_folder(command)                         -> the project folder a writer call names, or ""
+    writer_text(command)                           -> the writer call without its launcher and folder
     names_memory(raw)                              -> whether the raw hook input could concern memory
     after_change(tool_name, tool_input)            -> (text before, text after) for a Write or Edit
 
@@ -46,8 +47,8 @@ INSTRUCTION_WORD = re.compile(r"(?<![\w.-])(?:CLAUDE(?:\.local)?\.md|\.claude/+r
 WRITER_LINE = re.compile(
     r"[ \t]*sh[ \t]+"
     r"(?:\"(?P<dq>[^\"$`\\\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<bare>[A-Za-z0-9_./+-]+))"
-    r"[ \t]+(?:keep|retire|review|activate)"
-    r"[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*"
+    r"[ \t]+(?P<verb>keep|retire|review|activate)"
+    r"[ \t]+(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"(?:[ \t]+(?:\"(?P<qfolder>/[A-Za-z0-9_./+,@%= -]*)\"|(?P<folder>/[A-Za-z0-9_./+,@%=-]*)))?"
     r"(?:[ \t]+<<(?:'(?P<sqword>[A-Za-z0-9_]+)'|\"(?P<dqword>[A-Za-z0-9_]+)\"))?"
     r"[ \t]*")
@@ -143,6 +144,20 @@ def writer_folder(command):
     try:
         match = writer_line(command.split("\n", 1)[0])
         return (match.group("qfolder") or match.group("folder") or "") if match else ""
+    except Exception:
+        return ""
+
+
+def writer_text(command):
+    """What of a writer-shaped call is the guard's to search: the verb and the name, then every line
+    after the first (the record or the reason, and the closing line). The launcher and the folder are
+    left out: one is compared with the plugin's own path and the other holds only inert characters,
+    and a hash-named folder must not read as a secret. "" when the command is not writer-shaped.
+    Never raises."""
+    try:
+        first, _, rest = command.partition("\n")
+        match = writer_line(first)
+        return "%s %s\n%s" % (match.group("verb"), match.group("name"), rest) if match else ""
     except Exception:
         return ""
 

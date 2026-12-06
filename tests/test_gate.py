@@ -185,6 +185,18 @@ class GateTest(unittest.TestCase):
             self.assertEqual(gate.writer_folder(command), folder.strip('"'))
         self.assertEqual(gate.writer_folder(writer_call(self.remember)), "")
         self.assertEqual(gate.writer_folder('sh "%s" activate some-id' % self.recheck), "")
+        for folder in ("/", "//", '"/a "'):  # today's behaviour, pinned
+            with self.subTest(folder=folder):
+                self.assertEqual(self.bash(writer_call(self.remember, folder=folder)), "writer")
+
+    def test_writer_text_leaves_the_paths_out(self):
+        command = writer_call(self.remember, verb="retire", name="old-id", folder='"/abs/path/shop"',
+                              body="id: old-id\nreason: done\n")
+        self.assertEqual(gate.writer_text(command), "retire old-id\nid: old-id\nreason: done\nEOF\n")
+        self.assertEqual(gate.writer_text('sh "%s" activate some-id /abs/shop' % self.recheck), "activate some-id\n")
+        for odd in (None, 5, "", "npm test", "x" * 100000):
+            with self.subTest(command=odd):
+                self.assertEqual(gate.writer_text(odd), "")
 
     def test_writer_with_a_folder_that_is_not_plain(self):
         folders = ["shop", '"shop"', "./shop", "~/shop", '"~/shop"', '"$HOME/shop"', "/a/$HOME", "/a/`touch x`",
@@ -198,6 +210,16 @@ class GateTest(unittest.TestCase):
                 self.assertNotEqual(self.bash(command), "writer")
                 self.assertEqual(gate.writer_folder(command), "")
         self.assertNotEqual(self.bash('sh "%s" activate some-id /abs/shop /abs/other' % self.recheck), "writer")
+        # today's behaviour, pinned
+        odd_calls = [writer_call(self.remember, folder='"/a\nb"'),
+                     writer_call(self.remember, folder='"/a\0b"'),
+                     writer_call(self.remember, folder='"/a" "/b"'),
+                     'sh "%s" activate some-id /abs/shop <<< x' % self.recheck,
+                     'sh "%s" keep some-id <<\'EOF\' /abs/shop\nid: a\nEOF\n' % self.remember,
+                     writer_call(self.remember, folder="/abs/shop").replace("\n", "\r\n")]
+        for command in odd_calls:
+            with self.subTest(command=command):
+                self.assertNotEqual(self.bash(command), "writer")
         self.assertEqual(self.bash(writer_call(self.remember, folder="/abs/shop; rm -rf .project-memory")), "direct")
         for odd in (None, 5, "", "x" * 100000):
             self.assertEqual(gate.writer_folder(odd), "")

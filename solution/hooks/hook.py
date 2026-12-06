@@ -328,7 +328,10 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
         import gate
         before, after = gate.after_change(tool_name, given)
         found = first_finding(after, known, said, before)
-    else:  # "writer" or "instruction-shell": the command's text
+    elif verdict.kind == "writer":  # the verb, the name and the record; not the launcher's or the folder's path
+        import gate
+        found = first_finding(gate.writer_text(verdict.detail) or verdict.detail, known, said)  # never nothing
+    else:  # "instruction-shell": the command's text
         found = first_finding(verdict.detail, known, said)
     if found:
         return decision("deny", REFUSE_FOUND % found), ""
@@ -340,7 +343,7 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
     return "", ""
 
 
-NO_ANSWER = "\n"  # guarded's answer for a clean writer call aimed at another project: print nothing
+NO_ANSWER = object()  # guarded's answer for a clean writer call aimed at another project: print nothing
 
 
 def this_project(folder, root):
@@ -543,7 +546,7 @@ def answer(event, data):
                 decided, swept = guarded(verdict, name, given, data, cwd, root)
             except Exception:  # fail closed: what concerns memory and could not be checked is refused
                 return decision("deny", REFUSE_UNCHECKED)
-            if decided == NO_ANSWER:  # neither approved nor refused: Claude Code's own rules decide
+            if decided is NO_ANSWER:  # neither approved nor refused: Claude Code's own rules decide
                 return ""
             if decided:
                 return decided
