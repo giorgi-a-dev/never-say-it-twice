@@ -20,9 +20,11 @@ import gate  # noqa: E402
 
 
 def writer_call(launcher, verb="keep", name="some-id", word="'EOF'", body="id: some-id\ninstruction: Use pnpm.\n",
-                opener_tail="", tail=""):
-    """The writer's call the way Claude writes it: the launcher, a verb, a name and a heredoc."""
+                opener_tail="", tail="", folder=""):
+    """The writer's call the way Claude writes it: the launcher, a verb, a name, the project folder
+    when one is given (as it is written, quotes and all) and a heredoc."""
     closing = word.strip("'\"")
+    name = name + " " + folder if folder else name
     return 'sh "%s" %s %s <<%s%s\n%s%s\n%s' % (launcher, verb, name, word, opener_tail, body, closing, tail)
 
 
@@ -170,6 +172,35 @@ class GateTest(unittest.TestCase):
             with self.subTest(plugin_root=root):
                 verdict = gate.judge("Bash", {"command": writer_call(self.remember)}, str(self.shop), root)
                 self.assertNotEqual(verdict.kind, "writer")
+
+    def test_writer_with_a_project_folder(self):
+        for folder in ('"/abs/path/shop"', "/abs/path/shop", '"/abs/my shop"', '"/a/b_c-d.e+f,g@h%i=j"'):
+            for launcher in (self.remember, self.recheck):
+                with self.subTest(folder=folder, launcher=launcher):
+                    command = writer_call(launcher, folder=folder)
+                    self.assertEqual(self.bash(command), "writer")
+                    self.assertEqual(gate.writer_folder(command), folder.strip('"'))
+            command = 'sh "%s" activate some-id %s' % (self.recheck, folder)
+            self.assertEqual(self.bash(command), "writer")
+            self.assertEqual(gate.writer_folder(command), folder.strip('"'))
+        self.assertEqual(gate.writer_folder(writer_call(self.remember)), "")
+        self.assertEqual(gate.writer_folder('sh "%s" activate some-id' % self.recheck), "")
+
+    def test_writer_with_a_folder_that_is_not_plain(self):
+        folders = ["shop", '"shop"', "./shop", "~/shop", '"~/shop"', '"$HOME/shop"', "/a/$HOME", "/a/`touch x`",
+                   '"/a/`touch x`"', '"/a/../b"', "/a/../b", "/a/..", "/a/b*", "/a/b?", "/a/[b]", "'/a/b'",
+                   '"/a/b\\c"', '"/a/b\tc"', "/a/b /c", "/abs/shop extra", "/abs/shop; rm x", "/abs/shop;rm x",
+                   '"/abs/shop"; rm x', "/abs/shop|tee x", "/abs/shop&", "/abs/shop>x", "/a/b{c,d}",
+                   '"/a/b"c', '"/a/b', "/a/b\x01"]
+        for folder in folders:
+            with self.subTest(folder=folder):
+                command = writer_call(self.remember, folder=folder)
+                self.assertNotEqual(self.bash(command), "writer")
+                self.assertEqual(gate.writer_folder(command), "")
+        self.assertNotEqual(self.bash('sh "%s" activate some-id /abs/shop /abs/other' % self.recheck), "writer")
+        self.assertEqual(self.bash(writer_call(self.remember, folder="/abs/shop; rm -rf .project-memory")), "direct")
+        for odd in (None, 5, "", "x" * 100000):
+            self.assertEqual(gate.writer_folder(odd), "")
 
     # --- Shell commands the plain split must not get wrong ---
 

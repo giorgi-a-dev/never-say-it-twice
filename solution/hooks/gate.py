@@ -1,6 +1,7 @@
 """gate.py: what one tool call does to project memory. hook.py imports it for the tool event.
 
     judge(tool_name, tool_input, cwd, plugin_root) -> Verdict(kind, detail)
+    writer_folder(command)                         -> the project folder a writer call names, or ""
     names_memory(raw)                              -> whether the raw hook input could concern memory
     after_change(tool_name, tool_input)            -> (text before, text after) for a Write or Edit
 
@@ -39,13 +40,16 @@ SKILLS = ("remember", "recheck")  # the two folders that hold a launcher of the 
 STORE_WORD = re.compile(r"(?<![\w.-])\.project-memory(?![\w.-])", re.IGNORECASE)
 INSTRUCTION_WORD = re.compile(r"(?<![\w.-])(?:CLAUDE(?:\.local)?\.md|\.claude/+rules)(?![\w.-])", re.IGNORECASE)
 
-# The writer's call, its first line: sh, the launcher, a verb, a name and at most one quoted heredoc.
+# The writer's call, its first line: sh, the launcher, a verb, a name, at most one project folder
+# and at most one quoted heredoc. The folder is absolute and holds only characters that do nothing
+# in the shell, bare or in double quotes (and spaces, in double quotes only); no .. part (see is_writer).
 WRITER_LINE = re.compile(
     r"[ \t]*sh[ \t]+"
-    r"(?:\"([^\"$`\\\n]+)\"|'([^'\n]+)'|([A-Za-z0-9_./+-]+))"
+    r"(?:\"(?P<dq>[^\"$`\\\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<bare>[A-Za-z0-9_./+-]+))"
     r"[ \t]+(?:keep|retire|review|activate)"
     r"[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*"
-    r"(?:[ \t]+<<(?:'([A-Za-z0-9_]+)'|\"([A-Za-z0-9_]+)\"))?"
+    r"(?:[ \t]+(?:\"(?P<qfolder>/[A-Za-z0-9_./+,@%= -]*)\"|(?P<folder>/[A-Za-z0-9_./+,@%=-]*)))?"
+    r"(?:[ \t]+<<(?:'(?P<sqword>[A-Za-z0-9_]+)'|\"(?P<dqword>[A-Za-z0-9_]+)\"))?"
     r"[ \t]*")
 
 READERS = ("cat", "ls", "head", "tail", "grep", "rg", "wc", "diff", "stat", "file", "tree", "less")
@@ -106,11 +110,11 @@ def is_writer(command, cwd, plugin_root):
     if not isinstance(plugin_root, str) or not os.path.isabs(plugin_root):
         return False
     lines = command.split("\n")
-    match = WRITER_LINE.fullmatch(lines[0])
+    match = writer_line(lines[0])
     if not match:
         return False
-    launcher = match.group(1) or match.group(2) or match.group(3)
-    word = match.group(4) or match.group(5)
+    launcher = match.group("dq") or match.group("sq") or match.group("bare")
+    word = match.group("sqword") or match.group("dqword")
     rest = lines[1:]
     if word:
         if word not in rest:
@@ -121,6 +125,26 @@ def is_writer(command, cwd, plugin_root):
     target = os.path.realpath(os.path.join(cwd, launcher))
     root = os.path.realpath(plugin_root)
     return target in [os.path.join(root, "skills", skill, "memory.sh") for skill in SKILLS]
+
+
+def writer_line(line):
+    """The match of WRITER_LINE on the line, or None; also None when its folder has a .. part."""
+    match = WRITER_LINE.fullmatch(line)
+    folder = match and (match.group("qfolder") or match.group("folder"))
+    if folder and ".." in folder.split("/"):
+        return None
+    return match
+
+
+def writer_folder(command):
+    """The project folder a writer call names after its name, or "" when it names none (or the
+    command is not shaped like a writer call). Never raises. It does not say the call is the writer:
+    judge does."""
+    try:
+        match = writer_line(command.split("\n", 1)[0])
+        return (match.group("qfolder") or match.group("folder") or "") if match else ""
+    except Exception:
+        return ""
 
 
 # --- Splitting a shell command ----------------------------------------------------------------

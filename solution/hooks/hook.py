@@ -32,7 +32,8 @@ For every other call it only adds context; for project memory and the instructio
 
   - a change of the store other than through the writer is refused;
   - the writer's own call is checked by all four detectors of guard.py, and approved (so it
-    runs without asking) when nothing is found;
+    runs without asking) when nothing is found and it names no project folder or this session's
+    own; clean but aimed at another folder, it gets no answer, and Claude Code's rules decide;
   - a read of the store cleans the store first; a file that could not be checked is not read,
     and neither is a store the call could reach that the hook cannot tell from its text;
   - a change of an instruction file is refused when it adds a secret value.
@@ -332,8 +333,23 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
     if found:
         return decision("deny", REFUSE_FOUND % found), ""
     if verdict.kind == "writer":
-        return decision("allow", ALLOW_WRITER), ""
+        import gate
+        if this_project(gate.writer_folder(verdict.detail), root):
+            return decision("allow", ALLOW_WRITER), ""
+        return NO_ANSWER, ""
     return "", ""
+
+
+NO_ANSWER = "\n"  # guarded's answer for a clean writer call aimed at another project: print nothing
+
+
+def this_project(folder, root):
+    """Whether a writer call's folder is this session's project: no folder, or, links resolved, the
+    project root the hook works with or CLAUDE_PROJECT_DIR."""
+    if not folder:
+        return True
+    ours = [str(root)] + [os.environ[key] for key in ("CLAUDE_PROJECT_DIR",) if os.environ.get(key)]
+    return os.path.realpath(folder) in [os.path.realpath(one) for one in ours]
 
 
 def checked_rules(rules, recall, cwd):
@@ -527,6 +543,8 @@ def answer(event, data):
                 decided, swept = guarded(verdict, name, given, data, cwd, root)
             except Exception:  # fail closed: what concerns memory and could not be checked is refused
                 return decision("deny", REFUSE_UNCHECKED)
+            if decided == NO_ANSWER:  # neither approved nor refused: Claude Code's own rules decide
+                return ""
             if decided:
                 return decided
         if name == "Bash":
