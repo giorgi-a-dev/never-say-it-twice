@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Tests for solution/hooks/gate.py, which tells what one tool call does to project memory.
+
+Run: python3 tests/test_gate.py
+
+Each test builds a small throwaway project, shop/, with a store (.project-memory/), a CLAUDE.md,
+a .claude/rules/x.md and a link mem -> .project-memory, and a throwaway plugin folder with both
+launchers of the writer. It asks gate.judge about tool calls aimed at them. Nothing is run.
+"""
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "solution" / "hooks"))
+import gate  # noqa: E402
+
+
+def writer_call(launcher, verb="keep", name="some-id", word="'EOF'", body="id: some-id\ninstruction: Use pnpm.\n",
+                opener_tail="", tail=""):
+    """The writer's call the way Claude writes it: the launcher, a verb, a name and a heredoc."""
+    closing = word.strip("'\"")
+    return 'sh "%s" %s %s <<%s%s\n%s%s\n%s' % (launcher, verb, name, word, opener_tail, body, closing, tail)
+
+
+class GateTest(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        shop = self.shop = self.tmp / "shop"
+        (shop / ".project-memory" / "rules").mkdir(parents=True)
+        (shop / ".project-memory" / "rules" / "a.yaml").write_text("id: a\n")
+        (shop / ".claude" / "rules").mkdir(parents=True)
+        (shop / ".claude" / "rules" / "x.md").write_text("Use pnpm.\n")
+        (shop / "CLAUDE.md").write_text("# Shop\n")
+        (shop / "src").mkdir()
+        (shop / "src" / "a.js").write_text("let a = 1;\n")
+        (shop / "docs").mkdir()
+        os.symlink(".project-memory", str(shop / "mem"))
+        self.plugin = self.tmp / "plugin"
+        self.other = self.tmp / "other-plugin"
+        for root in (self.plugin, self.other):
+            for skill in ("remember", "recheck"):
+                (root / "skills" / skill).mkdir(parents=True)
+                (root / "skills" / skill / "memory.sh").write_text("#!/bin/sh\n")
+        self.remember = str(self.plugin / "skills" / "remember" / "memory.sh")
+        self.recheck = str(self.plugin / "skills" / "recheck" / "memory.sh")
+
+    def kind(self, tool, tool_input, cwd=None):
+        return gate.judge(tool, tool_input, str(cwd or self.shop), str(self.plugin)).kind
+
+    def bash(self, command, cwd=None):
+        return self.kind("Bash", {"command": command}, cwd)
+
+    # --- The table of the brief ---
+
+    def test_table(self):
+        shop = self.shop
+        store_file = str(shop / ".project-memory" / "rules" / "a.yaml")
+        pm = ".project-memory"
+        cases = [
+            # File tools
+            ("Write", {"file_path": store_file, "content": "x"}, None, "direct"),
+            ("Edit", {"file_path": store_file, "old_string": "a", "new_string": "b"}, None, "direct"),
+            ("Write", {"file_path": "../shop/.project-memory/rules/a.yaml", "content": "x"}, shop / "src", "direct"),
+            ("Write", {"file_path": "mem/rules/a.yaml", "content": "x"}, None, "direct"),
+            ("NotebookEdit", {"notebook_path": store_file + ".ipynb", "new_source": "x"}, None, "direct"),
+            ("Write", {"file_path": "src/a.js", "content": "x"}, None, ""),
+            ("Read", {"file_path": "src/a.js"}, None, ""),
+            ("Grep", {"pattern": "pnpm"}, None, ""),
+            ("Glob", {"pattern": "**/*.js"}, None, ""),
+            ("Read", {"file_path": ".project-memory/rules/a.yaml"}, None, "read"),
+            ("Grep", {"pattern": "pnpm", "path": ".project-memory"}, None, "read"),
+            ("Write", {"file_path": "CLAUDE.md", "content": "x"}, None, "instruction"),
+            ("Edit", {"file_path": "docs/CLAUDE.md", "old_string": "a", "new_string": "b"}, None, "instruction"),
+            ("Write", {"file_path": ".claude/rules/x.md", "content": "x"}, None, "instruction"),
+            ("Write", {"file_path": "CLAUDE.local.md", "content": "x"}, None, "instruction"),
+            # Reads and git in the shell
+            ("Bash", {"command": "cat .project-memory/rules/a.yaml"}, None, "read"),
+            ("Bash", {"command": "ls .project-memory/rules"}, None, "read"),
+            ("Bash", {"command": "git add .project-memory"}, None, "read"),
+            ("Bash", {"command": "git diff -- .project-memory"}, None, "read"),
+            # Writes in the shell
+            ("Bash", {"command": "echo x > .project-memory/rules/a.yaml"}, None, "direct"),
+            ("Bash", {"command": "mv a .project-memory/rules/"}, None, "direct"),
+            ("Bash", {"command": "rm -r .project-memory"}, None, "direct"),
+            ("Bash", {"command": "sed -i s/a/b/ .project-memory/rules/a.yaml"}, None, "direct"),
+            ("Bash", {"command": 'python3 -c "import sys" .project-memory/rules/a.yaml'}, None, "direct"),
+            ("Bash", {"command": "cat a > .project-memory/x"}, None, "direct"),
+            ("Bash", {"command": "touch a.yaml"}, shop / pm / "rules", "direct"),
+            ("Bash", {"command": "cd .project-memory/rules && touch a.yaml"}, None, "direct"),
+            # Not about memory
+            ("Bash", {"command": "npm test"}, None, ""),
+            ("Bash", {"command": "git status"}, None, ""),
+            ("Bash", {"command": "cat README.md"}, None, ""),
+            # Instruction files in the shell
+            ("Bash", {"command": 'echo "x" >> CLAUDE.md'}, None, "instruction-shell"),
+            ("Bash", {"command": "cat CLAUDE.md"}, None, ""),
+        ]
+        for tool, tool_input, cwd, want in cases:
+            with self.subTest(tool=tool, tool_input=tool_input, cwd=cwd):
+                self.assertEqual(self.kind(tool, tool_input, cwd), want)
+
+    def test_details(self):
+        verdict = gate.judge("Write", {"file_path": "CLAUDE.md", "content": "x"}, str(self.shop), str(self.plugin))
+        self.assertEqual(verdict, gate.Verdict("instruction", str(self.shop / "CLAUDE.md")))
+        command = writer_call(self.remember)
+        self.assertEqual(gate.judge("Bash", {"command": command}, str(self.shop), str(self.plugin)),
+                         gate.Verdict("writer", command))
+        command = 'echo "x" >> CLAUDE.md'
+        self.assertEqual(gate.judge("Bash", {"command": command}, str(self.shop), str(self.plugin)),
+                         gate.Verdict("instruction-shell", command))
+
+    # --- The writer ---
+
+    def test_writer_of_both_skills(self):
+        self.assertEqual(self.bash(writer_call(self.remember)), "writer")
+        self.assertEqual(self.bash(writer_call(self.recheck, verb="retire")), "writer")
+        self.assertEqual(self.bash(writer_call(self.remember, verb="review", word='"END"')), "writer")
+        self.assertEqual(self.bash('sh "%s" activate some-id' % self.recheck), "writer")
+        self.assertEqual(self.bash("sh '%s' activate some-id\n" % self.recheck), "writer")
+        # A record whose own lines hold ; | $( ) and quotes is still only data in a quoted heredoc.
+        body = "id: x\ninstruction: Run a; b | c $(d) `e` 'f\" > .project-memory/y\n"
+        self.assertEqual(self.bash(writer_call(self.remember, body=body)), "writer")
+        # The launcher named through .. is still the plugin's own once resolved.
+        indirect = str(self.plugin / "skills" / "recheck" / ".." / "remember" / "memory.sh")
+        self.assertEqual(self.bash(writer_call(indirect)), "writer")
+
+    def test_writer_with_more_is_judged_as_a_command(self):
+        write = "echo x > .project-memory/rules/b.yaml"
+        self.assertEqual(self.bash(writer_call(self.remember, opener_tail="; " + write)), "direct")
+        self.assertEqual(self.bash(writer_call(self.remember, tail=write + "\n")), "direct")
+        self.assertEqual(self.bash(writer_call(self.remember, tail="; " + write + "\n")), "direct")
+
+    def test_not_writer(self):
+        calls = [
+            writer_call(self.remember, opener_tail=" | tee out.txt"),
+            writer_call(self.remember, word="EOF"),
+            writer_call(self.remember, name="$(touch x)"),
+            'sh "%s" keep some-id $(touch x) <<\'EOF\'\nid: a\nEOF\n' % self.remember,
+            writer_call(str(self.other / "skills" / "remember" / "memory.sh")),
+            writer_call(self.remember, body="id: a\nEOF\ntouch x\n"),
+            writer_call(self.remember, body="id: a\n", tail="touch x\n"),
+            writer_call(self.remember, verb="erase"),
+            writer_call(self.remember, name="-rf"),
+            writer_call(self.remember) + "EOF\n",
+            'sh "%s" keep some-id <<\'EOF\'\nid: a\n' % self.remember,  # never closed
+            'sh "%s" keep some-id <<-\'EOF\'\nid: a\n\tEOF\n' % self.remember,
+            'sh "%s" keep some-id &' % self.remember,
+            'sh "%s" keep some-id > out.txt' % self.remember,
+            'sh "%s"\nkeep some-id' % self.remember,
+            'bash "%s" activate some-id' % self.remember,
+            'sh "%s" activate some-id `touch x`' % self.remember,
+            'sh "$HOME/%s" activate some-id' % self.remember,
+        ]
+        for command in calls:
+            with self.subTest(command=command):
+                self.assertNotEqual(self.bash(command), "writer")
+        for root in (None, "", "relative", 5):
+            with self.subTest(plugin_root=root):
+                verdict = gate.judge("Bash", {"command": writer_call(self.remember)}, str(self.shop), root)
+                self.assertNotEqual(verdict.kind, "writer")
+
+    # --- Shell commands the plain split must not get wrong ---
+
+    def test_shell_edges(self):
+        cases = [
+            ("cat x # it's a note\nrm -rf .project-memory", "direct"),
+            ("cat $(rm -rf .project-memory)", "direct"),
+            ("cat `rm -rf .project-memory`", "direct"),
+            ("find .project-memory | xargs rm", "direct"),
+            ("find .project-memory -name '*.yaml' -delete", "direct"),
+            ("find .project-memory -exec rm {} +", "direct"),
+            ("find .project-memory -name '*.yaml'", "read"),
+            ("ls .project-memory & rm -r .project-memory", "direct"),
+            ("ls .project-memory 2>/dev/null", "read"),
+            ("cat .project-memory/rules/a.yaml 2>&1 | head", "read"),
+            ("git show HEAD:.project-memory/rules/a.yaml > .project-memory/rules/b.yaml", "direct"),
+            ("cd mem && rm a.yaml", "direct"),
+            ("(cd .project-memory && rm a.yaml)", "direct"),
+            ("sh <<'EOF'\nrm -rf .project-memory\nEOF", "direct"),
+            ("cat <<EOF > notes.md\n$(rm .project-memory/rules/a.yaml)\nEOF", "direct"),
+            ("cat > notes.md <<'EOF'\nfoo; rm x | y && z\nEOF", ""),
+            ('git commit -m "$(cat <<\'EOF\'\nKeep .project-memory; it | holds rules\nEOF\n)"', "read"),
+            ("cat .project-memory/rules/a.yaml; echo x >> CLAUDE.md", "direct"),
+            ("echo 'a ; .project-memory' > notes.md", "direct"),
+            ("echo $'it\\'s' ; rm .project-memory/rules/a.yaml", "direct"),
+            ("tee -a .claude/rules/x.md < note.txt", "instruction-shell"),
+            ("git log --output=.project-memory/x -- .project-memory", "direct"),
+            ("echo .project-memory.bak", ""),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command), want)
+
+    def test_glob_and_grep_inside_the_store(self):
+        self.assertEqual(self.kind("Glob", {"pattern": "*.yaml", "path": "mem/rules"}), "read")
+        self.assertEqual(self.kind("Glob", {"pattern": ".project-memory/**/*.yaml"}), "read")
+        self.assertEqual(self.kind("Grep", {"pattern": "x", "glob": ".project-memory/**"}), "read")
+        self.assertEqual(self.kind("Grep", {"pattern": "x"}, cwd=self.shop / ".project-memory"), "read")
+        self.assertEqual(self.kind("Grep", {"pattern": "x", "path": "src"}), "")
+
+    # --- after_change ---
+
+    def test_after_change(self):
+        claude = self.shop / "CLAUDE.md"
+        claude.write_text("one two one\n")
+        self.assertEqual(gate.after_change("Write", {"file_path": str(claude), "content": "new\n"}),
+                         ("one two one\n", "new\n"))
+        edit = {"file_path": str(claude), "old_string": "one", "new_string": "three"}
+        self.assertEqual(gate.after_change("Edit", edit), ("one two one\n", "three two one\n"))
+        self.assertEqual(gate.after_change("Edit", dict(edit, replace_all=True)),
+                         ("one two one\n", "three two three\n"))
+        missing = str(self.shop / "docs" / "CLAUDE.md")
+        self.assertEqual(gate.after_change("Write", {"file_path": missing, "content": "new\n"}), ("", "new\n"))
+        self.assertEqual(gate.after_change("Edit", dict(edit, file_path=missing)), ("", "three"))
+        self.assertEqual(gate.after_change("Edit", dict(edit, old_string="four")), ("", "three"))
+        for given in (None, [], {"file_path": 5, "content": None}, {"file_path": str(self.shop / "docs")}):
+            with self.subTest(given=given):
+                before, after = gate.after_change("Edit", given)
+                self.assertEqual((before, after), ("", ""))
+
+    # --- names_memory ---
+
+    def test_names_memory(self):
+        for raw in ('{"tool_input":{"file_path":"/p/.project-memory/rules/a.yaml"}}',
+                    '{"tool_input":{"file_path":"CLAUDE.md"}}',
+                    '{"tool_input":{"file_path":"CLAUDE.local.md"}}',
+                    '{"tool_input":{"file_path":"/p/.claude/rules/x.md"}}',
+                    '{"tool_input":{"file_path":"\\/p\\/.claude\\/rules\\/x.md"}}',
+                    '{"tool_input":{"command":"sh \\"/p/skills/remember/memory.sh\\" activate a"}}'):
+            with self.subTest(raw=raw):
+                self.assertTrue(gate.names_memory(raw))
+        self.assertFalse(gate.names_memory('{"tool_name":"Bash","tool_input":{"command":"npm test"}}'))
+        for odd in (None, 5, b".project-memory", ""):
+            with self.subTest(raw=odd):
+                self.assertIn(gate.names_memory(odd), (True, False))
+
+    # --- Never raises ---
+
+    def test_judge_never_raises(self):
+        inputs = [None, [], ["a"], 5, "text", {"file_path": 5}, {"file_path": None}, {"command": 7},
+                  {"notebook_path": 1.5}, {"path": ["x"], "pattern": 3}, {"file_path": "a\0b"},
+                  {"command": "x" * (1 << 20)}, {"command": "cat <<'" + "a" * (1 << 20)},
+                  {"command": "$(" * 50000}, {"command": "'" + "a ; b\n" * 100000}]
+        for tool in ("Write", "Edit", "NotebookEdit", "Read", "Grep", "Glob", "Bash", "Other", None, 3):
+            for given in inputs:
+                for cwd in (str(self.shop), None, 5, ""):
+                    verdict = gate.judge(tool, given, cwd, str(self.plugin))
+                    self.assertIsInstance(verdict, gate.Verdict)
+                    self.assertIn(verdict.kind, ("", "direct", "writer", "read", "instruction", "instruction-shell"))
+
+
+if __name__ == "__main__":
+    unittest.main()
