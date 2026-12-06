@@ -7,6 +7,16 @@ A library, imported by the scripts that write project memory (and by the tests):
   clean(text, known=(), said=())     the text with each value replaced by MARK, and the findings
   describe(finding)                  one line for a person, naming the line and never the value
 
+and gathers the values to pass as known and said:
+
+  env_values(environ=None)           secret values among the environment variables
+  dotenv_values(root, cwd=None, walk=True, deadline=None)
+                                     secret values in the project's .env files
+  known_values(root, cwd=None, walk=True, deadline=None)
+                                     both of the above, as a frozenset
+  said_values(transcript_path, deadline=None)
+                                     values called a secret earlier, read from the transcript
+
 It looks four ways, in this order; a later finding that overlaps an earlier one is dropped:
 
   - shape:  the look of a key or token (sk-..., ghp_..., a private key block, a password inside
@@ -19,7 +29,10 @@ No function here puts a found value into a message, an exception text or a log. 
 Python 3.7 or newer and no extra packages.
 """
 import collections
+import json
+import os
 import re
+import time
 
 MARK = "(secret removed)"
 
@@ -262,3 +275,216 @@ def clean(text, known=(), said=()):
 def describe(finding):
     """One line about a finding for a person: where it is and what it looks like, never the value."""
     return "line %d holds what looks like %s" % (finding.line, WORDS[finding.kind])
+
+
+# --- Known values: the environment and .env files ------------------------------------------
+
+# Names whose values are never secrets, though some of them hold a label part.
+_NOT_SECRET_NAMES = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                     "GIT_COMMITTER_EMAIL", "SSH_AUTH_SOCK", "XAUTHORITY", "GPG_AGENT_INFO"}
+
+
+def _counts(name, value):
+    """True when the value of NAME=value is worth matching bare in a text: under a label name a
+    value-like word of 6+ characters or one word of 16+; under any other name a generated-looking
+    word of 12+ characters with letters and digits, that is not an address, a path, a host, a
+    version or a date."""
+    if name in _NOT_SECRET_NAMES or not value or value.startswith(("/", "~")):
+        return False
+    one_word = not re.search(r"\s", value)
+    if _is_label(name):
+        return (value_like(value) and len(value) >= 6) or (one_word and len(value) >= 16)
+    return bool(one_word and len(value) >= 12
+                and re.search("[A-Za-z]", value) and re.search("[0-9]", value)
+                and "://" not in value and "/" not in value
+                and not ("." in value and re.fullmatch(r"[A-Za-z0-9.]+", value))
+                and not re.match(r"\d{4}-\d{2}-\d{2}", value))
+
+
+def env_values(environ=None):
+    """The secret values among the variables of the environment (os.environ when not given):
+    those with a label name and a value of 8+ characters that counts."""
+    environ = os.environ if environ is None else environ
+    found = set()
+    for name, value in list(environ.items()):
+        if (isinstance(name, str) and isinstance(value, str) and len(value) >= 8
+                and _is_label(name) and _counts(name, value)):
+            found.add(value)
+    return found
+
+
+WALK_DEPTH = 4
+WALK_FILES = 64
+ENV_BYTES = 262144
+WALK_SECONDS = 1.0
+
+_SKIP_FOLDERS = {"node_modules", "vendor", "venv", "__pycache__", "dist", "build", "target"}
+_ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*(.*)")
+
+
+def _is_env_file(name):
+    """True for .env and .env.*, but not an example, sample, template or dist file."""
+    return ((name == ".env" or name.startswith(".env."))
+            and not name.endswith((".example", ".sample", ".template", ".dist")))
+
+
+def _env_pairs(text):
+    """(name, value) for each NAME=value or export NAME=value line; nothing is expanded."""
+    for line in text.splitlines():
+        match = _ENV_LINE.fullmatch(line)
+        if not match:
+            continue
+        value = match.group(2).strip()
+        if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+            value = value[1:value.find(value[0], 1)]
+        else:
+            value = re.split(r"[ \t]#", value, 1)[0].strip()
+        yield match.group(1), value
+
+
+def _inside(path, real_root):
+    """True when the real path of the path is inside the real root."""
+    try:
+        real = os.path.realpath(path)
+        return os.path.commonpath([real, real_root]) == real_root
+    except (OSError, ValueError):
+        return False
+
+
+def dotenv_values(root, cwd=None, walk=True, deadline=None):
+    """The secret values in the project's .env files: those in root and cwd, and with walk those
+    in the folders under root too, within the walk's limits. A file that is not a regular file
+    inside root, or that cannot be read, is passed over."""
+    found = set()
+    try:
+        real_root = os.path.realpath(root)
+    except (OSError, TypeError, ValueError):
+        return found
+    began = time.monotonic()
+    stop = began + WALK_SECONDS if deadline is None else min(began + WALK_SECONDS, deadline)
+    seen = set()
+
+    def read_folder(folder):
+        """Read the .env files of one folder; False once the limits are reached."""
+        try:
+            names = sorted(os.listdir(folder))
+        except (OSError, TypeError, ValueError):
+            return True
+        for name in names:
+            if not _is_env_file(name):
+                continue
+            if len(seen) >= WALK_FILES or time.monotonic() >= stop:
+                return False
+            path = os.path.join(folder, name)
+            try:
+                real = os.path.realpath(path)
+                if real in seen or not _inside(path, real_root) or not os.path.isfile(real):
+                    continue
+                seen.add(real)
+                with open(real, "rb") as handle:
+                    text = handle.read(ENV_BYTES).decode("utf-8", "replace")
+            except (OSError, ValueError):
+                continue
+            for pair_name, value in _env_pairs(text):
+                if _counts(pair_name, value):
+                    found.add(value)
+        return True
+
+    for folder in [root] + ([cwd] if cwd else []):
+        if not read_folder(folder):
+            return found
+    if not walk:
+        return found
+    for folder, folders, _files in os.walk(real_root):
+        if time.monotonic() >= stop:
+            break
+        depth = 0 if folder == real_root else os.path.relpath(folder, real_root).count(os.sep) + 1
+        folders[:] = sorted(name for name in folders
+                            if depth < WALK_DEPTH and not name.startswith(".")
+                            and name not in _SKIP_FOLDERS)
+        if not read_folder(folder):
+            break
+    return found
+
+
+def known_values(root, cwd=None, walk=True, deadline=None):
+    """The values known to be secret in this run: from the environment and the .env files."""
+    return frozenset(env_values() | dotenv_values(root, cwd, walk, deadline))
+
+
+# --- Said earlier: the transcript ------------------------------------------------------------
+
+# The forms a tool result can name a secret in: a whole NAME=value line, the pair as Python
+# prints it, and the pair as a row of a markdown table.
+_RESULT_LINE = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)=(\S+)[ \t]*")
+_RESULT_PAIR = re.compile(r"\(\s*(['\"])([A-Za-z0-9_]+)\1\s*,\s*(['\"])([^'\"\s]+)\3\s*\)")
+_RESULT_ROW = re.compile(r"`([A-Za-z0-9_]+)`\s*\|\s*`([^`\s]+)`")
+
+
+def _unquote(value):
+    """The value without one pair of matching quotes around it."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _result_values(text):
+    """The values a tool result names under a label name, by the three forms above."""
+    pairs = []
+    for line in text.splitlines():
+        match = _RESULT_LINE.fullmatch(line)
+        if match:
+            pairs.append((match.group(1), _unquote(match.group(2))))
+    pairs += [(match.group(2), match.group(4)) for match in _RESULT_PAIR.finditer(text)]
+    pairs += [(match.group(1), match.group(2)) for match in _RESULT_ROW.finditer(text)]
+    return {value for name, value in pairs if _is_label(name) and _counts(name, value)}
+
+
+def _message_values(content):
+    """The values called secret in one message's content."""
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    if not isinstance(content, list):
+        return set()
+    found = set()
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            found |= {value for value, _, _ in labelled(block["text"]) if value_like(value)}
+        elif block.get("type") == "tool_result":
+            inner = block.get("content")
+            if isinstance(inner, str):
+                found |= _result_values(inner)
+            elif isinstance(inner, list):
+                for part in inner:
+                    if (isinstance(part, dict) and part.get("type") == "text"
+                            and isinstance(part.get("text"), str)):
+                        found |= _result_values(part["text"])
+    return found
+
+
+def said_values(transcript_path, deadline=None):
+    """The values called a secret earlier in the conversation, read from the transcript (JSON
+    Lines). Empty when there is no transcript; GuardError when it is there but cannot be read,
+    or when the deadline (a time.monotonic() value) passes."""
+    if not transcript_path or not os.path.exists(transcript_path):
+        return frozenset()
+    found = set()
+    try:
+        with open(transcript_path, "rb") as handle:
+            for number, raw in enumerate(handle):
+                if number % 200 == 0 and deadline is not None and time.monotonic() >= deadline:
+                    raise GuardError("the transcript could not be read in time")
+                try:
+                    entry = json.loads(raw.decode("utf-8", "replace"))
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+                    continue
+                message = entry.get("message")
+                if isinstance(message, dict) and "content" in message:
+                    found |= _message_values(message["content"])
+    except (OSError, ValueError, TypeError):
+        raise GuardError("the transcript could not be read") from None
+    return frozenset(found)

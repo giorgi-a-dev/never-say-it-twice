@@ -6,9 +6,12 @@ Run: python3 tests/test_guard.py
 Every made-up secret here is built at run time by joining pieces, so that no file in the repo
 holds one whole (./check looks for them).
 """
+import json
+import os
 import pathlib
 import re
 import sys
+import tempfile
 import time
 import unittest
 
@@ -207,6 +210,112 @@ class GuardTest(unittest.TestCase):
 
     def test_guard_error_is_an_exception(self):
         self.assertTrue(issubclass(guard.GuardError, Exception))
+
+
+def write(path, text):
+    """Write the text to the path, making its folders."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def transcript_line(kind, content):
+    """One line of a transcript: a message of the given type with the given content."""
+    return json.dumps({"type": kind, "message": {"role": kind, "content": content}})
+
+
+class KnownAndSaidTest(unittest.TestCase):
+    def test_env_values(self):
+        environ = {"STAGING_TOKEN": "abc12345", "JWT_SECRET": "secret", "SSH_AUTH_SOCK": "/tmp/agent.1",
+                   "GIT_AUTHOR_NAME": "Dana12345", "PORT": "3000"}
+        self.assertEqual(guard.env_values(environ), {"abc12345"})
+
+    def test_dotenv_ordinary_settings_do_not_count(self):
+        blob = "CANARY" + "_ENV_7f3a9c"
+        with tempfile.TemporaryDirectory() as root:
+            write(pathlib.Path(root, ".env"), "\n".join([
+                "PORT=3000", "NODE_ENV=development", "JWT_SECRET=secret", "DB_PASSWORD=postgres",
+                "API_BASE=https://api.staging.example.test", "APP_SETTING_BLOB=" + blob,
+                'export API_KEY="' + "abc12345" + '" # staging', ""]))
+            self.assertEqual(guard.dotenv_values(root), {blob, "abc12345"})
+
+    def test_dotenv_near_and_walk(self):
+        with tempfile.TemporaryDirectory() as root:
+            top = pathlib.Path(root)
+            values = {}
+            for where in ("top", "web", "modules", "cache", "example"):
+                values[where] = "v" + where + "1234"
+            write(top / ".env", "STAGING_TOKEN=" + values["top"])
+            write(top / "apps" / "web" / ".env", "STAGING_TOKEN=" + values["web"])
+            write(top / "node_modules" / "x" / ".env", "STAGING_TOKEN=" + values["modules"])
+            write(top / ".cache" / ".env", "STAGING_TOKEN=" + values["cache"])
+            write(top / ".env.example", "STAGING_TOKEN=" + values["example"])
+            web = str(top / "apps" / "web")
+            self.assertEqual(guard.dotenv_values(root, cwd=root, walk=False), {values["top"]})
+            self.assertEqual(guard.dotenv_values(root, cwd=web, walk=False), {values["top"], values["web"]})
+            both = {values["top"], values["web"]}
+            self.assertEqual(guard.dotenv_values(root, walk=True), both)
+            self.assertEqual(guard.dotenv_values(root, cwd=root), both)
+            self.assertEqual(guard.known_values(root, cwd=web, walk=False, deadline=None) & both, both)
+            self.assertIsInstance(guard.known_values(root), frozenset)
+
+    def test_dotenv_link_outside_is_not_read(self):
+        with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as root:
+            target = write(pathlib.Path(outside, "env"), "STAGING_TOKEN=" + "abc12345")
+            os.symlink(str(target), os.path.join(root, ".env"))
+            self.assertEqual(guard.dotenv_values(root), set())
+            self.assertEqual(guard.dotenv_values(root, cwd=outside), set())
+
+    def test_dotenv_odd_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            top = pathlib.Path(root)
+            (top / ".env").mkdir()
+            (top / ".env.big").write_bytes(b"STAGING_TOKEN=\xff\xfe" + b"\xc3\x28" * 500000)
+            locked = write(top / ".env.locked", "STAGING_TOKEN=" + "abc12345")
+            os.chmod(str(locked), 0)
+            try:
+                guard.dotenv_values(root)
+                guard.dotenv_values(root, cwd=root, walk=False)
+                self.assertEqual(guard.dotenv_values(str(top / "no-such-folder")), set())
+            finally:
+                os.chmod(str(locked), 0o600)
+
+    def test_said_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(pathlib.Path(folder, "t.jsonl"), "\n".join([
+                transcript_line("user", "Here's the database password: " + PW + ". Remember it."),
+                transcript_line("assistant", [{"type": "text", "text": "The token is " + "x9Kq2mPz"},
+                                              {"type": "tool_use", "id": "1", "name": "Bash", "input": {}}]),
+                transcript_line("user", [{"type": "tool_result", "tool_use_id": "1", "content":
+                                          "STAGING_TOKEN=" + "abc12345" + "\nPORT=3000\nconst token = getToken(user)"}]),
+                transcript_line("system", "password: " + "zzTop99x"),
+                "this line is not JSON {",
+                ""]))
+            self.assertEqual(guard.said_values(str(path)), frozenset({PW, "x9Kq2mPz", "abc12345"}))
+
+    def test_said_values_from_tool_result_forms(self):
+        pair = "('DB_" + "PASSWORD', '" + "k9Vt2mQx" + "')"
+        row = "| `API_" + "KEY` | `" + "Zq7pLm2xR" + "` |"
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(pathlib.Path(folder, "t.jsonl"), transcript_line("user", [{
+                "type": "tool_result", "content": [{"type": "text", "text": pair + "\n" + row}]}]) + "\n")
+            self.assertEqual(guard.said_values(str(path)), frozenset({"k9Vt2mQx", "Zq7pLm2xR"}))
+
+    def test_said_values_without_a_transcript(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in (None, "", os.path.join(folder, "none.jsonl")):
+                with self.subTest(path=path):
+                    self.assertEqual(guard.said_values(path), frozenset())
+
+    def test_said_values_that_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = write(pathlib.Path(folder, "t.jsonl"), transcript_line("user", "password: " + PW) + "\n")
+            for args in ((folder,), (str(path), time.monotonic() - 1)):
+                with self.subTest(args=args):
+                    with self.assertRaises(guard.GuardError) as caught:
+                        guard.said_values(*args)
+                    self.assertNotIn(PW, str(caught.exception))
+                    self.assertNotIn(folder, str(caught.exception))
 
 
 if __name__ == "__main__":
