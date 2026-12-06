@@ -61,7 +61,8 @@ WRITING_LONG = {"find": ("-delete", "-exec", "-ok", "-fprint", "-fls"),
 WRITING_SHORT = {"tree": "o", "file": "C", "less": "oO"}
 # git that names the store is a read only with one of these subcommands (add and commit change the
 # repository, not the store), none of these options to git itself, and none of these after it.
-GIT_READS = ("status", "diff", "log", "show", "ls-files", "ls-tree", "blame", "grep", "add", "commit")
+GIT_READS = ("status", "diff", "log", "show", "ls-files", "ls-tree", "blame", "grep", "add", "commit",
+             "check-ignore")
 GIT_OWN_REFUSED = ("-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--config-env")
 # git takes a long option by any unambiguous start (--open for --open-files-in-pager), so these are
 # looked for by their start: --out(put), --ext(-diff), --exec(-path), --open(-files-in-pager).
