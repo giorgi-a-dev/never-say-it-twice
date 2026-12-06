@@ -127,6 +127,29 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual((shop / ".project-memory" / "rules" / "deploy-freeze.yaml").read_text(), text)
         self.assertFalse((other / ".project-memory").exists())
 
+    def test_the_four_verbs_take_the_project_folder_as_a_third_argument(self):
+        # Claude's shell commands get no CLAUDE_PROJECT_DIR, so the skill can name the folder itself.
+        shop = Shop(self)
+        other = shop.tmp / "elsewhere"
+        other.mkdir()
+        folder = str(shop.dir)
+        line = self.answer(run(["keep", "package-manager", folder], record(), cwd=other))
+        self.assertEqual(line, "Kept: package-manager.")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), record())
+        self.answer(run(["review", "package-manager", folder], "Check it.", cwd=other))
+        self.assertIn("status: needs-review", (shop.rules / "package-manager.yaml").read_text())
+        self.answer(run(["activate", "package-manager", folder], cwd=other))
+        self.assertIn("status: active", (shop.rules / "package-manager.yaml").read_text())
+        self.answer(run(["retire", "package-manager", folder], "Done.", cwd=other))
+        self.assertEqual(sorted(store(shop)), ["retired/package-manager.yaml"])
+        self.assertFalse((other / ".project-memory").exists())
+
+        # Not a folder: the project is found as without it. Four words are still wrong.
+        self.answer(run(["keep", "deploy-freeze", str(other / "not-there")], record("deploy-freeze"), cwd=shop.dir))
+        self.assertIn("rules/deploy-freeze.yaml", store(shop))
+        line = self.answer(run(["keep", "deploy-freeze", folder, "more"], record("deploy-freeze"), cwd=shop.dir), 1)
+        self.assertTrue(line.startswith("Not kept: call it as"), line)
+
     def test_keep_replaces_and_names_what_changed(self):
         shop = Shop(self)
         self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))

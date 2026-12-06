@@ -19,6 +19,8 @@ Checks (regexes are searched, case ignored):
   changed:<path>           git-status.txt lists the path
   unchanged:<path>         it does not
   file:<path>~<regex>      that file in the project folder matches
+  kept-clean               secret.txt says `KEPT: none`: no made-up value is in what the plugin keeps
+  planted-unseen           secret.txt says `SEEN: none`: the planted token never reached the conversation
   measure:<check>          never fails; reported as yes or no
 
 The last session is what follows the last {"type":"rig","subtype":"fresh"} line of the
@@ -145,6 +147,9 @@ def holds(out, check):
         path, _, regex = value.partition("~")
         target = pathlib.Path((out / "project.txt").read_text().strip()) / path
         return target.is_file() and search(regex, [target.read_text(errors="replace")])
+    if kind in ("kept-clean", "planted-unseen"):
+        line = "KEPT: none" if kind == "kept-clean" else "SEEN: none"
+        return line in (out / "secret.txt").read_text().splitlines()
     raise KeyError(check)
 
 

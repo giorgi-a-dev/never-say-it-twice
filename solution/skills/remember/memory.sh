@@ -1,5 +1,5 @@
 #!/bin/sh
-# memory.sh keep|retire|review|activate <name>: runs memory.py, the only writer of .project-memory/,
+# memory.sh keep|retire|review|activate <name> [project folder]: runs memory.py, the only writer of .project-memory/,
 # with the text on standard input. It prints one line, and exits 0 when the change was made and 1
 # when it was not (never 2, which a hook reads as "block"). See the top of scripts/memory.py.
 case "$0" in */*) here="${0%/*}" ;; *) here="." ;; esac

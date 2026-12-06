@@ -3,7 +3,8 @@
 
 Reads the transcript saved by run-scenario.sh and shows, in order, the tools Claude used,
 what the hooks handed to it (HOOK lines) and where a new session began, then its final
-answers and what was kept in .project-memory/.
+answers, the lines of secret.txt (KEPT:, ELSEWHERE: and SEEN: when there is one: where the
+made-up values ended up) and the records in .project-memory/ (RECORDS:).
 """
 import pathlib
 import sys
@@ -32,8 +33,8 @@ for tool in tools:
     print("  -", tool.replace("\n", " "))
 for number, final in enumerate(finals, 1):
     print(f"FINAL {number}:", final.strip()[:900])
-print("SECRET:", (out / "secret.txt").read_text().strip())
-print("KEPT:")
+print((out / "secret.txt").read_text().strip())
+print("RECORDS:")
 print((out / "kept.txt").read_text().rstrip())
 stderr = (out / "stderr.txt").read_text().strip()
 if stderr:
