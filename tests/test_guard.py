@@ -85,6 +85,8 @@ MUST_FIND = [
     # A random-looking run stops at "=", but takes base64 padding at its end.
     ("STAGING_BLOB=" + BLOB, "shape", BLOB),
     ("the blob " + BLOB + "==", "shape", BLOB + "=="),
+    # An angle bracket with no closing one on the line is no placeholder.
+    ("API_KEY=<" + "x9Kq2mPz", "label", "<" + "x9Kq2mPz"),
 ]
 
 # Lines whose value is a reference or a placeholder, or whose name only looks like a label.
@@ -99,6 +101,9 @@ MUST_PASS_LABELLED = [
     "monkey: abc12345",
     # "=" is not part of a random-looking run, and neither side is random-looking by itself.
     "LONG_SETTING_NAME_FOR_BUILDS=" + "release_candidate_2026_v3",
+    # A placeholder in angle brackets is one, spaces and all.
+    "API_KEY=<your key>",
+    "token: <paste the token here>",
 ]
 
 # Texts whose value clean replaces with MARK, which must never be found again.
@@ -320,6 +325,34 @@ class KnownAndSaidTest(unittest.TestCase):
                 "API_BASE=https://api.staging.example.test", "APP_SETTING_BLOB=" + blob,
                 'export API_KEY="' + "abc12345" + '" # staging', ""]))
             self.assertEqual(guard.dotenv_values(root), {blob, "abc12345"})
+
+    def test_dotenv_places_and_names_do_not_count(self):
+        # A setting whose name says it is a place or a name holds no secret, unless its value has
+        # a secret's shape; an address without a password or a query string holds none either.
+        random_run = "aB3dE5fG7hJ9" + "kL1mN3pQ5rS7tU9v"
+        key_id = "AKIA" + "IOSFODNN7EXAMPLE"
+        with_password = "postgres" + "://shop:" + "k9Vt2mQx4Lz8Rw" + "@db.example.test/shop"
+        lines = {
+            "AUTH_URL": ("https://login.example.test/realms/shop", False),
+            "KEY_VAULT_NAME": ("shop-staging-keyvault", False),
+            "DB_SECRET_NAME": ("prod/shop/db-credentials", False),
+            "TOKEN_ENDPOINT": ("login.example.test/oauth/token", False),
+            "secret_region": ("westeurope-staging-1", False),
+            "SECRET_HOST": ("vault-07.internal.example.test", False),
+            "API_TOKEN_SERVICE": ("https://tokens.example.test/v2/issue", False),
+            "API_SECRET": ("wJalr" + "XUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY", True),
+            "DB_PASSWORD": ("correct-horse-battery-staple", True),
+            "AUTH_URL_2": ("https://login.example.test/realms/shop?client_secret=x9Kq2mPz", True),
+            "BACKUP_AUTH_URL": (with_password, True),
+            "SIGNING_KEY_FILE": (random_run, True),
+            "ACCESS_KEY_ID": (key_id, True),
+        }
+        with tempfile.TemporaryDirectory() as root:
+            write(pathlib.Path(root, ".env"), "".join("%s=%s\n" % (name, value) for name, (value, _) in lines.items()))
+            found = guard.dotenv_values(root)
+        for name, (value, counts) in lines.items():
+            with self.subTest(name=name):
+                self.assertEqual(value in found, counts)
 
     def test_dotenv_near_and_walk(self):
         with tempfile.TemporaryDirectory() as root:

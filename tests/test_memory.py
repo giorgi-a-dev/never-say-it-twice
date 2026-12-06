@@ -182,6 +182,27 @@ class MemoryTest(unittest.TestCase):
                     self.assertEqual(store(shop), before)
                     self.assertFalse(any(name.endswith(".tmp") for name in store(shop) or {}))
 
+    def test_places_and_names_in_the_env_file_are_no_secret(self):
+        # The design's own example of what must stay recordable: where the value lives.
+        shop = Shop(self)
+        (shop.dir / ".env").write_text("AUTH_URL=https://login.example.test/realms/shop\n"
+                                       "KEY_VAULT_NAME=shop-staging-keyvault\n"
+                                       "DB_SECRET_NAME=prod/shop/db-credentials\n")
+        sign_in = "Sign in through https://login.example.test/realms/shop, never the legacy login."
+        for number, sentence in enumerate((
+                "Store passwords in Azure Key Vault shop-staging-keyvault.",
+                "The database credentials are in AWS Secrets Manager under prod/shop/db-credentials.",
+                sign_in)):
+            name = "where-%d" % number
+            with self.subTest(sentence=sentence):
+                self.assertEqual(self.answer(run(["keep", name], record(name, instruction=sentence), cwd=shop.dir)),
+                                 "Kept: %s." % name)
+        # A record already kept that names the sign-in address is left as it is by the sweep.
+        path = shop.keep("sign-in", record("sign-in", instruction=sign_in))
+        before = path.read_bytes()
+        self.assertEqual(memory.sweep(shop.dir, TODAY), [])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_keep_refuses_a_bad_form(self):
         shop = Shop(self)
         shop.keep("checkout-freeze", FREEZE)

@@ -373,6 +373,10 @@ def labelled(text):
         core, start, end = _trim(word, start)
         if _never_value(core) or not (plain_word_counts or value_like(core)):
             return
+        # A placeholder in angle brackets is one as a whole, spaces and all: <your key>.
+        line_end = text.find("\n", start)
+        if core.startswith("<") and ">" in text[start:len(text) if line_end < 0 else line_end]:
+            return
         taken = marks + [(other_start, other_end) for _, other_start, other_end in found]
         if not _overlaps(start, end, taken):
             found.append((core, start, end))
@@ -467,16 +471,25 @@ _NOT_SECRET_NAMES = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME"
                      "GIT_COMMITTER_EMAIL", "SSH_AUTH_SOCK", "XAUTHORITY", "GPG_AGENT_INFO"}
 
 
+# The last part of a name that says its value is a place or a name, not the secret itself.
+_PLACE_PARTS = {"NAME", "URL", "URI", "PATH", "FILE", "DIR", "HOST", "ENDPOINT", "REGION"}
+
+
 def _counts(name, value):
     """True when the value of NAME=value is worth matching bare in a text: under a label name a
     value-like word of 6+ characters or one word of 16+; under any other name a generated-looking
     word of 12+ characters with letters and digits, that is not an address, a path, a host, a
     version or a date. Never a value longer than KNOWN_LONGEST, or one holding the character
-    that stands for bytes that were not UTF-8 (junk, not a secret)."""
+    that stands for bytes that were not UTF-8 (junk, not a secret). Never, unless the value has
+    a secret's shape (see _shapes): a value whose name ends in a part of _PLACE_PARTS (AUTH_URL,
+    KEY_VAULT_NAME), or an address with :// and no query string."""
     if (name in _NOT_SECRET_NAMES or not value or value.startswith(("/", "~"))
             or len(value) > KNOWN_LONGEST or "\ufffd" in value):
         return False
     one_word = not re.search(r"\s", value)
+    if not _shapes(value) and (name.split("_")[-1].upper() in _PLACE_PARTS
+                               or ("://" in value and "?" not in value)):
+        return False
     if _is_label(name):
         return (value_like(value) and len(value) >= 6) or (one_word and len(value) >= 16)
     return bool(one_word and len(value) >= 12
