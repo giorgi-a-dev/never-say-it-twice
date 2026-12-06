@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_check_rules import ENV, REPO, Shop, freeze
+from test_check_rules import ENV, HUGE, REPO, Shop, freeze, huge_retired
 
 sys.path.insert(0, str(REPO / "solution" / "scripts"))
 import recall  # noqa: E402
@@ -723,6 +723,20 @@ class SpeedTest(unittest.TestCase):
 class RecallCommandTest(unittest.TestCase):
     def run_recall(self, shop, *args):
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), env=shop.env, capture_output=True, text=True)
+
+    def test_start_with_check_leaves_a_record_the_sweep_could_not_check_alone(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        shop = Shop(self)
+        path = shop.keep("huge", huge_retired(token))
+        shop.keep("b", rule("b", instruction="Use pnpm."))
+        before = path.read_bytes()
+        done = self.run_recall(shop, "start", str(shop.dir), "--check", "--today", "2026-12-05")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn("Retired huge", done.stdout)
+        self.assertIn("- %s could not be checked and is not shown" % HUGE, done.stdout)
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
+        self.assertEqual(path.read_bytes(), before)
 
     def test_start_with_check_retires_before_it_loads(self):
         shop = Shop(self)

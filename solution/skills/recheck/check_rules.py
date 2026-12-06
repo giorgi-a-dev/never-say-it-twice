@@ -444,7 +444,10 @@ def unchecked(path, root):
     return Outcome("unchecked", rule_id, instruction, "", ["- %s (%s)" % (rule_id, path.relative_to(root).as_posix())])
 
 
-def check_all(root, today, dry_run=False, deadline=None, known=None):
+SKIPPED_WHY = "It could not be checked for secrets, so it was left as it is."
+
+
+def check_all(root, today, dry_run=False, deadline=None, known=None, skip=()):
     """Checks every rule kept under root, in file-name order, and returns an Outcome for each.
 
     Gives [] when there is no rules/ folder or it is empty. One record that cannot be read or
@@ -453,12 +456,21 @@ def check_all(root, today, dry_run=False, deadline=None, known=None):
     as "unchecked". Without one (the command line), every rule is checked however long it takes.
     known, the values guard.known_values gave, is handed to every write so that none walks the
     .env files again; None lets each write gather them itself.
+    skip: files, relative to root (as memory.Cleaned gives them), that the sweep could not check.
+    Such a record is not opened, not changed and not moved; it comes back as a "problems" outcome
+    with an empty instruction and SKIPPED_WHY.
     """
     rules = root / ".project-memory" / "rules"
     paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
     git = Git(root) if paths else None
     outcomes = []
+    skip = set(skip)
     for path in paths:
+        shown = path.relative_to(root).as_posix()
+        if shown in skip:
+            outcomes.append(Outcome("problems", path.stem, "", SKIPPED_WHY, [
+                "- %s (%s)" % (path.stem, shown), "  why: %s" % SKIPPED_WHY]))
+            continue
         if deadline is not None and time.monotonic() >= deadline:
             outcomes.append(unchecked(path, root))
             continue
@@ -524,7 +536,7 @@ def main():
     # The values the project's environment and .env files hold, gathered once, and only when there is a store.
     known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
     cleaned = memory.sweep(root, today, known=known, dry_run=args.dry_run)
-    outcomes = check_all(root, today, args.dry_run, known=known)
+    outcomes = check_all(root, today, args.dry_run, known=known, skip=[one.file for one in cleaned if one.problem])
     report = ["Project folder: %s" % root, "Today: %s" % today.isoformat()]
     report += report_lines(outcomes, cleaned, args.dry_run)
     # Every line passes through the guard: in a dry run the records were not cleaned on disk, and

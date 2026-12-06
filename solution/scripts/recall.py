@@ -552,8 +552,9 @@ def main():
     # The values the project's environment and .env files hold, gathered once, and only when there is a store.
     known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
     cleaned = memory.sweep(root, today, known=known)
-    changes = changes_text(check_all(root, today, known=known), cleaned=cleaned)
-    text = start_text(root, changes, args.helper, held=[one.file for one in cleaned if one.problem])
+    held = [one.file for one in cleaned if one.problem]
+    changes = changes_text(check_all(root, today, known=known, skip=held), cleaned=cleaned)
+    text = start_text(root, changes, args.helper, held=held)
     # A last net: the guard is loaded here anyway, and nothing it would find may reach Claude.
     print(guard.clean(text, known=known)[0])
     return 0

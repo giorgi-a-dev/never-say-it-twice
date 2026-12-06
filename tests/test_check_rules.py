@@ -56,6 +56,18 @@ def freeze(rule_id, expiration, created="2026-12-01", status="active"):
     return FREEZE.format(id=rule_id, created=created, status=status, expiration=indented)
 
 
+def huge_retired(token, pad=1024 * 1024):
+    """A record in rules/ marked retired, its instruction holding token, padded (by default past the
+    sweep's 1 MB limit, so that the sweep cannot check it)."""
+    return ("id: huge\ninstruction: Call staging with %s in the header.\nreason: A reason.\nscope: []\n"
+            "author: Dana Tester\ncreated: 2026-11-20\nstatus: retired\nexpiration:\n  type: none\n# %s\n"
+            % (token, "x" * pad))
+
+
+HUGE = ".project-memory/rules/huge.yaml"
+SKIPPED = "It could not be checked for secrets, so it was left as it is."
+
+
 def section(report, title):
     """One section of the report: its heading line and the lines under it, up to the next blank line."""
     lines = report.splitlines()
@@ -845,6 +857,30 @@ class CheckAllTest(unittest.TestCase):
         self.assertEqual(out["package-manager"].group, "fine")
         self.assertEqual(self.everything_under_memory(shop), before)
         self.assertFalse(shop.retired.exists() and any(shop.retired.iterdir()))
+
+    def test_check_all_leaves_the_files_it_is_told_to_skip_unopened(self):
+        shop = self.three_rules()
+        path = shop.keep("huge", huge_retired(TOKEN, pad=10))  # small: without skip, the check would retire it
+        before = self.everything_under_memory(shop)
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY, skip=[HUGE])}
+        self.assertEqual(out["huge"].group, "problems")
+        self.assertEqual((out["huge"].instruction, out["huge"].why), ("", SKIPPED))
+        self.assertEqual(out["huge"].lines, ["- huge (%s)" % HUGE, "  why: " + SKIPPED])
+        self.assertEqual(out["payments-freeze"].group, "retired")
+        self.assertEqual(path.read_bytes(), before["rules/huge.yaml"])
+        self.assertFalse((shop.retired / "huge.yaml").exists())
+
+    def test_the_report_leaves_a_record_the_sweep_could_not_check_where_it_is(self):
+        shop = self.three_rules()
+        path = shop.keep("huge", huge_retired(TOKEN))
+        before = path.read_bytes()
+        done = shop.check()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertIn("- huge (%s)\n  why: %s" % (HUGE, SKIPPED), section(done.stdout, "Problems"))
+        self.assertNotIn("huge", section(done.stdout, "Retired"))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((shop.retired / "huge.yaml").exists())
 
     def test_check_all_without_a_store_is_empty(self):
         self.assertEqual(self.check_rules.check_all(Shop(self).dir, self.TODAY), [])

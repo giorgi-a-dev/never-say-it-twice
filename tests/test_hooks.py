@@ -21,7 +21,7 @@ import types
 import unittest
 from unittest import mock
 
-from test_check_rules import ENV, REPO, Shop
+from test_check_rules import ENV, HUGE, REPO, Shop, huge_retired
 from test_recall import rule, under
 
 HOOKS = REPO / "solution" / "hooks"
@@ -207,6 +207,18 @@ class HookTest(unittest.TestCase):
         self.assertIn("Use pnpm.", done.stdout)
         self.assertNotIn("Big rule.", done.stdout)
         self.assertIn(".project-memory/rules/huge.yaml could not be checked", done.stdout)
+
+    def test_session_start_leaves_a_record_the_sweep_could_not_check_alone(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("huge", huge_retired(TOKEN))
+        before = path.read_bytes()
+        for source in ("startup", "resume"):
+            done = self.start(shop, source)
+            self.assertNotIn(TOKEN, done.stdout)
+            self.assertNotIn("Retired huge", done.stdout)
+            self.assertIn("- %s could not be checked and is not shown" % HUGE, done.stdout)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((shop.retired / "huge.yaml").exists())
 
     def test_session_start_when_the_sweep_fails(self):
         shop = self.shop(PNPM, CHECKOUT)
@@ -400,6 +412,23 @@ class HookTest(unittest.TestCase):
         plugin, imported = self.broken_guard_plugin(shop)
         self.assertEqual(self.stop(shop, run=plugin / "hooks" / "run.sh").stdout, "")
         self.assertFalse(imported.exists())
+
+    def test_stop_on_a_store_without_files_gathers_no_values(self):
+        shop = self.shop()
+        shop.rules.mkdir(parents=True)
+        shop.retired.mkdir()
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        gathered = shop.tmp / "values-gathered"
+        guard = plugin / "scripts" / "guard.py"
+        guard.write_text(guard.read_text() + "\n\ndef known_values(*args, **kwargs):\n    open(%r, 'w').close()\n"
+                         "    raise RuntimeError('broken on purpose')\n" % str(gathered))
+        done = self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        self.assertFalse(gathered.exists())
+        shop.keep("a", PNPM)  # with a file, the values are gathered: the copy is what the test says it is
+        self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertTrue(gathered.exists())
 
     def test_stop_on_a_clean_store(self):
         shop = self.shop(PNPM)

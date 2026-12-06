@@ -8,8 +8,9 @@ hook output:
   - session-start  sweeps the store (memory.sweep: a secret value is cleaned out of each file),
                    checks the rules, then prints the start text, with what was cleaned (on a
                    resume: only what the sweep cleaned and the check changed). A file that could
-                   not be checked is not shown. On a new start, a clear or a compact it forgets
-                   what was handed over, so each rule is handed over again.
+                   not be checked is neither shown nor opened by the check, and the text goes
+                   through guard.clean before it is printed. On a new start, a clear or a
+                   compact it forgets what was handed over, so each rule is handed over again.
   - prompt         hands over the path rules for the paths the person's message names; when
                    the message names .project-memory, it cleans the store first.
   - tool           acts on what gate.py says the call does to project memory (see below), then
@@ -37,7 +38,7 @@ For every other call it only adds context; for project memory and the instructio
   - a change of an instruction file is refused when it adds a secret value.
 
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
-sweeps of session start, helper-start and stop (when there is a store), and when the person's
+sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
 message names the store.
 Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file is then
 refused as "could not be checked", and any other call gets nothing. At session start it then
@@ -414,10 +415,23 @@ def store_of_project(cwd):
     return nearest_store(cwd) or nearest_store(named if os.path.isdir(named) else os.getcwd())
 
 
+def holds_a_file(root):
+    """Whether the store holds a file the sweep would check: a regular file that is not a link."""
+    for top, _, names in os.walk(str(pathlib.Path(root) / ".project-memory")):
+        for name in names:
+            path = os.path.join(top, name)
+            if not os.path.islink(path) and os.path.isfile(path):
+                return True
+    return False
+
+
 def sweep_store(root, cwd, walk, deadline=None):
     """(what memory.sweep cleaned or could not check in the store, the known values it used).
-    walk: the .env files of the whole project, else only near (see guard.known_values). Raises when
-    the sweep cannot run; a file it cannot check is only reported."""
+    walk: the .env files of the whole project, else only near (see guard.known_values). A store
+    without a file costs no .env walk: ([], an empty set). Raises when the sweep cannot run; a file
+    it cannot check is only reported."""
+    if not holds_a_file(root):
+        return [], frozenset()
     import guard
     import memory
     known = guard.known_values(root, cwd, walk=walk, deadline=deadline)
@@ -472,16 +486,20 @@ def answer(event, data):
                 pass
         deadline = STARTED + CHECK_SECONDS  # the sweep and the check share the check's time
         try:
+            import guard  # also for the last net below
             cleaned, known = sweep_store(root, cwd, walk=True, deadline=deadline)
         except Exception:  # what could not be checked for secrets is not loaded
             return FAILED_SWEEP
-        try:
-            outcomes = check_all(root, datetime.date.today(), deadline=deadline, known=known)
+        held = problem_files(cleaned)
+        try:  # a file the sweep could not check is not opened by the check either
+            outcomes = check_all(root, datetime.date.today(), deadline=deadline, known=known, skip=held)
         except Exception:  # without the check, the rules are still loaded
             outcomes = []
         if resumed:
-            return recall.changes_text(outcomes, resumed=True, cleaned=cleaned)
-        return recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned), held=problem_files(cleaned))
+            text = recall.changes_text(outcomes, resumed=True, cleaned=cleaned)
+        else:
+            text = recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned), held=held)
+        return guard.clean(text, known=known)[0]  # a last net: nothing the guard would find reaches Claude
 
     if event == "prompt":
         prompt = text_of(data, "prompt")
