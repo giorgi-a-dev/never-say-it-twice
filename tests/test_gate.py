@@ -28,6 +28,9 @@ def writer_call(launcher, verb="keep", name="some-id", word="'EOF'", body="id: s
     return 'sh "%s" %s %s <<%s%s\n%s%s\n%s' % (launcher, verb, name, word, opener_tail, body, closing, tail)
 
 
+CAT = "cat .project-memory/rules/a.yaml | "  # a read of the store, piped on
+
+
 class GateTest(unittest.TestCase):
     maxDiff = None
 
@@ -292,6 +295,32 @@ class GateTest(unittest.TestCase):
             ("git grep -n token -- .project-memory", "read"),
             ("git diff --stat -- .project-memory", "read"),
             ("git --no-pager log -- .project-memory", "read"),
+            # Follow-up: plain text filters after a read of the store
+            ("grep -rn x --exclude-dir=.project-memory . | cut -c1-200", "read"),
+            ("cat .project-memory/rules/a.yaml | sort | uniq -c | head", "read"),
+            ("ls .project-memory/rules | tr a-z A-Z", "read"),
+            ("git log --oneline -- .project-memory | sed -n 1,5p", "read"),
+            ("cat .gitignore README.md; ls -a; grep -rn -i \"database\\|postgres\\|DB_\" --exclude-dir=.git "
+             "--exclude-dir=.project-memory . | cut -c1-200", "read"),
+            ("ls .project-memory | sort -r -k 2 | uniq -f 1 -c | nl | column -t | fold -w 80 | rev | expand", "read"),
+            ("ls .project-memory | sed -n '$p'", "read"),
+            (CAT + "sort -o x", "direct"),
+            (CAT + "sort -ro x", "direct"),
+            (CAT + "sort --output=x", "direct"),
+            (CAT + "sort --out=x", "direct"),
+            (CAT + "sort --compress-program=sh", "direct"),
+            (CAT + "uniq a b", "direct"),
+            (CAT + "uniq -c b", "direct"),
+            (CAT + "sed -n 'w out'", "direct"),
+            (CAT + "sed -n 1w/tmp/x", "direct"),
+            (CAT + "sed 1,5p", "direct"),
+            (CAT + "sed -n 1p x", "direct"),
+            (CAT + "sed -i s/a/b/", "direct"),
+            (CAT + "awk '{print > \"x\"}'", "direct"),
+            (CAT + "xargs rm", "direct"),
+            (CAT + "tee x", "direct"),
+            (CAT + "cut -c1-5 > .project-memory/x", "direct"),
+            (CAT + "cut -c1-5 > out.txt", "direct"),
             # Review round 1: an option before cd's folder
             ("cd -P mem && touch a", "direct"),
         ]

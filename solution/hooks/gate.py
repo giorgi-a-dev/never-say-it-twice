@@ -67,6 +67,11 @@ GIT_OWN_REFUSED = ("-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--con
 # looked for by their start: --out(put), --ext(-diff), --exec(-path), --open(-files-in-pager).
 GIT_LONG_REFUSED = ("--out", "--ext", "--exec", "--open", "--config-env")
 GIT_SHORT_REFUSED = {"grep": "Oc"}  # -O runs a pager program on the files; -c anywhere sets config
+# Plain text filters: after a pipe from a read of the store (and naming no store themselves) they are
+# reads too. sort, uniq and sed only in the forms plain_filter allows; awk, xargs and tee never.
+FILTERS = ("cut", "tr", "nl", "column", "fold", "rev", "expand", "sort", "uniq", "sed")
+SORT_REFUSED = ("--output", "--compress-program")  # and any start of them git-style: --out, --comp
+SED_PRINT = re.compile(r"[0-9,$pq]+")  # sed -n scripts that only print or quit: no w, W, e or r
 # Redirects that write nowhere: to /dev/null, or from one output to another.
 HARMLESS_REDIRECT = re.compile(r"(?:[0-9]*>>?|&>>?)[ \t]*/dev/null(?=$|[\s;&|)])|[0-9]*>&(?:[0-9]+|-)(?=$|[\s;&|)])")
 
@@ -493,6 +498,32 @@ def names_instruction(text):
     return bool(INSTRUCTION_WORD.search(text) or INSTRUCTION_WORD.search(unquoted(text)))
 
 
+def plain_filter(part, words):
+    """Whether the part is a plain text filter that can neither write a file nor run a program: a
+    FILTERS word with no redirect that writes; sort without -o, --output or --compress-program (or a
+    start of them); uniq with options only (a second operand would be its output file); sed only as
+    sed -n with one script of SED_PRINT."""
+    first = words[0] if words else ""
+    if first not in FILTERS or ">" in HARMLESS_REDIRECT.sub("", part):
+        return False
+    rest = [word.strip("'\"") for word in words[1:]]
+    if first == "sort":
+        for word in rest:
+            stem = word.split("=", 1)[0]
+            if stem.startswith("--") and len(stem) > 2 and any(refused.startswith(stem) for refused in SORT_REFUSED):
+                return False
+            if word.startswith("-") and not word.startswith("--") and "o" in word[1:]:
+                return False
+    if first == "uniq":
+        for number, word in enumerate(rest):
+            takes_number = number > 0 and rest[number - 1] in ("-f", "-s", "-w")
+            if not (word.startswith("-") and word != "--") and not (takes_number and word.isdigit()):
+                return False
+    if first == "sed":
+        return len(rest) == 2 and rest[0] == "-n" and bool(SED_PRINT.fullmatch(rest[1]))
+    return True
+
+
 def cd_into_store(words, part, cwd):
     """Whether the part is a cd or pushd into the store: by its text, or by its folder (after any
     options), with links resolved."""
@@ -523,9 +554,12 @@ def judge_shell(command, cwd):
         words = words_of(text)
         if not words:
             continue
-        store = marked or names_store(text) or here_in_store or after_cd or piped_store.get(number, False)
+        own = marked or names_store(text) or here_in_store or after_cd
+        fed = not own and piped_store.get(number, False)  # names the store only through the pipe into it
+        store = own or fed
         if store:
-            kinds.add("read" if plain_read(text, words) else "direct")
+            reads = plain_read(text, words) or (fed and plain_filter(text, words))
+            kinds.add("read" if reads else "direct")
         elif names_instruction(text) and not plain_read(text, words):
             kinds.add("instruction-shell")
         if number is not None:
