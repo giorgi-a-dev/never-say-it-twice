@@ -57,7 +57,7 @@ SHAPES = [re.compile(source) for source in (
     _EDGE + r"fc-[0-9a-fA-F]{24,}",
     _EDGE + r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
     r"-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}",
-    r"[A-Za-z][A-Za-z0-9+.-]*:" + r"//[^\s/:@]+:([^\s/@]+)@",
+    r"[A-Za-z][A-Za-z0-9+.-]*:" + r"//[^\s/:@]*:([^\s/@]+)@",
     _EDGE + r"[Bb]earer [A-Za-z0-9._~+/-]{20,}",
 )]
 
@@ -103,27 +103,28 @@ def _trim(word, start):
 
 
 def _never_value(word):
-    """True for a word that is never taken as a value: a name, a placeholder, a path, a date."""
+    """True for a word that is a reference or a placeholder, never a value: a name, $NAME,
+    <placeholder>, ***, a path from the root, here or home, a file name, a date. (The marker is
+    never a value either; labelled skips it by where it is, since it holds a space.)"""
     return bool(
         not word
         or re.search(r"\s", word)
         or re.fullmatch(r"[A-Z][A-Z0-9_]*", word)
-        or word.startswith("$")
+        or word.startswith(("$", "/", "./", "../", "~"))
         or re.fullmatch(r"<.*>", word)
-        or word == MARK
         or re.fullmatch(r"[*xX.]+", word)
-        or "/" in word
+        or re.search(r"\.[A-Za-z]{1,5}$", word)
         or re.fullmatch(r"\d{4}-\d{2}-\d{2}", word)
-        or re.search(r"[(\[{]", word)
-        # A "." followed by a letter: a file name (index.test.js), a host or a code path.
-        or re.search(r"\.[A-Za-z]", word))
+        or re.search(r"[(\[{]", word))
 
 
 def value_like(word):
-    """True when the word looks like a secret value: 6+ characters with a digit, a capital
-    inside it next to lower-case letters, or a symbol outside -_./:"""
+    """True when the word looks like a secret value in a sentence: 6+ characters with a digit, a
+    capital inside it next to lower-case letters, or a symbol outside -_./: and not a path, a
+    host or a code path (a "/" anywhere, or a "." followed by a letter)."""
     core = _trim(word, 0)[0]
-    if _never_value(core) or len(core) < 6:
+    if (_never_value(core) or len(core) < 6 or "/" in core
+            or re.search(r"\.[A-Za-z]", core)):
         return False
     return bool(re.search("[0-9]", core)
                 or (re.search("[A-Z]", core[1:]) and re.search("[a-z]", core))
@@ -134,10 +135,10 @@ def value_like(word):
 
 _LABEL_WORDS = {"password", "passwd", "pwd", "passphrase", "passcode", "secret", "token",
                 "credential", "apikey", "accesskey", "secretkey", "privatekey"}
-# The parts that make a name such as STAGING_TOKEN or api_key a label. The label words count as
-# parts too, so that DB_PASSWORD is one.
-_NAME_PARTS = {"KEY", "TOKEN", "SECRET", "PASS", "CRED", "PRIVATE", "AUTH"} | {
-    word.upper() for word in _LABEL_WORDS}
+# The parts that make a name such as STAGING_TOKEN, api_key or clientSecret a label. The label
+# words count as parts too, so that DB_PASSWORD is one.
+_NAME_PARTS = {"KEY", "TOKEN", "SECRET", "PASS", "CRED", "CREDS", "CREDENTIALS", "PRIVATE",
+               "AUTH"} | {word.upper() for word in _LABEL_WORDS}
 _FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status",
            "review_reason", "retired", "retired_reason", "expiration", "type", "date", "branch",
            "target", "condition", "related_paths"}
@@ -152,7 +153,8 @@ def _is_label(name):
         return True
     if not re.fullmatch(r"[A-Za-z0-9_]+", name):
         return False
-    parts = name.upper().split("_")
+    # The parts are split at "_" and before an inner capital: clientSecret is CLIENT and SECRET.
+    parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).upper().split("_")
     # A name of one part counts only in capitals: KEY is a label, "key" in a sentence is not.
     if len(parts) == 1 and not name.isupper():
         return False
@@ -163,12 +165,24 @@ def _is_label(name):
 _LABEL = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:(?:api|access|secret|private)[ -]key|[A-Za-z0-9_]+)"
                     r"(?![A-Za-z0-9_])")
 # (a) A whole line: name = value or name: value.
-_LINE = re.compile(r"[ \t]*(?:export[ \t]+|-[ \t]+)?([\"']?)([A-Za-z0-9_ -]+?)\1[ \t]*[:=][ \t]*(\S+)[ \t]*")
+# The name starts and ends with a non-space, so no two parts can take the same spaces.
+_LINE = re.compile(r"[ \t]*(?:export[ \t]+|-[ \t]+)?([\"']?)([A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*)\1"
+                   r"[ \t]*[:=][ \t]*(\S+)[ \t]*")
 # (b) NAME=value anywhere.
 _ASSIGN = re.compile(r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9_]*)=(\S+)")
 # (c) After a label in a sentence: an assignment, then the value word.
-_GIVEN = r"\s*(?:[=:\"']|\s(?:is|are|to)(?=\s))[\s\"':=]*([^\s\"']+)"
+_GIVEN = r"(?:\s*[=:\"']|\s+(?:is|are|to)(?=\s))[\s\"':=]*([^\s\"']+)"
 _AFTER_LABEL = [re.compile(r"(?i)(?:\s+[^\s=:\"']+){%d}" % gap + _GIVEN) for gap in range(4)]
+
+
+def _marks(text):
+    """[(start, end)] of every MARK in the text: a value already taken out is never found again."""
+    return [match.span() for match in re.finditer(re.escape(MARK), text)]
+
+
+def _overlaps(start, end, spans):
+    """True when start..end overlaps one of the (start, end) spans."""
+    return any(start < other_end and other_start < end for other_start, other_end in spans)
 
 
 def _lines(text):
@@ -182,12 +196,14 @@ def _lines(text):
 def labelled(text):
     """Detector 2: [(value, start, end)] for each value given after a credential label."""
     found = []
+    marks = _marks(text)
 
     def add(word, start, plain_word_counts):
         core, start, end = _trim(word, start)
         if _never_value(core) or not (plain_word_counts or value_like(core)):
             return
-        if not any(start < other_end and other_start < end for _, other_start, other_end in found):
+        taken = marks + [(other_start, other_end) for _, other_start, other_end in found]
+        if not _overlaps(start, end, taken):
             found.append((core, start, end))
 
     for line, offset in _lines(text):
@@ -226,9 +242,10 @@ def findings(text, known=(), said=()):
     spans += [("label", start, end) for _, start, end in labelled(text)]
     spans += [("said", start, end) for start, end in _bare(text, said)]
     spans += [("known", start, end) for start, end in _bare(text, known)]
+    marks = _marks(text)
     kept = []
     for kind, start, end in spans:
-        if not any(start < other.end and other.start < end for other in kept):
+        if not _overlaps(start, end, marks + [(other.start, other.end) for other in kept]):
             kept.append(Finding(kind, text.count("\n", 0, start) + 1, start, end))
     return sorted(kept, key=lambda finding: finding.start)
 

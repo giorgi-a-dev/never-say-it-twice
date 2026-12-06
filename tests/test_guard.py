@@ -9,6 +9,7 @@ holds one whole (./check looks for them).
 import pathlib
 import re
 import sys
+import time
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -25,6 +26,8 @@ BLOB = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v"
 DBPW = DBURL.split("@")[0].rsplit(":", 1)[1]
 HEADER = "-----BEGIN RSA " + "PRIVATE KEY-----"
 BEARER = "Bear" + "er " + BLOB
+AWSKEY = "wJalr" + "XUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY"
+REDISPW = "Zq7" + "pLm2xR"
 
 MUST_PASS = [
     "Never log access tokens.",
@@ -66,7 +69,33 @@ MUST_FIND = [
     ("export API_KEY='" + "abc12345" + "'", "label", "abc12345"),
     ('"password": "' + PW + '"', "label", PW),
     ("password: swordfish", "label", "swordfish"),
+    # Under a label name, a value with a "/" or a "." inside is still a value.
+    ("AWS_SECRET_ACCESS_KEY=" + AWSKEY, "label", AWSKEY),
+    ("password: " + "Pa.ssw" + "0rd9", "label", "Pa.ssw" + "0rd9"),
+    # camelCase names.
+    ('"clientSecret": "' + "x9Kq2mPz" + '"', "label", "x9Kq2mPz"),
+    ("accessToken: " + "abc12345", "label", "abc12345"),
+    ("dbPassword = " + "abc12345", "label", "abc12345"),
+    ("apiKey: " + "abc12345", "label", "abc12345"),
+    # An address with an empty user name.
+    ("redis" + "://:" + REDISPW + "@localhost:6379", "shape", REDISPW),
 ]
+
+# Lines whose value is a reference or a placeholder, or whose name only looks like a label.
+MUST_PASS_LABELLED = [
+    "password: /run/secrets/db",
+    "API_KEY=./keys/staging.pem",
+    "token: ~/.config/app/token",
+    "password: secrets.yaml",
+    "hotkeyBinding: ctrl2x9",
+    "authorName: Dana12345",
+    "tokenizer: bert2x99",
+    "monkey: abc12345",
+]
+
+# Texts whose value clean replaces with MARK, which must never be found again.
+MARKED = ["STAGING_TOKEN=" + "abc" + "12345", "export API_KEY='" + "abc" + "12345'",
+          "DB_PASSWORD=" + "abc" + "12345"]
 
 
 def fixture_records():
@@ -86,7 +115,7 @@ class GuardTest(unittest.TestCase):
         records, blocks = fixture_records(), doc_yaml_blocks()
         self.assertGreaterEqual(len(records), 10)
         self.assertGreaterEqual(len(blocks), 5)
-        for text in MUST_PASS + records + blocks:
+        for text in MUST_PASS + MUST_PASS_LABELLED + records + blocks:
             with self.subTest(text=text):
                 self.assertEqual(findings(text), [])
 
@@ -124,6 +153,22 @@ class GuardTest(unittest.TestCase):
         self.assertNotIn(PW, cleaned)
         self.assertNotIn(TOKEN, cleaned)
         self.assertEqual(clean(cleaned)[1], [])
+
+    def test_the_marker_is_never_a_finding(self):
+        for text in [row[0] for row in MUST_FIND] + MARKED:
+            with self.subTest(text=text):
+                cleaned, found = clean(text)
+                self.assertEqual(len(found), 1)
+                self.assertEqual(findings(cleaned), [])
+                self.assertEqual(guard.labelled(cleaned), [])
+                self.assertEqual(clean(cleaned)[0], cleaned)
+
+    def test_long_white_space_is_quick(self):
+        for text in (" " * 5000 + "x", " " * 5000, "password" + " " * 5000 + "x"):
+            with self.subTest(length=len(text)):
+                began = time.monotonic()
+                findings(text)
+                self.assertLess(time.monotonic() - began, 1.0)
 
     def test_messages_never_hold_the_value(self):
         for text, _kind, value in MUST_FIND:
