@@ -54,6 +54,13 @@ WRITER_LINE = re.compile(
     r"[ \t]*")
 
 READERS = ("cat", "ls", "head", "tail", "grep", "rg", "wc", "diff", "stat", "file", "tree", "less")
+# Commands that only talk about the store: they test or print words, or post a message, and write no
+# file without a redirect. printf only without -v; [ only with its closing ]. gh only as gh pr or gh
+# issue with one of GH_TALKS (checkout, merge, diff and develop write files or branches), and their
+# -b/--body and -t/--title values are messages, as git commit's -m value is.
+TALKERS = ("test", "[", "echo", "printf", "gh")
+GH_TALKS = ("create", "edit", "comment", "view", "list", "status", "close", "reopen", "ready", "review")
+GH_MESSAGE = ("-b", "--body", "-t", "--title")
 # Options that make a reader write or run something. Long ones are looked for anywhere in the part,
 # short ones as a letter of an option word.
 WRITING_LONG = {"find": ("-delete", "-exec", "-ok", "-fprint", "-fls"),
@@ -473,35 +480,65 @@ MESSAGE_OPTION = re.compile(r"-[A-Za-z]*m")  # -m, or a bundle of short options 
 QUOTED_WORD = re.compile(r'"[^"]*"')  # one double-quoted string, nothing glued before or after it
 
 
-def expands(part, message=False):
+def is_message(raw, number, message):
+    """Whether raw[number] is a message of git commit (message "git") or of gh pr and gh issue
+    (message "gh"): one double-quoted string right after its option, or --option="…" as one word."""
+    word, before = raw[number], raw[number - 1] if number > 0 else ""
+    if message == "git":
+        after, glued = MESSAGE_OPTION.fullmatch(before), ("--message=",)
+    elif message == "gh":
+        after, glued = before in GH_MESSAGE, ("--body=", "--title=")
+    else:
+        return False
+    return bool((after and QUOTED_WORD.fullmatch(word))
+                or any(word.startswith(start) and QUOTED_WORD.fullmatch(word[len(start):]) for start in glued))
+
+
+def expands(part, message=""):
     """Whether a word of the part holds what the shell would expand (a $ that starts a variable or a
     substitution, or a backtick) outside single quotes: what such a word means, an option perhaps,
     cannot be told from the text, whether or not it names the store. "foo$" and '$p' expand nothing.
 
-    With message (git commit), the commit message is let be: a word that is one double-quoted string
-    from its first character to its last, right after -m (or -am, -asm …), or --message="…" as one
-    word. That is the git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a
-    part of its own."""
+    With message ("git" for git commit, "gh" for gh pr and gh issue), the message is let be: a word
+    that is one double-quoted string from its first character to its last, right after -m (or -am,
+    -asm …) for git, -b, --body, -t or --title for gh, or --message="…" (--body="…", --title="…") as
+    one word. That is the git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged
+    as a part of its own."""
     # A simple substitution counts as one word with the text around it.
     raw = re.sub(r"`[^`]*`|\$\([^()]*\)", "$(x)", part).split()
     for number, word in enumerate(raw):
-        if message and ((number > 0 and MESSAGE_OPTION.fullmatch(raw[number - 1]) and QUOTED_WORD.fullmatch(word))
-                        or (word.startswith("--message=") and QUOTED_WORD.fullmatch(word[len("--message="):]))):
+        if is_message(raw, number, message):
             continue
         if EXPANSION.search(re.sub(r"'[^']*'", "", word)):
             return True
     return False
 
 
+def talks(words):
+    """Whether a part that starts with a word of TALKERS is one of the forms that only talk."""
+    first = words[0]
+    if first == "[":
+        return words[-1] == "]"
+    if first == "printf":
+        return not any(word.startswith("-v") for word in words[1:])
+    if first == "gh":
+        return len(words) > 2 and words[1] in ("pr", "issue") and words[2] in GH_TALKS
+    return True
+
+
 def plain_read(part, words):
     """Whether the part is plainly a read: git as git_read says, or a reader (find only without an
-    action), with no redirect that writes and no option that writes or runs something."""
+    action), or a command of TALKERS as talks says, with no redirect that writes and no option that
+    writes or runs something."""
     first = words[0] if words else ""
     subcommand = next((word for word in words[1:] if not word.startswith("-")), "")
-    if first not in READERS + ("git", "find") or expands(part, message=(first, subcommand) == ("git", "commit")):
+    message = "git" if (first, subcommand) == ("git", "commit") else "gh" if first == "gh" else ""
+    if first not in READERS + TALKERS + ("git", "find") or expands(part, message):
         return False
     if ">" in HARMLESS_REDIRECT.sub("", part):
         return False
+    if first in TALKERS:
+        return talks(words)
     if first == "git":
         return git_read(part, words)
     if any(option in unquoted(part) for option in WRITING_LONG.get(first, ())):

@@ -690,6 +690,17 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(TOKEN, record.read_text())
         self.assertNotIn(TOKEN, done.stdout)
 
+    def test_a_pull_request_that_names_the_store_goes_on_after_a_sweep(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        command = ("gh pr create --title \"Add a rule\" --body \"$(cat <<'EOF'\n## Summary\n"
+                   "Adds a rule in .project-memory/rules/x.yaml\n\nCo-Authored-By: x\nEOF\n)\"")
+        done = self.tool(shop, "Bash", {"command": command})
+        self.assertEqual(decided(done), ("", ""))
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertIn("(secret removed)", path.read_text())
+
     def test_a_store_path_built_by_the_shell_cannot_be_resolved(self):
         """The hook's own line behind the gate: a read verdict whose store token is built with $ or a
         substitution reaches no store it could sweep, so read_roots says None (refused)."""

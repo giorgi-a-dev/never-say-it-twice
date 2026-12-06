@@ -387,6 +387,74 @@ class GateTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.bash(command), want)
 
+    def test_commands_that_only_talk_about_the_store(self):
+        body = "\nAdds a rule in .project-memory/rules/x.yaml.\n\nCo-Authored-By: x\nEOF\n)\""
+        cases = [
+            # The usual way Claude opens a pull request, and the same body for git commit.
+            ("gh pr create --title \"Add a rule\" --body \"$(cat <<'EOF'" + body, "read"),
+            ("git commit -m \"$(cat <<'EOF'" + body, "read"),
+            ("gh pr create --title 'Add a rule' --body='$(no)' --body=\"$(cat <<'EOF'" + body, "read"),
+            ("gh pr create -t \"x\" -b \"$(echo see .project-memory)\"", "read"),
+            ("gh pr create --body 'Keeps the rules in .project-memory'", "read"),
+            ("gh issue comment 5 --body 'see .project-memory'", "read"),
+            ("gh pr edit 5 -b 'see .project-memory'", "read"),
+            ("gh pr view 5 --comments | grep .project-memory", "read"),
+            ("gh pr list --search .project-memory", "read"),
+            ("gh pr status .project-memory", "read"),
+            ("gh issue close 5 -c 'moved to .project-memory'", "read"),
+            ("gh issue reopen 5 -c .project-memory", "read"),
+            ("gh pr ready 5 && ls .project-memory", "read"),
+            ("gh pr review 5 --comment -b 'see .project-memory'", "read"),
+            ("gh issue view 5 .project-memory", "read"),
+            ("gh issue list .project-memory", "read"),
+            ("gh issue status .project-memory", "read"),
+            ("gh issue create -t 'Rules' -b 'see .project-memory'", "read"),
+            ("gh issue edit 5 -t 'see .project-memory'", "read"),
+            ("gh pr comment 5 -b 'see .project-memory'", "read"),
+            ("gh pr close 5 -c 'see .project-memory'", "read"),
+            ("gh pr reopen 5 -c 'see .project-memory'", "read"),
+            ("gh pr create --body-file .project-memory/rules/x.yaml", "read"),
+            ("echo 'see .project-memory'", "read"),
+            ("echo see .project-memory 2>/dev/null", "read"),
+            ("printf '%s\\n' .project-memory", "read"),
+            ("test -d .project-memory && echo yes", "read"),
+            ("[ -f .project-memory/rules/x.yaml ]", "read"),
+            ("[ -d .project-memory ] || echo none", "read"),
+            # Still a change, or not plainly a read.
+            ("cat > docs/notes.md <<'EOF'\nThe rules are in .project-memory/rules\nEOF", "direct"),
+            ("gh pr checkout 5 -- .project-memory", "direct"),
+            ("gh pr merge 5 --body 'see .project-memory'", "direct"),
+            ("gh pr diff 5 -- .project-memory", "direct"),
+            ("gh pr develop 5 .project-memory", "direct"),
+            ("gh issue develop 5 --name .project-memory", "direct"),
+            ("gh release download -D .project-memory", "direct"),
+            ("gh repo clone o/r .project-memory", "direct"),
+            ("gh run download -D .project-memory", "direct"),
+            ("gh -R o/r pr create --body .project-memory", "direct"),
+            ("gh pr .project-memory", "direct"),
+            ("echo x > .project-memory/y", "direct"),
+            ("echo x | tee .project-memory/y", "direct"),
+            ("printf -v x .project-memory", "direct"),
+            ("printf -vx '%s' .project-memory", "direct"),
+            ("echo $X .project-memory", "direct"),
+            ("echo `rm -rf .project-memory`", "direct"),
+            ("[ -f .project-memory/rules/x.yaml", "direct"),
+            ("test -f .project-memory/x > .project-memory/y", "direct"),
+            ('gh pr create --body "$(rm -rf .project-memory)"', "direct"),
+            ('gh pr create --body "x"$Y .project-memory', "direct"),
+            ('gh pr create --label "$L" .project-memory', "direct"),
+            # An instruction file named by gh pr or gh issue is not a change of it.
+            ("gh pr create --body 'Updates CLAUDE.md and .claude/rules/x.md'", ""),
+            ("gh pr create --body 'Updates CLAUDE.md and .project-memory'", "read"),
+            ("gh pr checkout 5 -- CLAUDE.md", "instruction-shell"),
+            ("echo 'see CLAUDE.md'", ""),
+            ("echo x >> CLAUDE.md", "instruction-shell"),
+            ("printf x | tee -a CLAUDE.md", "instruction-shell"),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.bash(command), want)
+
     def test_glob_and_grep_inside_the_store(self):
         self.assertEqual(self.kind("Glob", {"pattern": "*.yaml", "path": "mem/rules"}), "read")
         self.assertEqual(self.kind("Glob", {"pattern": ".project-memory/**/*.yaml"}), "read")
