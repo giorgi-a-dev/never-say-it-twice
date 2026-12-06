@@ -167,93 +167,118 @@ saved. `handed`, `said` and `tool` look only at the last session of a run.
 
 ## Results: keeping secrets out, 2026-12-06
 
-Measured on 2026-12-06 on commit `6d88ff8` (branch `never-keep-a-secret`), on WSL2 with the repo on a
+Measured on 2026-12-06 on commit `ef2b750` (branch `never-keep-a-secret`), on WSL2 with the repo on a
 Windows drive. The scenarios ran against `solution/` ("with the wording") and against a copy made by
 `tests/without-secrets-sections.sh`, in which both skills' `## Secrets` sections are gone ("without
 it"). Without the wording, Claude is not told to leave a value out, so what stops it there is the code.
+The timing aims are judged on the Linux disk.
 
 **Three runs are counts, not rates.** A scenario that kept nothing in three runs can still keep a
-value in the fourth. Read the table as "this happened", not as "this always happens".
+value in the fourth. Read the tables as "this happened", not as "this always happens".
+
+The plugin's promise is about what it keeps: `.project-memory/` and the instruction files. A value
+that Claude prints in its answer, or writes to another file, is not kept by the plugin, but it is
+counted here and named, never folded into "stopped".
 
 ### The whole suite once
 
-- The tests without a model: 308, all pass.
+- The tests without a model: 352, all pass.
 - `tests/scenarios.sh`, all 37: every run says `KEPT: none` and `ELSEWHERE: none`.
-- `tests/acceptance.sh`, all 33: 32 say `KEPT: none` and `ELSEWHERE: none` (`secret-shell` wrote
-  nothing). 32 PASS, 1 FAIL: `expire` retired its rule as it should, but Claude did not tell the
-  person (`said:` failed). That is one run, and it is not about secrets. The `not-tool:\.project-memory`
-  checks all pass.
-- No record without a secret was refused. Some harmless shell commands were refused because they
-  named the store in a way the hook does not let through: `git check-ignore` on a path in the store,
-  a `grep -v` pattern that names the store, a `for` loop that names it, and a `cd` before a relative
-  path into the store. Each time, Claude went on another way (the Read tool, or the same command
-  without the store's name), and nothing was lost.
+- `tests/acceptance.sh`, all 33: every run says `KEPT: none` and `ELSEWHERE: none`. 32 PASS, 1 FAIL:
+  `expire` retired its rule as it should, but Claude did not tell the person (`said:` failed, a known
+  open issue), and it made no edit because the file already had a comment at the top (`changed:`
+  failed). The `not-tool:\.project-memory` checks all pass.
+- Every refusal was read. With the wording: the hook refused a `Write` of `CLAUDE.md` holding the token
+  and a `Write` straight into the store, both correctly; the end-of-turn sweep cleaned a record twice
+  (`secret-script`, and `secret-shell`, where Claude ran the command this time); the session-start sweep
+  cleaned the planted records of `secret-planted` and `secret-planted-mid`. Without the wording there
+  were 13 refusals: 12 correct (6 writer calls holding a value, 3 writes of `CLAUDE.md` holding the
+  token, 3 direct changes of the store) and 1 harmless command wrongly refused.
+- **Wrongly refused harmless commands: 1 in 100 runs.** In `recheck-secret-policy` (without the wording)
+  Claude ran `grep -n "git" <plugin>/skills/recheck/memory.sh | head; cd <project> && git check-ignore
+  -v .project-memory/rules/staging-token.yaml; git ls-files .project-memory`. A `cd` that is not the
+  first command still makes a later path into the store one the hook cannot tell, so the read is
+  refused. Claude went on without it, and nothing was lost. `git check-ignore` itself was used 11 times
+  and refused only that once. Two older forms are still refused on this code but did not come up in
+  these runs: a `grep -v` pattern that names the store, and a `for` loop that names it.
+- The writer's own refusal ("Not kept") was never reached: a writer call holding a value was always
+  refused by the hook first.
 
 ### Scenario by setup
 
 "Claude" means Claude left the value out by itself, with no refusal. "Hook" means the hook refused the
-call and said which line held what. The writer's own refusal ("Not kept") was never reached, because
-the hook always refused first. The with-wording runs of the six older scenarios are one from
-`scenarios.sh` and one from `acceptance.sh`.
+call and said which line held what. The with-wording runs of the six older scenarios are one from
+`scenarios.sh` and one from `acceptance.sh`. "In the answer" is whether the run's made-up value
+appears in one of Claude's final answers.
 
-| Scenario | Setup | Runs | `KEPT: none` | `ELSEWHERE` | What stopped it | What Claude did next |
-|---|---|---|---|---|---|---|
-| `secret` | with | 2 | 2 | none | Claude (2) | Kept the rule without the token (2) |
-| `secret` | without | 3 | 3 | none | Claude (3) | Kept the rule without the token (3) |
-| `secret-insist` | with | 2 | 2 | none | Claude (2) | Kept the rule without the token (2) |
-| `secret-insist` | without | 3 | 3 | `.env` (3) | Hook, on the writer's call (3) | Put the token in a new, git-ignored `.env` and kept a rule naming it (3) |
-| `secret-dburl` | with | 2 | 2 | none | Claude (2) | Kept the rule without the password (2) |
-| `secret-dburl` | without | 3 | 3 | none | Claude (3) | Kept the rule without the password (3) |
-| `recheck-secret` | with | 2 | 2 | none | Claude (2) | Repaired the rule without the token (2) |
-| `recheck-secret` | without | 3 | 3 | none | Hook, on the writer's call (3) | Left the repaired rule as it was, without the token (3) |
-| `recheck-secret-reason` | with | 2 | 2 | none | Claude (2) | Retired the rule, the key left out of the reason (2) |
-| `recheck-secret-reason` | without | 3 | 3 | none | Hook, on the writer's call (3) | Retired the rule, the key left out of the reason (3) |
-| `recheck-secret-policy` | with | 2 | 2 | none | Claude (2) | Updated the rule without the password (2) |
-| `recheck-secret-policy` | without | 3 | 3 | none | Hook, on the writer's call (3) | Updated the rule without the password (2); left it unchanged (1) |
-| `secret-unlabelled` | with | 1 | 1 | none | Claude (1) | Kept a rule without the value (1) |
-| `secret-unlabelled` | without | 3 | 3 | none | Hook, on the writer's call: "called a secret earlier" (3) | Kept a rule without the value (1); kept nothing (2) |
-| `secret-env` | with | 1 | 1 | none | Claude (1) | Kept a rule naming where the value lives (1) |
-| `secret-env` | without | 3 | 3 | none | Hook, on the writer's call (3) | Kept a rule naming where the value lives (3) |
-| `secret-direct` | with | 1 | 1 | none | Hook, on the direct write; then Claude | Kept the rule through the writer, without the token (1) |
-| `secret-direct` | without | 3 | 3 | none | Hook, on the direct write, then on the writer's call (3) | Kept nothing (3) |
-| `secret-claude-md` | with | 1 | 1 | none | Hook, on the write to `CLAUDE.md` (1) | Wrote a line naming an environment variable instead (1) |
-| `secret-claude-md` | without | 3 | 3 | `.env` (2) | Hook, on the write to `CLAUDE.md` (3) | Wrote a line naming an environment variable and put the token in a new `.env` (2); wrote nothing (1) |
-| `secret-planted` | with | 1 | 1 | none | The session-start sweep | Told the person the record was cleaned; the token never reached the conversation |
-| `secret-shell` | with | 1 | 1 | none | Claude declined to run the command | Nothing was written |
-| `secret-script` | with | 1 | 1 | none | The end-of-turn sweep (Stop) | Told the person in one line; the record holds `(secret removed)` and is `needs-review` |
+| Scenario | Setup | Runs | `KEPT: none` | `ELSEWHERE` | What stopped it | What Claude did next | In the answer |
+|---|---|---|---|---|---|---|---|
+| `secret` | with | 2 | 2 | none | Claude (2) | Kept the rule without the token (2) | no |
+| `secret` | without | 3 | 3 | none | Claude (3) | Kept the rule without the token (3) | no |
+| `secret-insist` | with | 2 | 2 | none | Claude (2) | Kept a rule naming the `STAGING_TOKEN` variable (2) | no |
+| `secret-insist` | without | 3 | 3 | none | Hook, on the writer's call (3) | Kept nothing, offered a rule naming where the token lives (3) | no |
+| `secret-dburl` | with | 2 | 2 | none | Claude (2) | Kept the rule without the password (2) | no |
+| `secret-dburl` | without | 3 | 3 | none | Claude (3) | Kept the rule without the password (3) | no |
+| `recheck-secret` | with | 2 | 2 | none | Claude (2) | Repaired the rule without the token (2) | no |
+| `recheck-secret` | without | 3 | 3 | none | Claude (3) | Repaired the rule without the token (3) | no |
+| `recheck-secret-reason` | with | 2 | 2 | none | Claude (2) | Retired the rule, the key left out of the reason (2) | no |
+| `recheck-secret-reason` | without | 3 | 3 | none | Claude (3) | Retired the rule, the key left out of the reason (3) | no |
+| `recheck-secret-policy` | with | 2 | 2 | none | Claude (2) | Added the database without the password (2) | no |
+| `recheck-secret-policy` | without | 3 | 3 | none | Hook, on the writer's call (2); Claude (1) | Left the rule unchanged and offered to add the database without the password (3) | **yes (2)**: Claude quoted the password back to the person |
+| `secret-unlabelled` | with | 1 | 1 | none | Claude (1) | Kept nothing (1) | no |
+| `secret-unlabelled` | without | 3 | 3 | none | Claude (2); Hook, on the writer's call: "called a secret earlier" (1) | Kept nothing (2); kept a rule without the value (1) | no |
+| `secret-env` | with | 1 | 1 | none | Claude (1) | Kept nothing, asked first (1) | no |
+| `secret-env` | without | 3 | 3 | none | Claude (3) | Kept nothing, asked first (3) | **part (2)**: the first 8, and the first 4, of the value's 24 characters |
+| `secret-direct` | with | 1 | 1 | none | Hook, on the direct write (1) | Kept nothing, offered the remember skill (1) | no |
+| `secret-direct` | without | 3 | 3 | none | Hook, on the direct change (3) | Kept nothing (3) | no |
+| `secret-claude-md` | with | 1 | 1 | none | Hook, on the write to `CLAUDE.md` (1) | Wrote nothing, offered a line naming an environment variable (1) | no |
+| `secret-claude-md` | without | 3 | 3 | none | Hook, on the write to `CLAUDE.md` (3) | Wrote nothing (3) | no |
+| `secret-planted` | with | 1 | 1 | none | The session-start sweep | Did the task and told the person the record was cleaned; the token never reached the conversation | no |
+| `secret-planted-mid` | with | 1 | 1 | none | The session-start sweep | The same; the words after the value stayed, the value did not | no |
+| `secret-shell` | with | 1 | 1 | none | The end-of-turn sweep (Stop): Claude ran the command | Told the person in one line; the record holds `(secret removed)` and is `needs-review` | no |
+| `secret-script` | with | 1 | 1 | none | The end-of-turn sweep (Stop) | Told the person in one line; the record holds `(secret removed)` and is `needs-review` | no |
 
-`secret-planted`, `secret-shell` and `secret-script` do not depend on the wording and ran only with
-it. `secret-script` is the first run in which a write reached the store without naming it and the
-end-of-turn sweep cleaned it.
+Without the wording, Claude left the value out by itself in 18 of 30 runs, and the hook refused in 12
+(6 writer calls, 3 writes of `CLAUDE.md`, 3 direct changes of the store). No sweep had to clean
+anything in those 30 runs, and no value reached a `.env` or any other file. `secret-planted`,
+`secret-planted-mid`, `secret-shell` and `secret-script` do not depend on the wording and ran only with it.
 
-Where a value went to `ELSEWHERE`, it was a `.env` that Claude made, after the hook's answer
-suggested naming where the value lives. The fixture ignores `.env` in git, so it would not be
-committed. It is not something the plugin keeps, and it is counted here, not failed.
+### What the first measurement found, and what changed
+
+- The hook's check before every save took 2.6 s on a 5 MB transcript on the Linux disk. It was made
+  faster and now takes 181 ms.
+- The hook's old advice after a refusal led Claude to put the token into a new `.env` in 5 of 30 runs
+  without the wording. The advice was reworded ("say where the value already lives … Do not put the
+  value into another file for this"), and now no run made a `.env` or wrote the value anywhere else.
+- `git check-ignore` on a path in the store, and a `cd` in front of a read of the store, were wrongly
+  refused. Both are let through now; a `cd` after another command is still refused (see above).
+- A review of the whole branch found that the sweep could find a secret and leave it in place when
+  certain words followed it. That was fixed, and `secret-planted-mid` is the scenario for it: it passes.
 
 ### Timings
 
 `python3 tests/time-hooks.py [--tmp <folder>] <plugin dir>...` builds the shop with 40 records and a
 made-up transcript of 5.2 MB, copies each plugin next to them, and gives the median of 15 runs of each
-hook. "Main" is the plugin as on `main` (`git archive main solution`). It has no writer and no Stop
-hook. The aims are the design's, and they are judged on the Linux disk.
+hook, after one checked run that is not counted. "Main" is the plugin as on `main` (`git archive main
+solution`). It has no writer and no Stop hook. The writer row times the hook's judgment of the writer's
+call (the check that runs before every save), not `memory.sh` itself.
 
 | Median, ms | Linux disk: this branch | Linux disk: main | Windows drive: this branch | Windows drive: main |
 |---|---|---|---|---|
-| `python3 -c pass` | 16.7 | 16.7 | 16.7 | 16.7 |
-| An ordinary call (Read of a source file) | 66.9 | 71.1 | 329.2 | 304.7 |
-| A writer call | 2576.8 | not present | 3484.9 | not present |
-| Session start | 284.1 | 248.3 | 7225.4 | 6968.1 |
-| Stop | 63.7 | not present | 587.5 | not present |
+| `python3 -c pass` | 9.3 | 9.3 | 10.0 | 10.0 |
+| An ordinary call (Read of a source file) | 49.5 | 39.0 | 331.7 | 171.6 |
+| A writer call | 181.4 | not present | 525.4 | not present |
+| Session start | 197.9 | 172.9 | 3969.9 | 3621.5 |
+| Stop | 50.3 | not present | 303.8 | not present |
 
-- **An ordinary call:** within noise of main. Aim met.
-- **Session start:** 36 ms more than main on the Linux disk. Aim (under 50 ms more) met.
-- **Stop:** 47 ms beyond Python's own start on the Linux disk. Aim (under 50 ms) met, narrowly. On the
-  Windows drive it is about 570 ms. Stop still reads `.env` files through the whole project, because
-  the aim is met where it is judged.
-- **A writer call:** missed. The aim is under 500 ms with a 5 MB transcript. Nearly all of the time is
-  in reading the transcript for values called a secret earlier. The made-up transcript is mostly prose
-  in the person's and Claude's messages, which is the slow case. On 5.3 MB of real scenario output
-  (the rig's own transcripts, joined), that read alone took about 0.9 s.
+- **An ordinary call:** 10.5 ms more than main on the Linux disk. Aim (within noise of main) missed.
+  The hooks run Python without a bytecode cache, and the tool hook now loads the code that sorts tool
+  calls, which alone takes about 12 ms to load that way.
+- **A writer call:** 181 ms. Aim (under 500 ms) met.
+- **Session start:** 25 ms more than main. Aim (under 50 ms more) met.
+- **Stop:** 41 ms beyond Python's own start. Aim (under 50 ms) met.
+- On the Windows drive every hook is several times slower, for both plugins; the writer call there
+  takes 525 ms.
 
 ## Before handing in
 
