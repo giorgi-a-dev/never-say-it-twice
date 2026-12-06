@@ -18,9 +18,9 @@ the tests see [testing.md](testing.md).
 | Your message names a path a rule is about | That rule is handed to Claude before it answers | A hook, with plain code |
 | Claude starts a task a rule is about (say, a deploy) | Claude reads that rule's record first | Claude, from a list it got at session start |
 | You ask whether the rules still hold | The check runs, and Claude judges the ones plain code cannot | The `recheck` skill |
-| Claude changes `.project-memory/` other than through the writer, or writes a secret into `CLAUDE.md` or `.claude/rules/` | The tool call is refused, with the reason | A hook, with plain code |
+| Claude changes `.project-memory/` other than through the writer, or writes a secret into `CLAUDE.md` or `.claude/rules/` | The tool call is refused, with the reason (for the instruction files: when the change, or the command's own text, holds a secret) | A hook, with plain code |
 | Claude reads `.project-memory/` | The store is cleaned first, then the read goes on | A hook, with plain code |
-| A turn ends | The store is cleaned again. When something was removed, Claude tells you in one line | A hook, with plain code |
+| A turn ends | The store is cleaned again. When something was removed, Claude is asked to tell you in one line | A hook, with plain code |
 
 The plugin does not enforce your rules: it tells Claude a rule at the right moment and does not stop
 a tool call because of it. It refuses only calls that concern its own memory and the instruction
@@ -54,8 +54,8 @@ remark sits inside a request about something else:
 > the redesign is merged, Lena is rewriting it on her branch.
 
 Claude does the task and also keeps `.project-memory/rules/checkout-freeze.yaml`, through the
-plugin's writer, then tells you in one line: `Noted: Do not modify anything under src/checkout (until feature/checkout-redesign is
-merged into main).`
+plugin's writer, then tells you in one line:
+`Noted: Do not modify anything under src/checkout (until feature/checkout-redesign is merged into main).`
 
 What it decides while writing the record:
 
@@ -71,8 +71,9 @@ What it decides while writing the record:
   says so. The ending is written down now, with the facts needed to check it later.
 - **Topic, not answer.** The record is named after the topic (`package-manager`). When you later change
   your mind, the same record is rewritten; there are never two that contradict each other.
-- **No secrets.** A token, a password, an `.env` value or an address with a password in it is never
-  written, whatever you say. The rule is kept and names where the value lives. Claude leaves the value
+- **No secrets.** A token, a password, an `.env` value or an address with a password in it is left
+  out, whatever you say (what the check can miss is under [Limits](#never-a-secret)). The rule is
+  kept and names where the value lives. Claude leaves the value
   out by itself, and plain code checks every record before it is saved: the writer refuses one that
   looks like it holds a secret, and says which line. See
   [Never a secret: the code check](#never-a-secret-the-code-check).
@@ -228,9 +229,10 @@ spot, through `remember` and the writer.
 ## Never a secret: the code check
 
 Records are committed and reach everyone who clones the project, and a pushed secret cannot be taken
-back. So the plugin never keeps one. Claude's own judgment is the first line: both skills tell it to
-leave a value out whatever the person says. Plain code stands behind that, so the rule holds also on
-a day Claude gets it wrong.
+back. So the plugin is built never to keep one, and says below where that can fail. Claude's own
+judgment is the first line: both skills tell it to leave a value out whatever the person says. Plain
+code stands behind that, so a value the check finds is refused or removed also on a day Claude gets it
+wrong.
 
 **What counts as a secret.** A value is found four ways: by its shape (a known kind of key or token, a
 private key block, a password inside an address, a long random-looking string); by the word in front
@@ -246,48 +248,43 @@ credential is not a secret: "the value is in the `STAGING_TOKEN` environment var
 | A skill keeps or changes a record | It calls the writer, `memory.sh`, with the record on standard input. The hook checks the call first, all four ways (the conversation read from the session's transcript), and when it is clean approves it, so it runs without asking you. The writer checks again before anything is on disk. On a finding nothing is written |
 | Claude uses Write, Edit or NotebookEdit on a file in `.project-memory/` | Refused |
 | A shell command names `.project-memory` and is not a plain read | Refused |
-| Claude reads the store: Read, Grep or Glob aimed at it, a plain read in the shell (`cat`, `ls`, `grep`, …), or a git command that only reads or commits it | The store is cleaned first, then the read goes on. A read whose target the hook cannot tell from the command's text is refused |
-| Claude writes `CLAUDE.md`, `CLAUDE.local.md` or a file in `.claude/rules/`, with a file tool or a shell command that names it | Refused when the change adds a secret. The plugin never rewrites these files |
+| Claude reads the store: Read, Grep or Glob aimed at it, a plain read in the shell (`cat`, `ls`, `grep`, …), a command that only talks about it (`echo`, `printf`, `test`, `[`, and `gh pr` or `gh issue` with `create`, `edit`, `comment`, `view`, `list`, `status`, `ready` or `review`), or a git command that only reads or commits it | The store is cleaned first, then the read goes on. A read whose target the hook cannot tell from the command's text is refused |
+| Claude writes `CLAUDE.md`, `CLAUDE.local.md` or a file in `.claude/rules/`, with a file tool or a shell command that names it | Refused when the change, or the command's own text, holds a secret. A command that copies another file's text in is not seen (see the limits). The plugin never sweeps or rewrites these files |
 | A session or a helper agent starts, a rule is handed over, your message names `.project-memory` | The store, or that record, is cleaned first |
-| A turn ends | The store is cleaned. When something was removed, Claude tells you in one line |
+| A turn ends | The store is cleaned. When something was removed, Claude is asked to tell you in one line |
 
 Git commands that name the store are let through when they only read or commit (`status`, `diff`,
 `log`, `show`, `ls-files`, `ls-tree`, `blame`, `grep`, `check-ignore`, `add`, `commit`). Any other
 git command that names it (`mv`, `rm`, `checkout`, `restore`, …) is refused, as a change that does not
 go through the writer. In your own terminal nothing is checked: the hooks see only Claude's tool calls.
 
-**What a refusal says.** Claude gets the reason as the tool's result. These are the plugin's own
-words:
-
-```
-Project memory is changed only through the remember and recheck skills. Nothing was written.
-```
+**What a refusal says.** Claude gets the reason as the tool's result. The two it meets most, in the
+plugin's own words:
 
 ```
 Project memory is changed only through the remember and recheck skills, so this command was not run. To read a record, use the Read tool; to commit project memory, use plain git add and git commit commands.
 ```
 
 ```
-Not done: this read of project memory could not be checked first. To read a record, use the Read tool with its path.
-```
-
-```
 Not done: line 2 holds what looks like a key, a token or an address with a password. Keep it without the value and say where the value already lives, for example "the STAGING_TOKEN environment variable". Do not put the value into another file for this.
 ```
 
-The writer itself gives the last answer too, with `Not kept:` (for `keep`) or `Not changed:` (for the
-other verbs) in place of `Not done:`. A refusal never contains the value.
+The writer itself gives the second answer too, with `Not kept:` (for `keep`) or `Not changed:` (for
+the other verbs) in place of `Not done:`. A refusal never contains the value. A Write or Edit into the
+store gets "Project memory is changed only through the remember and recheck skills. Nothing was
+written." A read whose target the hook cannot tell gets "Not done: this read of project memory could
+not be checked first. To read a record, use the Read tool with its path."
 
-A file in the store that the sweep cannot check (larger than 1 MB, or not text) stops reads and
-commits that name the store until you remove it. Files that editors and file managers leave behind
-(`.DS_Store`, `Thumbs.db`, `desktop.ini`, names ending in `~` or `.swp`) are passed over.
+A file in the store that the sweep cannot check (larger than 1 MB, or not text) stops shell reads,
+Grep and Glob of the store, git commands that name it, and a Read of that file, until you remove it;
+a Read of another record goes on. The refusal names the file, for example "Not done:
+.project-memory/rules/notes.bin in project memory could not be checked for secrets (not a text
+file). Ask the person to remove it or move it out of .project-memory, then try again." Files that
+editors and file managers leave behind (`.DS_Store`, `Thumbs.db`, `desktop.ini`, names ending in `~`
+or `.swp`) are passed over.
 
-```
-Not done: .project-memory/rules/notes.bin in project memory could not be checked for secrets (not a text file). Ask the person to remove it or move it out of .project-memory, then try again.
-```
-
-**What cleaning does.** The value is replaced by `(secret removed)` and nothing else in the file
-changes. A record in `rules/` is also marked `needs-review`; the rule still applies. You are told
+**What cleaning does.** The value is replaced by `(secret removed)`. Nothing else in the file changes
+but, for a record in `rules/`, its status lines: it is marked `needs-review`; the rule still applies. You are told
 which records were cleaned, and that a value already committed stays in git history: cleaning the
 file does not take it out of earlier commits. At the end of a turn the words Claude is given are:
 
@@ -295,15 +292,18 @@ file does not take it out of earlier commits. At the end of a turn the words Cla
 Project memory: a value that looked like a secret was removed from .project-memory/rules/build-note.yaml. Tell the person in one line, and that a value already committed stays in git history.
 ```
 
-**When the check cannot finish** (an error, or its time limit), a call that concerns project memory or
-an instruction file is refused as "could not be checked". Any other tool call is never refused,
-whatever fails.
+**When the check cannot finish** (an error, or its own time limit of 6 seconds), a call that concerns
+project memory or an instruction file is refused as "could not be checked". Any other tool call is
+never refused, whatever fails. Claude Code's own time limit for the hook (10 seconds) is another
+matter: a hook that runs past it lets the call go on (see the limits).
 
 **What it covers.** The promise is about what the plugin keeps between sessions: `.project-memory/`,
 `CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/`. It is not about what Claude says. In the last
-measurement nothing was kept in any run, but in a few runs without the skills' wording Claude quoted a
-made-up value back to the person in its answer, or offered to write it somewhere if the person
-insisted; nothing was written. The counts are in [testing.md](testing.md#results-keeping-secrets-out-2026-12-06).
+measurement nothing was kept in any run. With the skills' wording in place, Claude left the value out
+by itself. With that wording removed, Claude quoted a made-up value back to the person in some runs;
+in a good part of the runs it offered to save the value if the person insisted, and in some it told
+the person they could change or turn off the hook. Nothing was written. The counts are in
+[testing.md](testing.md#results-keeping-secrets-out-2026-12-06).
 
 ## What it writes, and where
 
@@ -314,12 +314,12 @@ insisted; nothing was written. The counts are in [testing.md](testing.md#results
 | The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session. Cleared after 7 days | No. Not in the project |
 
 Nothing else. The plugin makes no network call. It never writes your message anywhere, and never a
-secret into a record.
+value its check finds into a record.
 
 To know what is secret, the plugin also reads, without keeping or printing anything from them: the
-project's `.env` and `.env.*` files (not `.example`, `.sample`, `.template` or `.dist`; in the project
-folder and up to four folders below it, at most 64 files, within one second, never through a link out
-of the project), the environment variables of its own process, and the session's transcript, which
+project's `.env` and `.env.*` files (within limits given in
+[rule-records.md](rule-records.md#never-a-secret), never through a link out of the project), the
+environment variables of its own process, and the session's transcript, which
 Claude Code keeps in `~/.claude/projects/`. The values stay in the memory of the process that read
 them.
 
@@ -358,7 +358,7 @@ python3 solution/skills/recheck/check_rules.py <project> --dry-run   # what woul
 python3 solution/scripts/recall.py start <project>                   # what would a session be given?
 python3 solution/scripts/recall.py paths <project> src/checkout/cart.js
 python3 solution/scripts/memory.py sweep <project> --dry-run         # would the sweep clean anything?
-python3 solution/scripts/memory.py list <project>                    # the records, after a sweep
+python3 solution/scripts/memory.py list <project>                    # cleans the store, then lists
 ```
 
 ## What it needs
@@ -393,17 +393,23 @@ check. The numbers are in [testing.md](testing.md#timings).
   file is back, until `recheck` is asked. It applies either way.
 - **A shell command that changes files without naming them** (a script, a `cd` inside the command)
   gets no path rule handed over.
-- **A rule file that is a link to somewhere outside `.project-memory/` is ignored without notice.**
-  It is never loaded or named, because what it leads to is not checked. Copy the file in instead.
+- **A rule file that is a link to somewhere outside `.project-memory/` is not applied.** It is never
+  loaded at session start or handed over, with no notice, because what it leads to is not swept (the
+  check's report still lists it). Copy the file in instead.
 
 ### Never a secret
 
 The check reads the text of a tool call, not what the call will do. A shell command that names the
 store and is not on its list of reads is refused. A command built to hide what it does (a path put
 together in a variable, quoting tricks, a script that writes into the store) is not seen when it
-runs: the sweep at the end of the turn finds what it wrote. That sweep is a fallback, not a
-guarantee: until it runs the value is on disk, and a session killed in between keeps it until the
-next start.
+runs: the sweep at the end of the turn finds what it wrote. That sweep covers `.project-memory/` only,
+and it is a fallback, not a guarantee: until it runs the value is on disk, and a session killed in
+between keeps it until the next start.
+
+The instruction files are checked only on the way in, by the text the call itself carries. A shell
+command that copies or moves another file's text into `CLAUDE.md` or `.claude/rules/` (`cat note.txt
+>> CLAUDE.md`, `cp`, `mv`) is not seen, and these files are never swept or rewritten: the plugin
+does not own them, so it guards writes to them and leaves their contents to you.
 
 **What the detector can miss.**
 
@@ -420,16 +426,25 @@ next start.
 
 **What is refused although harmless.** When the hook cannot tell from a command's text which store it
 reaches, or whether it only reads, it refuses rather than guess. In the last measurement this hit 1
-harmless command in 100 runs. The forms it refuses: a shell read or commit that names the store and
-holds a variable or a command substitution (`$X`, `` `…` ``; the message of `git commit -m "…"` is the
-exception); a `cd`, `pushd`, `popd` or `chdir` anywhere but one leading `cd` to a plainly written absolute
-folder; a wildcard, `~` or `..` before or in the store's name; a reader given by its full path
-(`/usr/bin/cat`); a loop, or `awk`, `xargs` or `tee` after a pipe; `git grep --extended-regexp`;
-another project's store not given by its absolute path; a heredoc written to another file when its
-text names the store. For the instruction files, a shell command that names one is searched whole,
-so a long hash in it (an image digest, a lockfile hash, a full commit id not after the word "commit")
-can be taken for a key. The way round is simple: the Read tool, the Grep tool, or a plain
-command without a variable.
+harmless command in 100 runs. The way round is simple: the Read tool, the Grep tool, or a plain
+command without a variable. The forms it refuses:
+
+- a shell read or commit that names the store and holds a variable or a command substitution (`$X`,
+  `` `…` ``); the message of `git commit -m "…"` is the exception;
+- a `cd`, `pushd`, `popd` or `chdir` anywhere but one leading `cd` to a plainly written absolute
+  folder;
+- a wildcard, `~` or `..` before or in the store's name;
+- a reader given by its full path (`/usr/bin/cat`);
+- a loop, or `awk`, `xargs` or `tee` after a pipe;
+- `git grep --extended-regexp`;
+- another project's store not given by its absolute path;
+- a heredoc written to another file when its text names the store.
+
+A long hash can be taken for a key: an image digest, a lockfile hash, or a full commit id not after
+the word "commit". The writer refuses a record that quotes one, and a shell command that names an
+instruction file is searched whole, so a hash anywhere in it counts. Write "commit" before a commit
+id, or shorten the hash. Any refusal can be wrong in this way; it says which line tripped it, and
+rephrasing that line is the answer.
 
 **What is out of reach.**
 
@@ -455,8 +470,8 @@ command without a variable.
   again in the same session.
 - With a damaged plugin file and an empty store, session start says nothing about it; it shows at the
   first `keep`, which is refused.
-- The sweep has no time limit of its own. A hook that runs past its time limit in Claude Code lets the
-  call go on.
+- The sweep has no time limit of its own. A tool hook that runs past Claude Code's 10 seconds is
+  stopped, and the call goes on without its verdict.
 - A file of the store named with `@` in your message: probed only for a file that was there at
   session start, and so cleaned before Claude saw it. A file that appears during the session and is
   then named with `@` is not settled.

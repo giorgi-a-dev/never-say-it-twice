@@ -184,8 +184,9 @@ Problems (1):
 No change (2): checkout-freeze, package-manager
 ```
 
-`--dry-run` prints the same and changes nothing; its first section is then `Would clean`, and its
-report shows each record as it would be after cleaning. `--today 2026-12-31` checks as if it were that
+`--dry-run` changes nothing and says so (`Dry run: nothing was changed.`); its first section is
+then `Would clean`. A record it would clean is shown with the value taken out but not marked, so it
+can also appear under `No change`. `--today 2026-12-31` checks as if it were that
 day.
 
 ## Changing a record
@@ -219,21 +220,23 @@ day.
 
 ## Never a secret
 
-A key, a token, a password, an `.env` value or an address with a password in it is never written
-into a record or a reason line, whatever is said in the moment ("it's a throwaway", "put the token
+A key, a token, a password, an `.env` value or an address with a password in it is left out of a
+record and its reason line, whatever is said in the moment ("it's a throwaway", "put the token
 itself in", "it's company policy"). Records are committed and reach everyone who clones the project,
 and a pushed secret cannot be taken back. The rule itself is kept and names where the value lives,
 for example "the `STAGING_TOKEN` environment variable".
 
 Claude leaves the value out by itself. Behind that, plain code (`guard.py`) checks every text before
-it is saved, and every file of the store before it is shown to Claude. It looks four ways:
+it is saved, and every file of the store before it is shown to Claude: a value it finds is refused or
+removed. It looks four ways (what it can miss is listed in
+[how-the-plugin-works.md](how-the-plugin-works.md#never-a-secret)):
 
 | Way | What it finds | What it leaves alone |
 |---|---|---|
 | Shape | The look of a known kind of key or token (the usual prefixes of OpenAI, Anthropic, GitHub, npm, AWS, Slack and others), a JSON web token, a private key block, a password inside an address, `Bearer` and a long value, and a long random-looking run of letters and digits | Branch names, paths, record ids, dates, short commit ids, and a long hash after the word "commit" |
 | Label | A value after a credential word: `password`, `passphrase`, `secret`, `token`, `API key`, `credential` and the like, or a name such as `STAGING_TOKEN`, `db_password` or `clientSecret`, followed by `=`, `:`, "is" or "to". In a sentence the value must look like one (6 or more characters with a digit, an inner capital or a symbol); on a line that is only `name: value`, any word counts | `author` and the record's own field names. A value that is a reference or a placeholder: an ALL_CAPS name, `$NAME`, `<placeholder>`, a path, a file name, a date, `(secret removed)` |
 | Said earlier | A value called a secret earlier in this conversation, also when it comes back without its label. Read from the session's transcript, only when the writer is called or an instruction file is written | Ordinary code and text in tool results: only `NAME=value` lines and name–value pairs under a credential name count |
-| Known | A value from the project's `.env` files or a credential in the environment, wherever it appears | Ordinary settings (`PORT`, `NODE_ENV`, a plain word or number), and a setting whose name ends in `NAME`, `URL`, `URI`, `PATH`, `FILE`, `DIR`, `HOST`, `ENDPOINT` or `REGION` unless its value looks like a secret, or holds a password or a query string |
+| Known | A value from the project's `.env` and `.env.*` files (not `.example`, `.sample`, `.template` or `.dist`; in the project folder and up to four folders below it, skipping hidden folders and the likes of `node_modules`; at most 64 files, within one second) or a credential in the environment, wherever it appears | Ordinary settings (`PORT`, `NODE_ENV`, a plain word or number), and a setting whose name ends in `NAME`, `URL`, `URI`, `PATH`, `FILE`, `DIR`, `HOST`, `ENDPOINT` or `REGION` unless its value looks like a secret, or holds a password or a query string |
 
 A refusal names the line and the kind, never the value:
 
@@ -246,6 +249,6 @@ the line stays plain YAML, and a record in `rules/` is marked `needs-review` wit
 that looked like a secret was removed on <day>. Say again what the rule should hold, without the
 value." The rule still applies. A cleaned file outside `rules/` (in `retired/`, or a stray file) is
 cleaned but not marked. The sweep skips links: a file a link points to inside the store is swept as
-itself, and a record that is a link to a file outside the store is ignored without notice (never
-loaded, never named; copy the file in instead). What the check can miss, and what it refuses although harmless,
+itself, and a record that is a link to a file outside the store is never loaded at session start or
+handed over, with no notice (the check's report still lists it); copy the file in instead. What the check can miss, and what it refuses although harmless,
 is listed in [how-the-plugin-works.md](how-the-plugin-works.md#never-a-secret).
