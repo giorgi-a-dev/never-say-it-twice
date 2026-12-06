@@ -348,6 +348,9 @@ class GateTest(unittest.TestCase):
             ('git log -m "$(echo --output=x)" -- .project-memory', "direct"),
             ('git commit -m "$(echo a)" "$(echo --output=x)" .project-memory', "direct"),
             ('git commit -m "$(echo Keep it)" .project-memory', "read"),
+            ("cat `echo /other`/.project-memory/rules/st.yaml", "read"),  # the hook refuses: it cannot resolve it
+            ("cat $(echo /other)/.project-memory/rules/st.yaml", "read"),
+            (CAT + "sort `echo --output=x`", "direct"),
             # Review round 1: an option before cd's folder
             ("cd -P mem && touch a", "direct"),
         ]

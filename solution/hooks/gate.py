@@ -473,11 +473,17 @@ def expands(part, message=False):
     substitution, or a backtick) outside single quotes: what such a word means, an option perhaps,
     cannot be told from the text. "foo$" and '$p' expand nothing. With message (git commit), a double-quoted
     word right after -m, or a --message="…" word, is a commit message whatever it expands to: the
-    git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a part of its own."""
-    raw = part.split()
+    git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a part of its own.
+    A word that names the store is left to the hook, which refuses a read whose store it cannot
+    resolve from the text."""
+    # A simple substitution counts as one word with the text around it, so `echo /x`/.project-memory
+    # is one word that names the store.
+    raw = re.sub(r"`[^`]*`|\$\([^()]*\)", "$(x)", part).split()
     for number, word in enumerate(raw):
         if message and ((number > 0 and raw[number - 1] == "-m" and word.startswith('"'))
                         or word.startswith('--message="')):
+            continue
+        if names_store(word):  # a store path built with $: the hook refuses a read it cannot resolve
             continue
         if EXPANSION.search(re.sub(r"'[^']*'", "", word)):
             return True
