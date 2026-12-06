@@ -19,6 +19,7 @@ from test_check_rules import ENV, REPO, Shop, freeze
 sys.path.insert(0, str(REPO / "solution" / "scripts"))
 import recall  # noqa: E402
 from check_rules import Outcome  # noqa: E402
+from memory import Cleaned  # noqa: E402
 
 SCRIPT = REPO / "solution" / "scripts" / "recall.py"
 TASKS = "Available task-specific rules (read the record before you start a task like these):"
@@ -244,6 +245,49 @@ class RecallTest(unittest.TestCase):
             self.assertIn("ui-rule", only_marked)
             self.assertNotIn("Begin your", only_marked)
             self.assertNotIn("Retired", only_marked)
+
+    def test_changes_text_lists_what_was_cleaned(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        cleaned = [Cleaned(".project-memory/rules/a.yaml", (2,), ""),
+                   Cleaned(".project-memory/retired/b.yaml", (3, 4), ""),
+                   Cleaned(".project-memory/rules/c.yaml", (), "not a text file")]
+        lines = {
+            "a": "- .project-memory/rules/a.yaml: a value that looked like a secret was removed. "
+                 "The rule is marked needs-review and still applies.",
+            "b": "- .project-memory/retired/b.yaml: a value that looked like a secret was removed.",
+            "c": "- .project-memory/rules/c.yaml could not be checked and is not shown: not a text file",
+        }
+        tell = "Tell the person which records were cleaned, and that a value already committed stays in git history."
+        flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
+        for resumed, heading in ((False, "Since the last session:"), (True, "Since this session began:")):
+            text = recall.changes_text([flagged], resumed=resumed, cleaned=cleaned)
+            self.assertEqual(text.splitlines()[:4], [heading, lines["a"], lines["b"], lines["c"]])
+            self.assertIn("- ui-rule is in doubt", text)
+            self.assertEqual(text.splitlines()[-1], tell)
+            self.assertEqual(text.count(heading), 1)
+        # Only a file that could not be checked: it is named, and there is nothing to tell about cleaning.
+        text = recall.changes_text([], cleaned=cleaned[2:])
+        self.assertEqual(text, "Since the last session:\n" + lines["c"])
+        self.assertEqual(recall.changes_text([Outcome("fine", "a", "A.", "", [])], cleaned=[]), "")
+
+        # Under the cap, what was cleaned and the lines to tell are kept ahead of the other changes.
+        many = [Outcome("retired", "rule-%03d" % number, "I" * 200, "W" * 100, []) for number in range(150)]
+        text = recall.changes_text(many, cleaned=cleaned[:1])
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertEqual(text.splitlines()[1], lines["a"])
+        self.assertEqual(text.splitlines()[-1], tell)
+        self.assertIn("more changes", text)
+
+        # recall.py start --check sweeps the store first and says what it cleaned.
+        shop = Shop(self)
+        shop.keep("a", rule("a", instruction="Send the header Authorization: token %s to staging." % token))
+        done = subprocess.run([sys.executable, str(SCRIPT), "start", str(shop.dir), "--check", "--today", "2026-12-05"],
+                              env=ENV, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn(token, (shop.dir / ".project-memory" / "rules" / "a.yaml").read_text())
+        self.assertIn(lines["a"], under(done.stdout, "Since the last session:"))
+        self.assertIn(tell, under(done.stdout, "Since the last session:"))
 
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]

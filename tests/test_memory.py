@@ -576,6 +576,50 @@ class MemoryTest(unittest.TestCase):
                                         "a value that looked like a secret was removed (line 1, 2).\n")
         self.assertEqual(call("sweep"), "")
 
+    def test_facts_prints_cleaned_records(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        shop.keep("package-manager", record())
+
+        def call(env=None):
+            done = subprocess.run([SH, str(facts), str(shop.dir / "src")], capture_output=True, cwd=str(shop.tmp),
+                                  env=dict(BASE_ENV, **(env or {})))
+            out = done.stdout.decode("utf-8")
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""), out)
+            self.assertNotIn(TOKEN, out)
+            return out
+
+        out = call()
+        self.assertIn("Project folder: %s\n" % shop.dir.resolve(), out)
+        self.assertIn("Main branch: main\n", out)
+        cleaned = (shop.rules / "checkout-freeze.yaml").read_text()
+        self.assertNotIn(TOKEN, cleaned)
+        self.assertTrue(out.endswith("".join([
+            "Records already kept:\n",
+            "--- .project-memory/rules/checkout-freeze.yaml\n", cleaned,
+            "--- .project-memory/rules/package-manager.yaml\n", record()])), out)
+
+        # Without python3 no record is shown, and the facts around them still are.
+        shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))
+        tools = shop.tmp / "bin"
+        tools.mkdir()
+        for tool in ("sh", "git", "date", "sed", "tr", "dirname", "id"):
+            (tools / tool).symlink_to(os.path.realpath(shutil.which(tool)))
+        out = call({"PATH": str(tools)})
+        self.assertTrue(out.endswith("Records already kept:\n(the kept records are not shown: "
+                                     "Python 3 was not found, so they could not be checked)\n"), out)
+        self.assertIn("Main branch: main\n", out)
+        self.assertNotIn("Use pnpm", out)
+
+        # A python3 that fails: no record text, and still exit 0.
+        (tools / "python3").write_text("#!/bin/sh\necho 'instruction: Use pnpm, never npm.'\nexit 1\n")
+        (tools / "python3").chmod(0o755)
+        out = call({"PATH": str(tools)})
+        self.assertTrue(out.endswith("Records already kept:\n(the kept records are not shown: "
+                                     "they could not be checked)\n"), out)
+        self.assertNotIn("Use pnpm", out)
+
     # --- calls that go wrong ------------------------------------------------------------------
 
     def test_never_a_traceback_never_exit_2(self):

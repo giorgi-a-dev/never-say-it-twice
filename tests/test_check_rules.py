@@ -7,8 +7,10 @@ Each test builds the throwaway shop project from make-fixture.sh, puts records i
 .project-memory/, changes the project the way the test name says, runs the script as a
 separate process and looks at what it left on disk and what it printed. No model is involved.
 """
+import contextlib
 import datetime
 import importlib.util
+import io
 import os
 import pathlib
 import re
@@ -29,6 +31,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "solution" / "skills" / "recheck" / "check_rules.py"
 FIXTURE = REPO / "tests" / "make-fixture.sh"
 TODAY = "2026-12-05"
+TOKEN = "gh" + "p_" + "x7Qm" * 9  # a made-up token, built from pieces so that no file holds it whole
 
 # Nothing from the machine's own git setup (signing, hooks, default branch) reaches the tests.
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
@@ -670,6 +673,71 @@ class CheckRulesTest(unittest.TestCase):
         self.assertIn("- payments-freeze", section(done.stdout, "Problems"))
         self.assertEqual(section(done.stdout, "Retired"), "")
 
+    # --- A record that holds a secret ---
+
+    def dirty(self, shop):
+        """A rule whose date has passed, with a made-up token in its reason and its instruction."""
+        text = freeze("payments-freeze", "type: date\ndate: 2026-12-01").replace(
+            "Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN).replace(
+            "under src/checkout.", "under src/checkout (token %s)." % TOKEN)
+        return shop.keep("payments-freeze", text), text
+
+    def test_the_report_cleans_first(self):
+        shop = Shop(self)
+        path, _ = self.dirty(shop)
+        done = shop.check()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertEqual(section(done.stdout, "Cleaned"), "\n".join([
+            "Cleaned (1):",
+            "- .project-memory/rules/payments-freeze.yaml: a value that looked like a secret was removed. "
+            "The rule is marked needs-review and still applies."]))
+        self.assertFalse(path.exists())
+        retired = (shop.retired / "payments-freeze.yaml").read_text()
+        self.assertNotIn(TOKEN, retired)
+        self.assertIn("Lena (token (secret removed)) is rewriting", retired)
+        self.assertIn("status: retired\nretired: %s\n" % TODAY, retired)
+        self.assertIn("- payments-freeze", section(done.stdout, "Retired"))
+
+    def test_the_report_cleans_first_dry_run(self):
+        shop = Shop(self)
+        path, text = self.dirty(shop)
+        done = shop.check("--dry-run")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertEqual(path.read_text(), text)
+        self.assertFalse(shop.retired.exists())
+        self.assertEqual(section(done.stdout, "Cleaned"), "")
+        self.assertIn("- .project-memory/rules/payments-freeze.yaml: a value that looked like a secret was removed.",
+                      section(done.stdout, "Would clean (1):"))
+        self.assertIn("rule: Do not modify anything under src/checkout (token (secret removed)).",
+                      section(done.stdout, "Would retire"))
+
+    def test_a_refused_change_is_a_problem_not_a_crash(self):
+        # Without the sweep the token is still there when the check retires the rule, and the writer refuses.
+        shop = Shop(self)
+        path, text = self.dirty(shop)
+        spec = importlib.util.spec_from_file_location("check_rules", SCRIPT)
+        check_rules = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check_rules)
+        sys.path.insert(0, str(REPO / "solution" / "scripts"))
+        import memory
+        out = io.StringIO()
+        arguments = ["check_rules.py", str(shop.dir), "--today", TODAY]
+        with unittest.mock.patch.object(memory, "sweep", lambda *args, **kwargs: []), \
+                unittest.mock.patch.object(sys, "argv", arguments), contextlib.redirect_stdout(out):
+            self.assertEqual(check_rules.main(), 0)
+        report = out.getvalue()
+        self.assertEqual(path.read_text(), text)
+        self.assertFalse(shop.retired.exists() and any(shop.retired.iterdir()))
+        problems = section(report, "Problems")
+        self.assertIn("- payments-freeze (.project-memory/rules/payments-freeze.yaml)", problems)
+        self.assertIn("  why: line 2 holds what looks like a key, a token or an address with a password. "
+                      "Name where the value lives instead", problems)
+        self.assertNotIn("Refused", report)
+        self.assertNotIn(TOKEN, report)
+        self.assertEqual(section(report, "Retired"), "")
+
     def test_wrong_call_fails_with_1_and_changes_nothing(self):
         # Never 2: in a Claude Code hook, exit code 2 blocks the action the hook is attached to.
         shop = Shop(self)
@@ -793,7 +861,9 @@ class CheckAllTest(unittest.TestCase):
     def test_check_all_checks_until_its_deadline(self):
         shop = self.three_rules()
         clock = iter([0, 0, 100, 100, 100])
-        with unittest.mock.patch.object(self.check_rules.time, "monotonic", lambda: next(clock)):
+        # Only the check's own clock: the writer's guard keeps the real one for its walk of .env files.
+        own = unittest.mock.Mock(monotonic=lambda: next(clock))
+        with unittest.mock.patch.object(self.check_rules, "time", own):
             out = self.check_rules.check_all(shop.dir, self.TODAY, deadline=50)
         self.assertEqual([o.group for o in out], ["fine", "retired", "unchecked"])
 
