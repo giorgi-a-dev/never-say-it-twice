@@ -353,6 +353,11 @@ def prose(number, sentences=6):
                     for i in range(sentences))
 
 
+# Ordinary words that hold a credential word's letters: "pass" in passed, "key" in keyboard.
+ORDINARY = ("The test passed, so the author of the authorization module used a keyboard shortcut to "
+            "bypass the monkey patch; the tokenize step is incredible and the helper stays private.")
+
+
 def value(number):
     """A made-up value that looks like a secret, different for each number."""
     return "q%03d" % number + "Xz" + "7m"
@@ -402,14 +407,20 @@ def entry(kind, content):
     return json.dumps({"type": kind, "message": {"role": kind, "content": content}})
 
 
-def generated_transcript(path, messages, sprinkle_every):
+def generated_transcript(path, messages, sprinkle_every, ordinary=False):
     """A transcript of prose like the one tests/time-hooks.py builds, with a value given in one form
-    or another every sprinkle_every messages (never when it is None). Returns the values a reader must find."""
+    or another every sprinkle_every messages (never when it is None). With ordinary, every other
+    message is twelve lines that each end in the ORDINARY sentence, the ones between are one line of
+    prose, and a tool result holds only the first line. Returns the values a reader must find."""
     want, number = set(), 0
     with open(str(path), "w") as handle:
         for message in range(messages):
             body = prose(message)
-            text, result = body, body + "\n" + "\n".join("SETTING_%d=%d" % (i, message + i) for i in range(5))
+            if ordinary:
+                body = ("\n".join(prose(message + i, 1) + " " + ORDINARY for i in range(12))
+                        if message % 2 == 0 else prose(message, 1))
+            short = body.split("\n")[0] if ordinary else body
+            text, result = body, short + "\n" + "\n".join("SETTING_%d=%d" % (i, message + i) for i in range(5))
             if sprinkle_every and message % sprinkle_every == 0:
                 number += 1
                 forms = TEXT_FORMS + RESULT_FORMS + NO_LABEL_FORMS
@@ -470,9 +481,9 @@ class SaidValuesSameResultTest(unittest.TestCase):
             self.assertEqual(guard.said_values(str(path)), frozenset(want))
 
     def test_a_long_transcript_gives_the_same_values(self):
-        # The values below are what said_values returned before the quick test was added
-        # (109 values: every labelled form above, sprinkled through prose). If the quick test let a
-        # labelled value through unread, one of them would be missing here.
+        # generated_transcript returns the values it gave under a label: 109 of them, every labelled
+        # form above sprinkled through prose. said_values must find exactly those; if the quick test
+        # let a labelled value go unread, one of them would be missing here.
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder, "t.jsonl")
             want = generated_transcript(path, 3600, 25)
@@ -488,29 +499,85 @@ class SaidValuesSameResultTest(unittest.TestCase):
             self.assertEqual(guard.said_values(str(path)), frozenset())
             self.assertLess(time.monotonic() - began, 2.0)
 
+    def test_a_long_transcript_with_ordinary_words_is_read_quickly(self):
+        # passed, author, keyboard and the like hold the letters of a credential word; they must not
+        # send every message to the slow work.
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder, "t.jsonl")
+            generated_transcript(path, 1300, None, ordinary=True)
+            self.assertGreater(path.stat().st_size, 5000000)
+            began = time.monotonic()
+            self.assertEqual(guard.said_values(str(path)), frozenset())
+            self.assertLess(time.monotonic() - began, 2.0)
+
 
 class QuickTestTest(unittest.TestCase):
     def test_every_name_a_label_is_let_through(self):
         # _is_label is the gate of every finding of labelled and of the tool result forms: every
-        # name it accepts, in any spelling, must pass the quick test.
+        # name it accepts, in any spelling, must pass the quick test, wherever it stands as a word.
         words = sorted(guard._LABEL_WORDS | {part.lower() for part in guard._NAME_PARTS})
         spellings = []
         for word in words:
             for sep in ("", " ", "_", "-"):
                 spread = sep.join(word)
-                for name in (spread, spread.upper(), spread.title(), word + "s", "staging_" + word,
-                             "STAGING_" + word.upper(), "client" + word.title(), word.replace("k", "K")):
+                for name in (spread, spread.upper(), spread.title(), word + "s", spread + sep + "s",
+                             spread.upper() + sep + "S", "staging_" + word, "STAGING_" + word.upper(),
+                             "client" + word.title(), "db2" + word.title(), word + "Id", word + "_id",
+                             word.upper() + "_2", "_" + word + "_", "-" + spread + "-",
+                             word.title() + "Hash", word.replace("k", "K"), word.replace("i", "İ")):
                     spellings.append(name)
+        spellings += ["api key", "API-Key", "secret key", "Access-KEY", "private key"]
         accepted = [name for name in spellings if guard._is_label(name)]
-        self.assertGreater(len(accepted), 200)
+        self.assertGreater(len(accepted), 500)
         for name in accepted:
-            with self.subTest(name=name):
-                self.assertTrue(guard._may_hold_label("a line with " + name + " in it"))
+            for text in ("a line with %s in it", "%s", '"%s": 1', "(%s)", "%s=1", "x\n  - %s: 1\n"):
+                with self.subTest(text=text % name):
+                    self.assertTrue(guard._may_hold_label(text % name))
 
     def test_text_with_no_credential_word_is_let_go(self):
         for text in (prose(1), "PORT=3000", "the value is x9Kq2mPz", ""):
             with self.subTest(text=text):
                 self.assertFalse(guard._may_hold_label(text))
+
+    def test_ordinary_words_are_let_go(self):
+        # A letter next to the part or word, or a lone part that is not in capitals, is no label.
+        for word in ("passed", "bypass", "compass", "author", "authorization", "keyboard", "monkey",
+                     "tokenize", "incredible", "private", "Private", "key", "pass", "auth", "OAuth2",
+                     "secretary", "passwordless"):
+            with self.subTest(word=word):
+                self.assertFalse(guard._may_hold_label(ORDINARY + " The " + word + " is here."))
+        for word in ("private_key", "PRIVATE", "privateKey", "private key", "tokens", "Passwords",
+                     "KEY", "authToken", "p_w_d"):
+            with self.subTest(word=word):
+                self.assertTrue(guard._may_hold_label(ORDINARY + " The " + word + " is here."))
+
+    def test_a_text_with_an_odd_character_is_read_everywhere(self):
+        # A dotted capital I makes the text longer in lower case, so offsets there are not offsets
+        # in the text: such a text is read as before, line by line and word by word.
+        for text in ("\u0130\u0130\u0130 the password is %s", "the \u0130 token is %s"):
+            with self.subTest(text=text):
+                self.assertEqual([found[0] for found in guard.labelled(text % value(1))], [value(1)])
+
+    def test_a_two_word_label_is_read_as_one(self):
+        # _LABEL takes a long s for an s and a dotless i for an i, so "\u017fecret KEY" is one name
+        # to it, which _is_label turns down: the KEY in it must not be read as a name by itself.
+        for text in ("\u017fecret KEY is %s", "the acce\u017f\u017f-KEY is %s", "the pr\u0131vate KEY is %s"):
+            with self.subTest(text=text):
+                self.assertEqual(guard.labelled(text % value(1)), [])
+        self.assertEqual([found[0] for found in guard.labelled("the API KEY is %s" % value(1))], [value(1)])
+
+    def test_the_odd_characters_are_all_there(self):
+        # Every character that lower() makes two characters, or an ASCII one though it is not one.
+        odd = [chr(number) for number in range(128, sys.maxunicode + 1)
+               if len(chr(number).lower()) != 1 or chr(number).lower() < "\x80"]
+        self.assertEqual(sorted(odd), sorted(guard._ODD))
+
+    def test_no_label_word_overlaps_itself(self):
+        # str.count, which the quick test uses, counts a word that overlaps itself too few times.
+        for word in guard._LABEL_WORDS:
+            for size in range(1, len(word)):
+                with self.subTest(word=word, size=size):
+                    self.assertNotEqual(word[:size], word[-size:])
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ Run: python3 tests/time-hooks.py solution
      python3 tests/time-hooks.py --tmp /some/disk solution /path/to/the/plugin/as/on/main
 
 It builds, in a new temp folder (under --tmp when given), the shop project of make-fixture.sh with
-40 records in .project-memory/rules/, a made-up transcript of about 5 MB, and a copy of each plugin
+40 records in .project-memory/rules/, a made-up transcript of about 5 MB (half its turns hold ordinary
+words such as passed and keyboard, which hold a credential word's letters), and a copy of each plugin
 (so that the plugin, the project and the transcript are all on the same disk). It then runs each
 hook the way Claude Code would, `sh <plugin>/hooks/run.sh <event>` with the hook's JSON on standard
 input and CLAUDE_PROJECT_DIR, CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA set, and prints the median
@@ -36,6 +37,10 @@ RUNS = 15
 TRANSCRIPT_BYTES = 5 * 1024 * 1024
 WORDS = ("the cart total is rounded once in checkout and the button keeps its default colour "
          "while the payment module calls the legacy api until the new one is ready").split()
+# Ordinary words that hold a credential word's letters ("pass" in passed, "key" in keyboard), as
+# real talk about code does: every other turn holds this sentence twice.
+ORDINARY = ("The test passed, so the author of the authorization module used a keyboard shortcut to "
+            "bypass the monkey patch; the tokenize step is incredible and the helper stays private.")
 
 
 def record(number):
@@ -74,11 +79,13 @@ def sentence(number):
 
 def make_transcript(path):
     """About 5 MB of JSON Lines: the person's messages, Claude's answers and tool calls, and tool
-    results with file text and NAME=value lines of ordinary settings."""
+    results with file text and NAME=value lines of ordinary settings. Every other turn's text holds
+    the ORDINARY sentence twice."""
     size, number = 0, 0
     with open(str(path), "w") as handle:
         while size < TRANSCRIPT_BYTES:
-            body = " ".join(sentence(number + i) for i in range(6))
+            body = " ".join(sentence(number + i) + (" " + ORDINARY if number % 2 == 0 and i % 3 == 0 else "")
+                            for i in range(6))
             settings = "\n".join("SETTING_%d=%d" % (i, number + i) for i in range(5))
             entries = [
                 {"type": "user", "message": {"role": "user", "content": "Please look at this: " + body}},

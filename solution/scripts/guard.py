@@ -175,34 +175,112 @@ def _is_label(name):
     return any(part in _NAME_PARTS for part in parts)
 
 
-# The quick test, which lets most ordinary text go without the slow work. A name _is_label
-# accepts either holds a name part, in some letter case, with nothing inside it (a part is never
-# split by "_" or by a capital), or is a label word once it is in lower case and its " ", "_" and
-# "-" are taken out. The test looks for both in the text the same way: in lower case, and for the
-# label words also with those three taken out. (lower() also makes a Kelvin sign a "k", as it does
-# for _is_label.) Text with neither holds no label, so nothing in it can be found by label.
+# The quick test, which lets most ordinary text go without the slow work. _spots finds the places
+# where a name _is_label accepts could stand. labelled reads only the lines that hold one, and puts
+# only the words over one to _is_label; _result_values reads only a text that holds one. Every word
+# and line left out would have been turned down by _is_label, so the result is the same.
+#
+# Why no name _is_label accepts is missed:
+#   - Every name labelled and _result_values put to _is_label stands on one line, as a whole word:
+#     no letter, digit or "_" stands just before or after it. Each form's pattern makes sure of that;
+#     in a sentence, a two-word label such as "API key" is one name. (A new form that takes a name
+#     from inside a word, or over two lines, must change _spots too.)
+#   - A text with a dotted capital I or a Kelvin sign is read everywhere, as if every place were a
+#     spot. In any other text, lower() makes each character one character, an ASCII one only when it
+#     was one, so an offset in the text in lower case is the same offset in the text.
+#   - A label word: _is_label accepts a name that, in lower case and without " ", "_" and "-", is a
+#     label word or one plus "s". The word's letters stand in the name in order, with only those three
+#     between them, and only those three before the first letter or after the last one (or after the
+#     "s"). So no letter or digit stands just before the first letter, nor just after the last one or
+#     after an "s" there: _word_at checks that. A word with nothing between its letters is a name part
+#     too, so the search for parts finds it. When the text without " ", "_" and "-" holds a word more
+#     often than the text does, the word stands spread out somewhere, and its _SPREAD pattern finds it.
+#   - A name part: _is_label accepts a name of ASCII letters, digits and "_" when one of its parts is
+#     a name part. A part starts at the start of the name, after "_", or at a capital after a small
+#     letter or a digit. It ends at the end of the name, before "_", or where a capital follows a small
+#     letter or digit. A name of one part counts only in capitals; a part with no letter, digit or "_"
+#     on either side is the whole name, so then it must be in capitals. _part_at checks all this.
+# So passed, bypass, author, keyboard, monkey, tokenize and incredible are let go: a letter stands
+# just next to the part or word in them. "private", "key" or "pass" alone in a sentence is let go
+# too: it would be a name of one part, not in capitals, and not a label word.
 def _shortest(words):
     """The words that hold no shorter one of them: where a longer one is, a shorter one is too."""
     return sorted(word for word in words if not any(other != word and other in word for other in words))
 
 
-_QUICK_PARTS = _shortest({part.lower() for part in _NAME_PARTS})
-_QUICK_WORDS = _shortest(_LABEL_WORDS)
+_ROOTS = _shortest({part.lower() for part in _NAME_PARTS})
+# Each name part in lower case, with a shortest part it holds: text without that one holds no
+# such part either.
+_PARTS = [(part, next(root for root in _ROOTS if root in part))
+          for part in sorted(part.lower() for part in _NAME_PARTS)]
 _SEPARATORS = str.maketrans("", "", " _-")
+_SPREAD = [(word, re.compile("[ _-]*".join(word))) for word in sorted(_LABEL_WORDS)]
+_ALNUM = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+_SMALL_OR_DIGIT = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+_CAPITALS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# The only characters lower() makes two characters, or an ASCII one: the dotted capital I, the
+# Kelvin sign. (A test checks this over every character.)
+_ODD = ("\u0130", "\u212a")
+
+
+def _part_at(text, start, end):
+    """True when text[start:end], a name part in some letter case, could be a part of a name."""
+    before = text[start - 1] if start else ""
+    after = text[end:end + 1]
+    edge_before = before not in _ALNUM and before != "_"
+    edge_after = after not in _ALNUM and after != "_"
+    if edge_before and edge_after:
+        return text[start:end].isupper()
+    return ((edge_before or before == "_" or (before in _SMALL_OR_DIGIT and text[start] in _CAPITALS))
+            and (edge_after or after == "_" or (text[end - 1] in _SMALL_OR_DIGIT and after in _CAPITALS)))
+
+
+def _word_at(text, start, end):
+    """True when text[start:end], a label word, could be a whole name: no letter or digit just
+    before it, and none just after it or after an "s" there."""
+    if start and text[start - 1] in _ALNUM:
+        return False
+    after = text[end:end + 1]
+    if after in ("s", "S"):
+        after = text[end + 1:end + 2]
+    return after not in _ALNUM
+
+
+def _spots(text):
+    """Where a name _is_label accepts could start in the text: a sorted list of offsets, empty
+    when there is none. None when the text holds a character of _ODD: then every place counts."""
+    if not text.isascii() and any(odd in text for odd in _ODD):
+        return None
+    low = text.lower()
+    roots = {root for root in _ROOTS if root in low}
+    spots = set()
+    for part, root in _PARTS:
+        start = low.find(part) if root in roots else -1
+        while start >= 0:
+            end = start + len(part)
+            if _part_at(text, start, end) or (part in _LABEL_WORDS and _word_at(text, start, end)):
+                spots.add(start)
+            start = low.find(part, start + 1)
+    joined = low.translate(_SEPARATORS)
+    for word, spread in _SPREAD:
+        # A label word never overlaps itself (a test checks this), so count finds every one.
+        count = joined.count(word)
+        if count and count > low.count(word):
+            spots.update(match.start() for match in spread.finditer(low)
+                         if _word_at(text, match.start(), match.end()))
+    return sorted(spots)
 
 
 def _may_hold_label(text):
     """False when the text holds no name _is_label could accept; True when it might."""
-    low = text.lower()
-    if any(part in low for part in _QUICK_PARTS):
-        return True
-    joined = low.translate(_SEPARATORS)
-    return any(word in joined for word in _QUICK_WORDS)
+    return _spots(text) != []
 
 
 # A label in a sentence: a two-word form, or any single word (checked by _is_label).
 _LABEL = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:(?:api|access|secret|private)[ -]key|[A-Za-z0-9_]+)"
                     r"(?![A-Za-z0-9_])")
+# One character of a word, as _LABEL counts them.
+_WORD = re.compile(r"(?i)[A-Za-z0-9_]")
 # (a) A whole line: name = value or name: value.
 # The name starts and ends with a non-space, so no two parts can take the same spaces.
 _LINE = re.compile(r"[ \t]*(?:export[ \t]+|-[ \t]+)?([\"']?)([A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*)\1"
@@ -232,10 +310,62 @@ def _lines(text):
         offset += len(line) + 1
 
 
+def _spot_lines(text, spots):
+    """(line without its line ending, offset of the line, offsets of the spots in it) for each
+    line that holds a spot, or for every line with None for the spots when spots is None."""
+    if spots is None:
+        for line, offset in _lines(text):
+            yield line, offset, None
+        return
+    index = 0
+    while index < len(spots):
+        start = text.rfind("\n", 0, spots[index]) + 1
+        end = text.find("\n", spots[index])
+        end = len(text) if end < 0 else end
+        here = []
+        while index < len(spots) and spots[index] < end:
+            here.append(spots[index] - start)
+            index += 1
+        yield text[start:end].rstrip("\r"), start, here
+
+
+def _label_from(line, spot):
+    """Where _LABEL.finditer(line) starts a match that holds the spot: the start of the word that
+    holds it, or the start of the word before when the two are one label such as "API key". (A
+    two-word label is always a whole word, one " " or "-", and a whole word "key", and its first
+    word is never "key" itself, so the word before starts a match whenever it starts such a label.)"""
+    start = spot
+    while start and _WORD.match(line, start - 1):
+        start -= 1
+    before = start - 1
+    while before > 0 and _WORD.match(line, before - 1):
+        before -= 1
+    if before < start - 1 and line[start - 1] in " -":
+        pair = _LABEL.match(line, before)
+        if pair and pair.end() > start:
+            return before
+    return start
+
+
+def _labels(line, here):
+    """The matches of _LABEL in the line, in order: every one when here is None; otherwise only
+    those that hold one of the offsets in here, which are where a label could be."""
+    if here is None:
+        yield from _LABEL.finditer(line)
+        return
+    ahead = 0
+    while ahead < len(here):
+        label = _LABEL.match(line, _label_from(line, here[ahead]))
+        yield label
+        while ahead < len(here) and here[ahead] < label.end():
+            ahead += 1
+
+
 def labelled(text):
     """Detector 2: [(value, start, end)] for each value given after a credential label."""
     found = []
-    if not _may_hold_label(text):
+    spots = _spots(text)
+    if spots == []:
         return found
     marks = _marks(text)
 
@@ -247,16 +377,15 @@ def labelled(text):
         if not _overlaps(start, end, taken):
             found.append((core, start, end))
 
-    for line, offset in _lines(text):
-        if not _may_hold_label(line):  # every form below takes its label from this line
-            continue
+    # Every form below takes its label from one line, and a label holds a spot.
+    for line, offset, here in _spot_lines(text, spots):
         whole = _LINE.fullmatch(line)
         if whole and _is_label(whole.group(2).strip()):
             add(whole.group(3), offset + whole.start(3), True)
         for match in _ASSIGN.finditer(line):
             if _is_label(match.group(1)):
                 add(match.group(2), offset + match.start(2), True)
-        for label in _LABEL.finditer(line):
+        for label in _labels(line, here):
             if not _is_label(label.group()):
                 continue
             for after in _AFTER_LABEL:
@@ -463,9 +592,9 @@ def _unquote(value):
 
 def _result_values(text):
     """The values a tool result names under a label name, by the three forms above."""
-    pairs = []
-    if not _may_hold_label(text):
+    if _spots(text) == []:
         return set()
+    pairs = []
     for line in text.splitlines():
         match = _RESULT_LINE.fullmatch(line)
         if match:
