@@ -410,10 +410,19 @@ def _check_file(path, shown, rule, today, known, dry_run):
     return Cleaned(shown, tuple(sorted({finding.line for finding in found})), ""), cleaned
 
 
+# Files that file managers and editors leave in a folder, which are no records: passed over.
+DROPPINGS = (".DS_Store", "Thumbs.db", "desktop.ini")
+
+
+def _dropping(name):
+    return name in DROPPINGS or name.endswith(("~", ".swp"))
+
+
 def _files(root):
     """(the path, the path shown, whether it is a record in rules/) for every regular file under
     .project-memory/, in the order of the path shown. Links are skipped, whatever they lead to: a
-    file a link leads to inside the store is swept as itself."""
+    file a link leads to inside the store is swept as itself. The droppings of file managers and
+    editors (DROPPINGS, and names ending in ~ or .swp) are passed over."""
     root = pathlib.Path(root)
     folder = root / STORE
     if not folder.is_dir():
@@ -422,7 +431,7 @@ def _files(root):
     for top, folders, names in os.walk(str(folder)):
         for name in names:
             path = pathlib.Path(top) / name
-            if path.is_symlink() or not path.is_file():
+            if _dropping(name) or path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(folder)
             rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"

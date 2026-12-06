@@ -554,10 +554,15 @@ def report_lines(outcomes, cleaned, dry_run):
         report.append("No rules kept in this project.")
     if dry_run and (outcomes or cleaned):
         report.append("Dry run: nothing was changed.")
+    unchecked = [one for one in cleaned if one.problem]  # not cleaned: listed under Problems
+    cleaned = [one for one in cleaned if not one.problem]
     if cleaned:
         report.append("\n%s (%d):" % ("Would clean" if dry_run else "Cleaned", len(cleaned)))
         report += cleaned_lines(cleaned)
     if not outcomes:
+        if unchecked:
+            report.append("\nProblems (%d):" % len(unchecked))
+            report += cleaned_lines(unchecked)
         return report
 
     groups = {name: [] for name in ("retired", "flagged", "waiting", "judge", "problems", "fine")}
@@ -571,6 +576,7 @@ def report_lines(outcomes, cleaned, dry_run):
         ("judge", "For Claude to judge"),
         ("problems", "Problems"),
     ]
+    groups["problems"] = [[line] for line in cleaned_lines(unchecked)] + groups["problems"]
     for group, heading in headings:
         if groups[group]:
             report.append("\n%s (%d):" % (heading, len(groups[group])))

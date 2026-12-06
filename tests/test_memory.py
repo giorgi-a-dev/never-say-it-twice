@@ -579,6 +579,20 @@ class MemoryTest(unittest.TestCase):
         for one in found:
             self.assertNotIn(TOKEN, one.problem)
 
+    def test_sweep_passes_over_the_droppings_of_file_managers(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        names = [".DS_Store", "Thumbs.db", "desktop.ini", "rules/checkout-freeze.yaml~", "rules/.checkout-freeze.yaml.swp"]
+        for name in names:
+            (shop.dir / ".project-memory" / name).write_bytes(b"\x00token " + TOKEN.encode())
+        before = store(shop)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+        self.assertEqual(store(shop), before)
+        # Only these names: another file with a NUL byte is still a problem.
+        (shop.dir / ".project-memory" / "DS_Store.bin").write_bytes(b"\x00")
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()),
+                         [memory.Cleaned(".project-memory/DS_Store.bin", (), "not a text file")])
+
     def test_sweep_dry_run(self):
         shop = Shop(self)
         path = shop.keep("checkout-freeze", FREEZE.replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN))

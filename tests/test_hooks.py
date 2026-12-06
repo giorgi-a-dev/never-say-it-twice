@@ -618,10 +618,48 @@ class HookTest(unittest.TestCase):
     def test_a_record_that_cannot_be_checked_is_not_read(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
-        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), adapter.REFUSE_READ)
+        named = adapter.REFUSE_PROBLEM % (".project-memory/rules/huge.yaml", "larger than 1 MB")
+        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), named)
         self.assert_denied(self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
-                           adapter.REFUSE_READ)
+                           named)
         self.assertNotEqual(decided(self.read(shop, ".project-memory/rules/package-manager.yaml"))[0], "deny")
+
+    def test_a_file_that_cannot_be_checked_is_named_in_the_refusal(self):
+        shop = self.shop(PNPM)
+        folder = shop.dir / ".project-memory"
+        (folder / "image.bin").write_bytes(b"\x00\x01")
+        commands = ["git add .project-memory && git commit -m 'Rules'", "git status --short .project-memory",
+                    "ls .project-memory/rules", "cat .project-memory/rules/package-manager.yaml"]
+        one = ("Not done: .project-memory/image.bin in project memory could not be checked for secrets (not a text "
+               "file). Remove it or move it out of .project-memory, then try again.")
+        self.assertEqual(adapter.REFUSE_PROBLEM % (".project-memory/image.bin", "not a text file"), one)
+        for number, command in enumerate(commands):
+            with self.subTest(command=command):
+                self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="a%d" % number), one)
+        self.assert_denied(self.tool(shop, "Grep", {"pattern": "pnpm", "path": str(folder)}), one)
+        # Several: the first is named, and how many more there are.
+        (folder / "notes.bin").write_bytes(b"\x00\x02")
+        (folder / "zz.bin").write_bytes(b"\x00\x03")
+        said = self.assert_denied(self.tool(shop, "Bash", {"command": "ls .project-memory"}, session="b"))
+        self.assertEqual(said, "Not done: .project-memory/image.bin and 2 more files in project memory could not be "
+                               "checked for secrets (not a text file). Remove them or move them out of "
+                               ".project-memory, then try again.")
+        # A name that looks like a secret is not printed.
+        for name in ("image.bin", "notes.bin", "zz.bin"):
+            (folder / name).unlink()
+        (folder / ("a" + TOKEN + ".bin")).write_bytes(b"\x00")
+        done = self.tool(shop, "Bash", {"command": "ls .project-memory"}, session="c")
+        self.assertIn("could not be checked for secrets", self.assert_denied(done))
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_the_droppings_of_file_managers_block_nothing(self):
+        shop = self.shop(PNPM)
+        folder = shop.dir / ".project-memory"
+        for name in (".DS_Store", "Thumbs.db", "desktop.ini", "package-manager.yaml~", ".package-manager.yaml.swp"):
+            (folder / name).write_bytes(b"\x00\x01" + TOKEN.encode())
+        for number, command in enumerate(["git status --short .project-memory", "ls .project-memory/rules"]):
+            done = self.tool(shop, "Bash", {"command": command}, session="d%d" % number)
+            self.assertEqual(decided(done), ("", ""))
 
     def other_project(self, shop):
         """A second project next to the shop, whose one record holds TOKEN. Returns the record's path."""
@@ -874,7 +912,8 @@ class HookTest(unittest.TestCase):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
         (shop.dir / "mem").symlink_to(shop.dir / ".project-memory")
-        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"), adapter.REFUSE_READ)
+        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"),
+                           adapter.REFUSE_PROBLEM % (".project-memory/rules/huge.yaml", "larger than 1 MB"))
 
     def test_a_broken_gate_leaves_session_start_alone(self):
         shop = self.shop(PNPM)

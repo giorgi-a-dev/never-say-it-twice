@@ -70,6 +70,11 @@ REFUSE_FOUND = "Not done: %s. %s"  # % (what was found, memory.INSTEAD: the writ
 REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
 REFUSE_READ = ("Not done: this read of project memory could not be checked first. To read a record, use the Read "
                "tool with its path.")
+# A read refused for a file of the store the sweep could not check: % (its path, why).
+REFUSE_PROBLEM = ("Not done: %s in project memory could not be checked for secrets (%s). Remove it or move it out "
+                  "of .project-memory, then try again.")
+REFUSE_PROBLEMS = ("Not done: %s and %d more %s in project memory could not be checked for secrets (%s). Remove "
+                   "them or move them out of .project-memory, then try again.")
 ALLOW_WRITER = "The project memory writer, checked."
 HELD_BACK = "Held back, could not be checked: %s"
 FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
@@ -441,15 +446,17 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
             return decision("deny", REFUSE_READ), ""
         cleaned = []
         for one_root in roots:
-            swept = memory.sweep(one_root, datetime.date.today(), guard.known_values(one_root, cwd, walk=False))
+            known = guard.known_values(one_root, cwd, walk=False)
+            swept = memory.sweep(one_root, datetime.date.today(), known)
             cleaned += swept
-            problems = [str(one_root / one.file) for one in swept if one.problem]
+            unchecked = [one for one in swept if one.problem]
+            problems = [str(one_root / one.file) for one in unchecked]
             if tool_name == "Read":
                 refused = bool(problems) and same_file(verdict.detail, problems)
             else:  # a search or a shell command may read any file of the store
                 refused = bool(problems)
             if refused:
-                return decision("deny", REFUSE_READ), ""
+                return decision("deny", refuse_problem(unchecked, one_root, root, guard, known)), ""
         return "", recall.changes_text([], cleaned=cleaned) if cleaned else ""
 
     known = guard.known_values(root, cwd, deadline=deadline)
@@ -472,6 +479,23 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
             return decision("allow", ALLOW_WRITER), ""
         return NO_ANSWER, ""
     return "", ""
+
+
+def refuse_problem(unchecked, store_root, root, guard, known):
+    """The refusal of a read for the files of a store the sweep could not check: the first one by
+    its path from the project (whole when it is not in the project), why, and how many more. It
+    goes through guard.clean, like every text a hook prints."""
+    first = os.path.join(str(store_root), unchecked[0].file)
+    shown = os.path.relpath(first, str(root))
+    if shown == os.pardir or shown.startswith(os.pardir + os.sep):
+        shown = first
+    shown = shown.replace(os.sep, "/")
+    if len(unchecked) == 1:
+        text = REFUSE_PROBLEM % (shown, unchecked[0].problem)
+    else:
+        more = len(unchecked) - 1
+        text = REFUSE_PROBLEMS % (shown, more, "file" if more == 1 else "files", unchecked[0].problem)
+    return guard.clean(text, known=known)[0]
 
 
 NO_ANSWER = object()  # guarded's answer for a clean writer call aimed at another project: print nothing

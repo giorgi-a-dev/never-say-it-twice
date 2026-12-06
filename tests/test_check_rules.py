@@ -725,6 +725,26 @@ class CheckRulesTest(unittest.TestCase):
         self.assertIn("rule: Do not modify anything under src/checkout (token (secret removed)).",
                       section(done.stdout, "Would retire"))
 
+    def test_a_file_that_was_not_cleaned_is_a_problem(self):
+        line = "- .project-memory/image.bin could not be checked and is not shown: not a text file"
+        for rules in (True, False):
+            for dry in ((), ("--dry-run",)):
+                shop = Shop(self)
+                if rules:
+                    self.dirty(shop)
+                (shop.dir / ".project-memory").mkdir(exist_ok=True)
+                (shop.dir / ".project-memory" / "image.bin").write_bytes(b"\x00\x01")
+                with self.subTest(rules=rules, dry=dry):
+                    done = shop.check(*dry)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertIn(line, section(done.stdout, "Problems ("))
+                    cleaned = section(done.stdout, "Would clean" if dry else "Cleaned")
+                    self.assertNotIn("image.bin", cleaned)
+                    if rules:
+                        self.assertIn("(1):", cleaned)
+                    else:
+                        self.assertEqual(cleaned, "")
+
     def test_a_refused_change_is_a_problem_not_a_crash(self):
         # Without the sweep the token is still there when the check retires the rule, and the writer refuses.
         shop = Shop(self)
