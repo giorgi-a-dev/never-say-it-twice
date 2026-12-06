@@ -1,12 +1,12 @@
 ---
 name: remember
-description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else.
+description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
 allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
 # Remember
 
-Keep what the person decided as one small record per rule in `.project-memory/`, so a later session knows it without being told again. Then carry on with whatever else they asked.
+Keep what the person decided, or what a failure taught you about the project, as one small record per rule in `.project-memory/`, so a later session knows it without being told again. Then carry on with whatever else they asked.
 
 ## Facts
 
@@ -25,6 +25,7 @@ The test: would a session next week, working on something else, need to know thi
 | A decision, convention or standing rule ("we use…", "always", "never", "from now on") | Keep |
 | A restriction with an end ("until…", "for now", "while…") | Keep, with its ending |
 | How the project really works, often after something failed | Keep |
+| Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
 | A condition is met, or a rule is over ("it's merged", "the client approved") | Retire the matching record |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
@@ -53,7 +54,7 @@ expiration:
 - `reason`: the why, in the person's words. When they gave none, write `not given` and ask for it in one line at the end of the reply.
 - `scope`: the folders or files it applies to. `scope: []` means the whole project.
 - `applies_when`: optional, one line right after `scope`, for a rule about an occasional activity (see "Where it applies"). The example has none, because its rule is about a place.
-- `author`: Author from Facts. `created`: Today from Facts.
+- `author`: Author from Facts; `Claude` for a lesson nobody stated (see "Learned from a failure"). `created`: Today from Facts.
 - `status`: `active`.
 
 Save it by passing the whole record to the writer. Never write, edit or move a file under `.project-memory/` yourself.
@@ -105,6 +106,30 @@ Read them in Facts before saving.
 - **Its condition is met, or the person ends it:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, with what the person said as the one line of the heredoc, then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 - **Already says the same:** leave it.
 
+## Learned from a failure
+
+A command failed, you found what works, and the person stated no rule. Keep the lesson, not the failure, and only when all four are true:
+
+| | The lesson |
+|---|---|
+| About this project | says how this project works: its command, a step that has to come first, a setting it needs |
+| Checked | you ran what works and saw it work. A guess at the cause is not a lesson |
+| Lasting | will still be true next week, on a fresh checkout |
+| Useful beforehand | a session that knew it would not have hit the failure |
+
+When one is missing, keep nothing and do not mention it. That is the case for a bug in the code you are working on, a failing test you then fix, a typo, a search that found nothing, and a network or service outage.
+
+The record is like any other, with these four lines written this way:
+
+- `instruction`: what to do, so a later session does it right the first time: "Start the database with `docker compose up -d db` before running the integration tests."
+- `reason`: one sentence saying what failed and what you found. No pasted error output.
+- `author`: `Claude`.
+- `scope`: `[]` for how something is run, built or tested, so it is known before the command is run. A rule scoped to a script's path arrives only after the first call there.
+
+A record a person stated says otherwise: leave it as it is, and tell the person in one line what you saw.
+
+Keep it in the turn where you found it, without asking first, and say so in the reply.
+
 ## Secrets
 
 **This skill never writes a secret value: not into a record, not into any other file.** A secret is a key, a token, a password, an `.env` value, or an address with a password in it.
@@ -128,3 +153,4 @@ One line per record, with the rest of the answer:
 
 - `Noted: <instruction> (<when it ends>).`
 - `Retired: <instruction>.`
+- `Learned: <instruction> (<what failed>).` for a lesson from a failure.
