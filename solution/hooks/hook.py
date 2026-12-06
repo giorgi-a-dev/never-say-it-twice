@@ -299,7 +299,8 @@ def read_roots(verdict, tool_name, tool_input, cwd):
 
     Read: the store the file is in. Grep and Glob: the store the search folder is in, else the one
     the literal start of the pattern leads to; a .. part in the folder or the pattern, or a ~ in
-    that start, cannot be told. A shell command: the store of every token that names one
+    that start, cannot be told. A pattern that starts with ! (an exclusion) is judged without the
+    ! as a shell token's path is (plain_path). A shell command: the store of every token that names one
     (store_tokens), when the token is plainly written (plain_path), by an absolute path, or by a
     relative one taken from cwd when the command has no cd or pushd. Also the store cwd is in. A
     store that does not exist is not swept, and not refused."""
@@ -316,6 +317,13 @@ def read_roots(verdict, tool_name, tool_input, cwd):
             return [found]
         if not isinstance(pattern, str):
             return None
+        if pattern.startswith("!"):  # an exclusion: judged as a shell token's path is
+            rest = pattern[1:]
+            if not plain_path(rest):
+                return None
+            import gate
+            told, found = store_to_sweep(os.path.join(verdict.detail, rest[:gate.STORE_WORD.search(rest).end()]))
+            return ([found] if found is not None else []) if told else None
         start = literal_start(pattern)
         if "~" in start:
             return None

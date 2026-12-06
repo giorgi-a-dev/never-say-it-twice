@@ -736,6 +736,27 @@ class HookTest(unittest.TestCase):
         bare = self.shop()
         self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
 
+    def test_a_search_that_excludes_the_store_by_a_negated_glob_goes_on(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        for number, project in enumerate((shop, self.shop())):
+            done = self.tool(project, "Grep", {"pattern": "legacy", "path": str(project.dir), "-i": True,
+                                               "output_mode": "content", "glob": "!.project-memory/**"},
+                             session="n%d" % number)
+            self.assertEqual(decided(done)[0], "", done.stdout)
+            self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        for number, (name, tool_input) in enumerate([
+                ("Grep", {"pattern": "x", "path": str(shop.dir), "glob": "!.project-memory"}),
+                ("Glob", {"pattern": "!.project-memory/**", "path": str(shop.dir)})]):
+            done = self.tool(shop, name, tool_input, session="e%d" % number)
+            self.assertEqual(decided(done)[0], "", (tool_input, done.stdout))
+        self.other_project(shop)
+        for number, tool_input in enumerate([
+                {"pattern": "x", "path": str(shop.tmp), "glob": "!*/.project-memory/**"},
+                {"pattern": "x", "path": str(shop.dir), "glob": "!../other/.project-memory/**"}]):
+            self.assert_denied(self.tool(shop, "Grep", tool_input, session="x%d" % number), adapter.REFUSE_READ)
+
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
