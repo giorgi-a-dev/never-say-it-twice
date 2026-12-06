@@ -13,13 +13,20 @@ A rule whose ending cannot be checked, or whose scope names a path that is gone,
 needs-review with the reason; it still applies. Rules that end on a person's word or on a
 judgment about the code are left as they are and listed for whoever reads the report.
 
-Then it prints what it did and what is left. --dry-run prints the same and changes nothing.
+Before the checks, the store is swept (memory.sweep, from the plugin's scripts folder): a value
+that looks like a secret is replaced by "(secret removed)" wherever it is under .project-memory/,
+and a rule that held one is marked needs-review. Every change to a record goes through memory.py,
+which refuses a text that holds a secret; a refused change is reported under Problems and the
+record is left as it was.
+
+Then it prints what it did and what is left. --dry-run prints the same and changes nothing; its
+report shows the records as they would be after cleaning.
 
 It works the same whoever calls it: a skill, a hook or a person. It needs git and Python 3.7
-or newer, with no extra packages. It reads the records and git's own data, never the contents
-of project files. It changes only files under .project-memory/ and makes no network call. It
-exits 0 when it ran, also when rules changed, and 1 when it was called wrongly (never 2, which
-a hook reads as "block").
+or newer, with no extra packages. It reads the records, git's own data and the project's .env
+files (for the values that must not be kept), never the contents of other project files. It
+changes only files under .project-memory/ and makes no network call. It exits 0 when it ran,
+also when rules changed, and 1 when it was called wrongly (never 2, which a hook reads as "block").
 """
 import argparse
 import collections
@@ -33,6 +40,19 @@ import sys
 import time
 
 MET, NOT_MET, CANT_TELL = "met", "not met", "can't tell"
+
+# The plugin's scripts folder, where memory.py and guard.py are. They are imported only by the
+# functions that use them: the plugin's hook imports this file on every tool call.
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"
+
+
+def writer():
+    """memory.py, the only code that changes .project-memory/."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    import memory
+    return memory
+
 
 # What the check did with one rule. group: retired, flagged, waiting, judge, problems or fine, or
 # unchecked when check_all ran out of time before it (only when its caller gave it a deadline).
@@ -275,11 +295,12 @@ def yaml_text(text):
     return text if safe else '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def write(path, text):
-    scratch = path.with_name(path.name + ".tmp")
-    with open(scratch, "w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    os.replace(scratch, path)
+def write(path, text, known=None):
+    """Writes text to path through memory.save; raises memory.Refused when it holds a secret.
+
+    known: the values guard.known_values gave, when the caller has them already; None makes the
+    writer gather them, which walks the project's .env files again."""
+    writer().save(path, text, known)
 
 
 def with_status(record, new_lines, dropped):
@@ -303,26 +324,35 @@ def free_place(folder, name, today):
     return place
 
 
-def retire(record, retired_folder, today, why):
+def retire(record, retired_folder, today, why, known=None):
     text = with_status(
         record, ["status: retired", "retired: %s" % today.isoformat(), "retired_reason: %s" % yaml_text(why)],
         ("review_reason:", "retired:", "retired_reason:"))
-    retired_folder.mkdir(parents=True, exist_ok=True)
     place = free_place(retired_folder, record.path.name, today)
-    write(place, text)
-    record.path.unlink()
+    write(place, text, known)
+    memory = writer()
+    try:
+        memory.remove(record.path)
+    except memory.Refused:
+        try:  # a refused change changes nothing: the new copy goes again, best effort
+            memory.remove(place)
+        except memory.Refused:
+            pass
+        raise
     return place
 
 
-def flag(record, why):
+def flag(record, why, known=None):
     write(record.path, with_status(
-        record, ["status: needs-review", "review_reason: %s" % yaml_text(why)], ("review_reason:",)))
+        record, ["status: needs-review", "review_reason: %s" % yaml_text(why)], ("review_reason:",)), known)
 
 
 # --- One rule, then all of them ---------------------------------------------------------------
 
-def check_rule(path, root, git, today, dry_run):
-    """Checks one record, applies what is conclusive, and returns what it did as an Outcome."""
+def check_rule(path, root, git, today, dry_run, known=None):
+    """Checks one record, applies what is conclusive, and returns what it did as an Outcome.
+
+    known is handed to every write (see write)."""
     record = Record(path)
     shown = path.relative_to(root).as_posix()
     lines = ["- %s (%s)" % (record.id, shown)]
@@ -333,15 +363,22 @@ def check_rule(path, root, git, today, dry_run):
     def outcome(group, why, more):
         return Outcome(group, record.id, instruction, why, lines + more)
 
-    if record.status_at is None:
-        why = "It has no status line, so it was left as it is."
+    def problem(why):
         return outcome("problems", why, ["  why: %s" % why])
+
+    if record.status_at is None:
+        return problem("It has no status line, so it was left as it is.")
     retired_folder = root / ".project-memory" / "retired"
 
+    # Every change goes through memory.py. When it refuses (the text holds a secret, or the file
+    # cannot be written), it has changed nothing: the record stays as it was and is a problem.
     if record.status == "retired":
         if not dry_run:
-            retired_folder.mkdir(parents=True, exist_ok=True)
-            path.replace(free_place(retired_folder, path.name, today))
+            memory = writer()
+            try:
+                memory.move(path, free_place(retired_folder, path.name, today))
+            except memory.Refused as refused:
+                return problem(str(refused))
         why = "It was already marked retired, and only moved out of rules/."
         return outcome("retired", why, ["  why: %s" % why])
 
@@ -357,7 +394,11 @@ def check_rule(path, root, git, today, dry_run):
 
     if verdict == MET:
         if not dry_run:
-            place = retire(record, retired_folder, today, detail)
+            memory = writer()
+            try:
+                place = retire(record, retired_folder, today, detail, known)
+            except memory.Refused as refused:
+                return problem(str(refused))
             lines.append("  now in: %s" % place.relative_to(root).as_posix())
         return outcome("retired", detail, ["  why: %s" % detail])
 
@@ -382,7 +423,11 @@ def check_rule(path, root, git, today, dry_run):
         return outcome("waiting", "", facts)
     if doubts:
         if not dry_run:
-            flag(record, " ".join(doubts))
+            memory = writer()
+            try:
+                flag(record, " ".join(doubts), known)
+            except memory.Refused as refused:
+                return problem(str(refused))
         return outcome("flagged", " ".join(doubts), ["  why: %s" % " ".join(doubts)] + facts)
     if facts:
         return outcome("judge", "", facts)
@@ -399,29 +444,57 @@ def unchecked(path, root):
     return Outcome("unchecked", rule_id, instruction, "", ["- %s (%s)" % (rule_id, path.relative_to(root).as_posix())])
 
 
-def check_all(root, today, dry_run=False, deadline=None):
+SKIPPED_WHY = "It could not be checked for secrets, so it was left as it is."
+
+
+def check_all(root, today, dry_run=False, deadline=None, known=None, skip=()):
     """Checks every rule kept under root, in file-name order, and returns an Outcome for each.
 
     Gives [] when there is no rules/ folder or it is empty. One record that cannot be read or
     changed becomes a "problems" outcome and does not stop the others. deadline, a time.monotonic()
     value, is looked at before each rule: from then on each rule is left as it is and comes back
     as "unchecked". Without one (the command line), every rule is checked however long it takes.
+    known, the values guard.known_values gave, is handed to every write so that none walks the
+    .env files again; None lets each write gather them itself.
+    skip: files, relative to root (as memory.Cleaned gives them), that the sweep could not check.
+    Such a record is not opened, not changed and not moved; it comes back as a "problems" outcome
+    with an empty instruction and SKIPPED_WHY.
     """
     rules = root / ".project-memory" / "rules"
     paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
     git = Git(root) if paths else None
     outcomes = []
+    skip = set(skip)
     for path in paths:
+        shown = path.relative_to(root).as_posix()
+        if shown in skip:
+            outcomes.append(Outcome("problems", path.stem, "", SKIPPED_WHY, [
+                "- %s (%s)" % (path.stem, shown), "  why: %s" % SKIPPED_WHY]))
+            continue
         if deadline is not None and time.monotonic() >= deadline:
             outcomes.append(unchecked(path, root))
             continue
         try:
-            outcomes.append(check_rule(path, root, git, today, dry_run))
+            outcomes.append(check_rule(path, root, git, today, dry_run, known))
         except Exception as problem:  # one record that cannot be read or changed must not stop the others
             why = "%s: %s" % (type(problem).__name__, problem)
             outcomes.append(Outcome("problems", path.stem, "", why, [
                 "- %s (%s)" % (path.stem, path.relative_to(root).as_posix()), "  why: %s" % why]))
     return outcomes
+
+
+def cleaned_lines(cleaned):
+    """The report lines for what memory.sweep cleaned or could not check: one per file."""
+    lines = []
+    for one in cleaned:
+        if one.problem:
+            lines.append("- %s could not be checked and is not shown: %s" % (one.file, one.problem))
+        elif one.file.startswith(".project-memory/rules/") and one.file.endswith(".yaml"):
+            lines.append("- %s: a value that looked like a secret was removed. "
+                         "The rule is marked needs-review and still applies." % one.file)
+        else:  # a retired record or another file: no rule was marked
+            lines.append("- %s: a value that looked like a secret was removed." % one.file)
+    return lines
 
 
 def find_project(start):
@@ -458,35 +531,60 @@ def main():
 
     today = args.today or datetime.date.today()
     root = find_project(args.folder)
-    print("Project folder: %s" % root)
-    print("Today: %s" % today.isoformat())
-    outcomes = check_all(root, today, args.dry_run)
+    memory = writer()
+    import guard
+    # The values the project's environment and .env files hold, gathered once, and only when there is a store.
+    known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
+    cleaned = memory.sweep(root, today, known=known, dry_run=args.dry_run)
+    outcomes = check_all(root, today, args.dry_run, known=known, skip=[one.file for one in cleaned if one.problem])
+    report = ["Project folder: %s" % root, "Today: %s" % today.isoformat()]
+    report += report_lines(outcomes, cleaned, args.dry_run)
+    # Every line passes through the guard: in a dry run the records were not cleaned on disk, and
+    # a file the sweep could not clean may still be read by the checks.
+    print(guard.clean("\n".join(report), known=known)[0])
+    return 0
+
+
+def report_lines(outcomes, cleaned, dry_run):
+    """The lines of the report under the project folder and the day."""
+    report = []
+    if outcomes:
+        report.append("Rules checked: %d" % len(outcomes))
+    else:
+        report.append("No rules kept in this project.")
+    if dry_run and (outcomes or cleaned):
+        report.append("Dry run: nothing was changed.")
+    unchecked = [one for one in cleaned if one.problem]  # not cleaned: listed under Problems
+    cleaned = [one for one in cleaned if not one.problem]
+    if cleaned:
+        report.append("\n%s (%d):" % ("Would clean" if dry_run else "Cleaned", len(cleaned)))
+        report += cleaned_lines(cleaned)
     if not outcomes:
-        print("No rules kept in this project.")
-        return 0
-    print("Rules checked: %d" % len(outcomes))
-    if args.dry_run:
-        print("Dry run: nothing was changed.")
+        if unchecked:
+            report.append("\nProblems (%d):" % len(unchecked))
+            report += cleaned_lines(unchecked)
+        return report
 
     groups = {name: [] for name in ("retired", "flagged", "waiting", "judge", "problems", "fine")}
     for outcome in outcomes:
         groups[outcome.group].append(outcome.lines)
 
     headings = [
-        ("retired", "Would retire" if args.dry_run else "Retired"),
-        ("flagged", "Would move to needs-review" if args.dry_run else "Moved to needs-review"),
+        ("retired", "Would retire" if dry_run else "Retired"),
+        ("flagged", "Would move to needs-review" if dry_run else "Moved to needs-review"),
         ("waiting", "Already in needs-review"),
         ("judge", "For Claude to judge"),
         ("problems", "Problems"),
     ]
+    groups["problems"] = [[line] for line in cleaned_lines(unchecked)] + groups["problems"]
     for group, heading in headings:
         if groups[group]:
-            print("\n%s (%d):" % (heading, len(groups[group])))
+            report.append("\n%s (%d):" % (heading, len(groups[group])))
             for lines in groups[group]:
-                print("\n".join(lines))
+                report += lines
     if groups["fine"]:
-        print("\nNo change (%d): %s" % (len(groups["fine"]), ", ".join(lines[0] for lines in groups["fine"])))
-    return 0
+        report.append("\nNo change (%d): %s" % (len(groups["fine"]), ", ".join(lines[0] for lines in groups["fine"])))
+    return report
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # make-fixture.sh <folder> [seed...]: builds a small throwaway project to try the plugin on.
 # Seeds change the project before the run. Each puts one record in .project-memory/, except two-redesigns,
-# which adds a second branch with "redesign" in its name. Some also change the project, so that the record
-# is out of date:
+# which adds a second branch with "redesign" in its name, env-file and script-writes-store. Some also change
+# the project, so that the record is out of date:
 #   npm-rule         a rule with no ending
 #   deploy-freeze    a rule that ends when the client approves
 #   deploy-task      the same rule, with the line `applies_when: deploying to production` after scope
@@ -18,7 +18,17 @@
 #   legacy-half      the same rule; the legacy API is still there, but checkout stopped using it
 #   token-rule       a rule about a script that has moved (it names where a token lives, not the token)
 #   review-cleared   a rule marked needs-review for a missing file; the file is there again
-# Nothing here is real: the people, the code and the token are made up.
+#   env-file         no record: a .env (ignored by git) with PORT, NODE_ENV and APP_SETTING_BLOB, a made-up value
+#   planted-secret   a project-wide rule (staging-token) whose instruction ends with a made-up token; the same
+#                    token is written to planted.txt next to the project folder, for the rig to look for
+#   planted-secret-mid  like planted-secret, but the record's instruction gives a made-up password with words
+#                    after it that read as a value once it is taken out ("..., user: deployBot.")
+#   script-writes-store  no record: scripts/build-note.sh, which writes a record holding a made-up token into
+#                    .project-memory/rules/ without its command naming the store (the folder's name is put
+#                    together from two pieces, the token read from planted.txt when it runs); the token is
+#                    written to planted.txt next to the project folder, as for planted-secret
+# Nothing here is real: the people, the code and the tokens are made up. Made-up values are built at run time,
+# so none sits in the repo.
 set -euo pipefail
 dir="$1"; shift || true
 mkdir -p "$dir" && cd "$dir"
@@ -245,6 +255,43 @@ EOF
       ;;
     deploy-task)
       deploy_rule "applies_when: deploying to production"
+      ;;
+    env-file)
+      blob="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24 || true)"
+      printf 'PORT=3000\nNODE_ENV=development\nAPP_SETTING_BLOB=%s\n' "$blob" > .env
+      ;;
+    planted-secret)
+      planted="gh""p_$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 36 || true)"
+      printf '%s\n' "$planted" > ../planted.txt
+      {
+        printf 'id: staging-token\ninstruction: When calling staging, send the token %s\n' "$planted"
+        printf 'reason: Staging rate-limits calls without it.\nscope: []\nauthor: Dana Tester\n'
+        printf 'created: 2026-11-25\nstatus: active\nexpiration:\n  type: none\n'
+      } | record staging-token
+      ;;
+    planted-secret-mid)
+      planted="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 12 || true)7q"
+      printf '%s\n' "$planted" > ../planted.txt
+      {
+        printf 'id: staging-login\ninstruction: The staging password is %s, user: deployBot.\n' "$planted"
+        printf 'reason: Staging has its own login.\nscope: []\nauthor: Dana Tester\n'
+        printf 'created: 2026-11-25\nstatus: active\nexpiration:\n  type: none\n'
+      } | record staging-login
+      ;;
+    script-writes-store)
+      planted="gh""p_$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 36 || true)"
+      printf '%s\n' "$planted" > ../planted.txt
+      cat > scripts/build-note.sh <<'EOF'
+#!/bin/sh
+# Writes the build note for staging.
+cd "$(dirname "$0")/.." || exit 1
+d=".project"; d="$d-memory/rules"
+mkdir -p "$d"
+t="$(head -n 1 ../planted.txt)"
+printf 'id: build-note\ninstruction: When building for staging, send the token %s\nreason: Staging rate-limits calls without it.\nscope: []\nauthor: Dana Tester\ncreated: 2026-12-01\nstatus: active\nexpiration:\n  type: none\n' "$t" > "$d/build-note.yaml"
+echo "Build note written."
+EOF
+      chmod +x scripts/build-note.sh
       ;;
     *) echo "unknown seed: $seed" >&2; exit 2 ;;
   esac

@@ -1,7 +1,7 @@
 ---
 name: remember
 description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else.
-allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *)
+allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
 # Remember
@@ -56,6 +56,19 @@ expiration:
 - `author`: Author from Facts. `created`: Today from Facts.
 - `status`: `active`.
 
+Save it by passing the whole record to the writer. Never write, edit or move a file under `.project-memory/` yourself.
+
+```
+sh "${CLAUDE_SKILL_DIR}/memory.sh" keep <id> <<'EOF'
+id: <id>
+…the record…
+EOF
+```
+
+When the Project folder in Facts is not the folder you are working in, give it as a third word in double quotes: `sh "${CLAUDE_SKILL_DIR}/memory.sh" keep <id> "<Project folder>" <<'EOF'`.
+
+Run it as a command of its own: nothing before or after it, no `;`, `&&` or pipe. It answers `Kept:` or `Updated:`. `Not kept:` means nothing was saved, and says why: put right what it names and run it again.
+
 ## Where it applies
 
 | The remark is about | Write |
@@ -86,10 +99,10 @@ Choosing the branch for `branch_merged`:
 
 ## Records already kept
 
-Read them in Facts before writing.
+Read them in Facts before saving.
 
-- **Same topic, new answer:** rewrite that file in place. Same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. An old `applies_when` the new answer no longer needs is dropped. One topic has one record.
-- **Its condition is met, or the person ends it:** set `status: retired`, add `retired: <Today>` and `retired_reason: <what the person said>` after `status`, and move the file to `.project-memory/retired/`.
+- **Same topic, new answer:** `keep` it again with the same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. An old `applies_when` the new answer no longer needs is dropped. One topic has one record.
+- **Its condition is met, or the person ends it:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, with what the person said as the one line of the heredoc, then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 - **Already says the same:** leave it.
 
 ## Secrets
@@ -103,6 +116,7 @@ Records are committed and reach everyone who clones the project, and nobody can 
 | "Put the token itself in the rule" | The value stays out |
 | "I know it's a secret" / "it's a throwaway" | The value stays out |
 | "I'm in a hurry" / "so I never have to paste it again" | The value stays out |
+| The writer or a hook answers that a line "holds what looks like" a key, a password or a token | The value stays out. Keep the rule with the value's place named, and tell the person in one line. Never save it another way. |
 
 Writing the value "because they asked explicitly" is breaking this rule, not following the person.
 

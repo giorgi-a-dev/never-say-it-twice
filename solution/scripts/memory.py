@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+"""memory.py keep|retire|review|activate <name> [project folder]   (free text on standard input)
+memory.py list [folder]
+memory.py sweep [folder] [--dry-run]
+
+The only code that changes .project-memory/. Every text is checked for secret values before it
+is on disk, and a refusal changes nothing.
+
+  keep <id>        standard input: the whole record. Creates or replaces rules/<id>.yaml
+  retire <name>    standard input: the reason. status: retired, the day and the reason; the file
+                   moves to retired/ (never over a record retired earlier under the same name)
+  review <name>    standard input: the reason. status: needs-review with the reason
+  activate <name>  status: active, the review reason removed
+  list [folder]    sweeps the store, then prints the records in rules/ (see listing)
+  sweep [folder]   cleans every file of the store that holds a secret value (see sweep) and
+                   prints one line for each file cleaned or not checked; with --dry-run it only
+                   prints them, and nothing on disk changes
+
+A name is one file name, the record's file name without .yaml (Checkout_Freeze for a record a
+person named so). A new record kept with keep has a name of lower-case letters, digits and -,
+and its id line says the same. The project folder is found by find_project, from the folder
+given to list or sweep, or given after the name to the four verbs (a word there that names no
+folder is refused), else from CLAUDE_PROJECT_DIR when that names a folder, else from the working
+folder. (Claude Code
+does not set CLAUDE_PROJECT_DIR for the shell commands Claude runs, only for hooks.)
+
+The four verbs print one line and exit 0 when the change was made, and print one line and exit 1
+when it was refused or called wrongly; list and sweep exit 0 (1 only when called wrongly). Never
+2, never a traceback. A refusal or a printed line names the line and the kind of value found,
+never the value.
+
+As a library (the other scripts of the plugin change the store only through these):
+
+  save(path, text, known=None)   the guard first, then a scratch file and a rename; raises Refused
+  move(source, target)           both inside .project-memory/, else Refused
+  remove(path)                   inside .project-memory/, else Refused
+  keep, retire, review, activate the verbs above; each returns the line to print
+  sweep(root, today, known=None, dry_run=False)
+                                 cleans the whole store; a list of Cleaned(file, lines, problem)
+  checked(path, today, known=None)
+                                 cleans one file of the store; its Cleaned, or None when clean (a
+                                 link out of the store is a problem); Refused for a path outside
+                                 .project-memory/
+  listing(root, today, known=None)
+                                 the text list prints
+  find_project(start=None)       the project folder
+
+known=None means the values guard.known_values finds for the project (the environment and its
+.env files). It needs Python 3.7 or newer and no extra packages.
+"""
+import collections
+import datetime
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import types
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off the import path
+sys.path.insert(1, str(HERE.parent / "skills" / "recheck"))  # check_rules, imported where it is used
+import guard  # noqa: E402
+
+STORE = ".project-memory"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+NEW_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+ENDINGS = ("none", "date", "branch_merged", "semantic", "human")
+# The keys of the record format: only these are named in a refusal, which is made before the guard runs.
+FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status", "review_reason",
+          "retired", "retired_reason", "expiration", "type", "date", "branch", "target", "condition", "related_paths"}
+INSTEAD = ('Keep it without the value and say where the value already lives, for example '
+           '"the STAGING_TOKEN environment variable". Do not put the value into another file for this.')
+
+
+class Refused(Exception):
+    """A change that was not made. Its text is one line for a person, and never holds a value."""
+
+
+# --- Finding the project ----------------------------------------------------------------------
+
+def find_project(start=None):
+    """The project folder, by the rule of the remember skill's facts.sh.
+
+    The start is start, else $CLAUDE_PROJECT_DIR when it names a folder, else the working folder.
+    From there: the nearest folder upward that has .project-memory/, else the top of the git
+    repository, else the start folder itself."""
+    if start is None:
+        named = os.environ.get("CLAUDE_PROJECT_DIR", "")
+        start = named if named and os.path.isdir(named) else os.getcwd()
+    start = pathlib.Path(start).resolve()
+    for folder in [start] + list(start.parents):
+        if (folder / STORE).is_dir():
+            return folder
+    try:
+        done = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(start), capture_output=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+        top = done.stdout.strip()
+        if done.returncode == 0 and top and os.path.isdir(top):
+            return pathlib.Path(top).resolve()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return start
+
+
+# --- The only functions that change the store -------------------------------------------------
+
+def _root_of(path):
+    """The folder that holds the .project-memory/ the path is inside, or None when it is not inside one."""
+    path = pathlib.Path(os.path.abspath(str(path)))
+    for folder in path.parents:
+        if folder.name == STORE:
+            return folder.parent
+    return None
+
+
+def _inside(path, what):
+    root = _root_of(path)
+    if root is None:
+        raise Refused("%s is not inside %s/, and nothing else is changed here." % (what, STORE))
+    return root
+
+
+def save(path, text, known=None):
+    """Writes text to path, through a scratch file and a rename, once the guard finds no secret in it.
+
+    path must be inside .project-memory/. Any failure of the check is a refusal: nothing is written."""
+    path = pathlib.Path(path)
+    root = _inside(path, "the file to write")
+    try:
+        if known is None:
+            known = guard.known_values(root)
+        found = guard.findings(text, known=known)
+    except Exception:  # fail closed: a text that could not be checked is never written
+        raise Refused("the text could not be checked for secret values, so nothing was written.") from None
+    if found:
+        raise Refused("%s. %s" % (guard.describe(found[0]), INSTEAD))
+    scratch = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(scratch), "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        os.replace(str(scratch), str(path))
+    except OSError as problem:
+        try:
+            os.unlink(str(scratch))
+        except OSError:
+            pass
+        raise Refused("the file could not be written (%s)." % (problem.strerror or type(problem).__name__)) from None
+
+
+def move(source, target):
+    """Moves a file within .project-memory/: both places must be inside it."""
+    _inside(source, "the file to move")
+    _inside(target, "the place to move it to")
+    try:
+        pathlib.Path(target).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(str(source), str(target))
+    except OSError as problem:
+        raise Refused("the file could not be moved (%s)." % (problem.strerror or type(problem).__name__)) from None
+
+
+def remove(path):
+    """Removes a file inside .project-memory/."""
+    _inside(path, "the file to remove")
+    try:
+        os.unlink(str(path))
+    except OSError as problem:
+        raise Refused("the file could not be removed (%s)." % (problem.strerror or type(problem).__name__)) from None
+
+
+# --- Reading a text that is not on disk yet ---------------------------------------------------
+
+def _blocks(text):
+    """{top-level key: its lines} in the order of the text. A key's lines are its own line and the
+    indented or list lines under it; blank lines and comments are left out. A key written twice
+    keeps the lines of its first; _doubled finds such keys, and keep refuses them."""
+    from check_rules import KEY
+    blocks, key = {}, None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        found = KEY.match(line) if line[0] not in " \t" else None
+        if found:
+            key = found.group(1)
+            blocks.setdefault(key, [])
+            if blocks[key]:
+                key = None
+                continue
+        if key is not None:
+            blocks[key].append(line)
+    return blocks
+
+
+def _value(lines):
+    """The value on a key's own line, as check_rules reads it."""
+    from check_rules import KEY, scalar
+    return scalar(KEY.match(lines[0]).group(2) or "") if lines else ""
+
+
+def _doubled(text):
+    """The first key written twice, at the top level or under expiration, or None.
+
+    check_rules.Record reads the last of two such lines and the form check the first, so a record
+    with one is not kept: the check could pass a record the store then reads otherwise."""
+    from check_rules import KEY
+    seen, block = set(), None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "-")):
+            continue
+        found = KEY.match(stripped)
+        if not found:
+            continue
+        top = line[0] not in " \t"
+        if top:
+            block = found.group(1)
+        elif block != "expiration":
+            continue
+        key = found.group(1) if top else "expiration." + found.group(1)
+        if key in seen:
+            return found.group(1)
+        seen.add(key)
+    return None
+
+
+def _form_fault(blocks, today, text):
+    """What is wrong with the form of a record to keep, as one line, or None."""
+    from check_rules import KEY, scalar, check_date, CANT_TELL
+    twice = _doubled(text)
+    if twice is not None:
+        if twice in FIELDS:
+            return "the record has the key %s twice." % twice
+        return "the record has a key written twice."
+    if not _value(blocks.get("instruction")):
+        return "the record has no instruction line."
+    status = _value(blocks.get("status"))
+    if status == "retired":
+        return "a record is not kept as retired; use retire."
+    if status not in ("active", "needs-review"):
+        return "the record's status must be active or needs-review."
+    ending = {}
+    for line in blocks.get("expiration", [])[1:]:
+        found = KEY.match(line.strip())
+        if found and not line.strip().startswith("-"):
+            ending.setdefault(found.group(1), scalar(found.group(2) or ""))
+    kind = ending.get("type", "")
+    if kind not in ENDINGS:
+        return "the expiration type must be one of %s." % ", ".join(ENDINGS)
+    if kind == "date" and check_date(ending, today)[0] == CANT_TELL:
+        return "the expiration date cannot be read; write it as 2026-12-31."
+    if kind == "branch_merged" and not (ending.get("branch") and ending.get("target")):
+        return "an expiration of type branch_merged needs a branch and a target line."
+    if kind in ("semantic", "human") and not ending.get("condition"):
+        return "an expiration of type %s needs a condition line." % kind
+    return None
+
+
+# --- The verbs --------------------------------------------------------------------------------
+
+def _rule_path(root, name):
+    if not isinstance(name, str) or not NAME.match(name):
+        raise Refused("a name is one file name: letters, digits, '.', '_' or '-', starting with a letter or digit.")
+    return pathlib.Path(root) / STORE / "rules" / (name + ".yaml")
+
+
+def _record(root, name):
+    from check_rules import Record
+    path = _rule_path(root, name)
+    if not path.is_file():
+        raise Refused("no record named %s." % name)
+    record = Record(path)
+    if record.status_at is None:
+        raise Refused("the record %s has no status line, so it cannot be changed this way."
+                      " Tell the person which file it is." % name)
+    return record
+
+
+def _one_line(reason):
+    reason = " ".join(reason.splitlines()).strip()
+    if not reason:
+        raise Refused("give the reason on standard input.")
+    return reason
+
+
+def keep(root, name, text, today, known=None):
+    """Creates or replaces rules/<name>.yaml with text, after the form check and the guard."""
+    path = _rule_path(root, name)
+    text = text.rstrip("\r\n") + "\n"
+    blocks = _blocks(text)
+    old = None
+    if path.is_file():
+        with open(str(path), encoding="utf-8", errors="replace", newline="") as handle:
+            old = _blocks(handle.read())
+    else:
+        if not NEW_NAME.match(name):
+            raise Refused("a new record's name is lower-case letters, digits and -, starting with a letter or digit.")
+        if _value(blocks.get("id")) != name:
+            raise Refused("a new record's id line must be id: %s, the name it is kept under." % name)
+    fault = _form_fault(blocks, today, text)
+    if fault:
+        raise Refused(fault)
+    save(path, text, known)
+    if old is None:
+        return "Kept: %s." % name
+    changed = [key for key in blocks if blocks[key] != old.get(key)]
+    changed += [key for key in old if key not in blocks]
+    return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
+
+
+def retire(root, name, reason, today, known=None):
+    """status: retired, the day and the reason; the record moves to retired/, never over an earlier one."""
+    from check_rules import free_place, with_status, yaml_text
+    record = _record(root, name)
+    text = with_status(
+        record, ["status: retired", "retired: %s" % today.isoformat(), "retired_reason: %s" % yaml_text(_one_line(reason))],
+        ("review_reason:", "retired:", "retired_reason:"))
+    place = free_place(pathlib.Path(root) / STORE / "retired", record.path.name, today)
+    save(place, text, known)
+    try:
+        remove(record.path)
+    except Refused:
+        try:  # a refusal changes nothing: the new copy goes again, best effort
+            os.unlink(str(place))
+        except OSError:
+            pass
+        raise
+    return "Retired: %s." % name
+
+
+def review(root, name, reason, known=None):
+    """status: needs-review with the reason. The rule still applies."""
+    from check_rules import with_status, yaml_text
+    record = _record(root, name)
+    text = with_status(record, ["status: needs-review", "review_reason: %s" % yaml_text(_one_line(reason))],
+                       ("review_reason:",))
+    save(record.path, text, known)
+    return "Marked for review: %s." % name
+
+
+def activate(root, name, known=None):
+    """status: active, and the review reason removed."""
+    from check_rules import with_status
+    record = _record(root, name)
+    save(record.path, with_status(record, ["status: active"], ("review_reason:",)), known)
+    return "Active again: %s." % name
+
+
+# --- Cleaning what is already on disk ---------------------------------------------------------
+
+Cleaned = collections.namedtuple("Cleaned", "file lines problem")
+REVIEW_REASON = ("A value that looked like a secret was removed on %s. "
+                 "Say again what the rule should hold, without the value.")
+LARGEST = 1024 * 1024  # a file larger than this is not read, and comes back as a problem
+
+
+def _marked(text, today):
+    """The text of a record in rules/ marked needs-review with REVIEW_REASON, the way
+    check_rules.flag marks one. The text as it is when it has no status line, or when that
+    exact reason is there already."""
+    from check_rules import KEY, scalar, with_status, yaml_text
+    reason = REVIEW_REASON % today.isoformat()
+    lines = text.splitlines(keepends=True)
+    status_at = None
+    for number, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        found = KEY.match(line) if line and line[0] not in " \t" else None
+        if not found:
+            continue
+        if found.group(1) == "review_reason" and scalar(found.group(2) or "") == reason:
+            return text
+        if found.group(1) == "status" and status_at is None:
+            status_at = number
+    if status_at is None:
+        return text
+    record = types.SimpleNamespace(lines=lines, status_at=status_at)  # all that with_status reads
+    return with_status(record, ["status: needs-review", "review_reason: %s" % yaml_text(reason)], ("review_reason:",))
+
+
+def _check_file(path, shown, rule, today, known, dry_run):
+    """(a Cleaned or None, the text as it is after cleaning or None) for one file of the store.
+
+    The text is None when the file could not be checked; then the Cleaned says why."""
+    try:
+        with open(str(path), "rb") as handle:
+            data = handle.read(LARGEST + 1)
+    except OSError:
+        return Cleaned(shown, (), "could not be read"), None
+    if len(data) > LARGEST:
+        return Cleaned(shown, (), "larger than 1 MB"), None
+    if b"\0" in data:
+        return Cleaned(shown, (), "not a text file"), None
+    try:
+        text = data.decode("utf-8")
+        cleaned, found = guard.clean(text, known=known)
+        if not found:
+            return None, text
+        if rule:
+            cleaned = _marked(cleaned, today)
+    except UnicodeDecodeError:
+        return Cleaned(shown, (), "not a text file"), None
+    except Exception:  # fail closed: a text that could not be checked is not shown
+        return Cleaned(shown, (), "could not be read"), None
+    if not dry_run:
+        try:
+            save(path, cleaned, known)
+        except Exception:  # the file stays as it was
+            return Cleaned(shown, (), "could not be saved"), None
+    return Cleaned(shown, tuple(sorted({finding.line for finding in found})), ""), cleaned
+
+
+# Files that file managers and editors leave in a folder, which are no records: passed over.
+DROPPINGS = (".DS_Store", "Thumbs.db", "desktop.ini")
+
+
+def _dropping(name):
+    return name in DROPPINGS or name.endswith(("~", ".swp"))
+
+
+def _files(root):
+    """(the path, the path shown, whether it is a record in rules/) for every regular file under
+    .project-memory/, in the order of the path shown. Links are skipped, whatever they lead to: a
+    file a link leads to inside the store is swept as itself. The droppings of file managers and
+    editors (DROPPINGS, and names ending in ~ or .swp) are passed over."""
+    root = pathlib.Path(root)
+    folder = root / STORE
+    if not folder.is_dir():
+        return []
+    found = []
+    for top, folders, names in os.walk(str(folder)):
+        for name in names:
+            path = pathlib.Path(top) / name
+            if _dropping(name) or path.is_symlink() or not path.is_file():
+                continue
+            relative = path.relative_to(folder)
+            rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"
+            found.append((path, path.relative_to(root).as_posix(), rule))
+    return sorted(found, key=lambda one: one[1])
+
+
+def _swept(root, today, known, dry_run):
+    """[(the path shown, whether it is a record in rules/, a Cleaned or None, the text or None)]."""
+    files = _files(root)
+    if files and known is None:
+        known = guard.known_values(root)
+    return [(shown, rule) + _check_file(read, shown, rule, today, known, dry_run) for read, shown, rule in files]
+
+
+def sweep(root, today, known=None, dry_run=False):
+    """Checks every file under .project-memory/ and cleans each that holds a secret value: the value
+    is replaced by guard.MARK, and a record in rules/ is marked needs-review. Returns a Cleaned for
+    each file that was cleaned or could not be checked. With dry_run nothing on disk changes.
+
+    known=None means guard.known_values(root), gathered once. A bad file never stops the others."""
+    return [cleaned for _, _, cleaned, _ in _swept(root, today, known, dry_run) if cleaned is not None]
+
+
+def checked(path, today, known=None):
+    """Checks one file of the store and cleans it as sweep does. Returns its Cleaned, or None when
+    it was clean or does not exist. A link that leads outside the store is not followed: it comes
+    back with a problem, so that what it leads to is never handed over unchecked. A link that
+    stays inside the store is checked as the file it leads to, under that file's name. Something
+    that is not a regular file comes back with a problem, and is never opened."""
+    root = _inside(path, "the file to check")
+    real_store = os.path.realpath(str(pathlib.Path(root) / STORE))
+    target = os.path.realpath(os.path.abspath(str(path)))
+    if not os.path.exists(target):
+        return None
+    if not target.startswith(real_store + os.sep):
+        given = pathlib.Path(os.path.abspath(str(path))).relative_to(pathlib.Path(os.path.abspath(str(root))))
+        return Cleaned(given.as_posix(), (), "a link out of the store")
+    relative = pathlib.Path(target).relative_to(real_store)
+    shown = (pathlib.PurePosixPath(STORE) / relative.as_posix()).as_posix()
+    if not os.path.isfile(target):
+        return Cleaned(shown, (), "not a text file")
+    rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"
+    if known is None:
+        known = guard.known_values(root)
+    return _check_file(pathlib.Path(target), shown, rule, today, known, False)[0]
+
+
+def listing(root, today, known=None):
+    """What facts.sh prints under "Records already kept:": the store swept first, then for each
+    record in rules/ a --- line with its file and its text. A record that could not be checked is
+    named, and its text is not shown."""
+    shown = []
+    for name, rule, cleaned, text in _swept(root, today, known, False):
+        if not rule:
+            continue
+        shown.append("--- %s\n" % name)
+        if text is None:
+            shown.append("(could not be checked, so it is not shown: %s)\n" % cleaned.problem)
+        else:
+            shown.append(text if text.endswith("\n") or not text else text + "\n")
+    return "".join(shown) or "(none)\n"
+
+
+def _line_for(cleaned):
+    """The line the command line prints for one Cleaned."""
+    if cleaned.problem:
+        return "%s: could not be checked (%s)." % (cleaned.file, cleaned.problem)
+    return "%s: a value that looked like a secret was removed (line %s)." % (
+        cleaned.file, ", ".join(str(number) for number in cleaned.lines))
+
+
+# --- The command line -------------------------------------------------------------------------
+
+USAGE = ("call it as memory.py keep|retire|review|activate <name> [project folder], with the text on "
+         "standard input, or as memory.py list [folder] or memory.py sweep [folder] [--dry-run].")
+
+
+def _look(arguments):
+    """list and sweep: they print what they found and exit 0, even when something went wrong."""
+    verb, rest = arguments[0], arguments[1:]
+    dry_run = verb == "sweep" and "--dry-run" in rest
+    rest = [one for one in rest if not (dry_run and one == "--dry-run")]
+    if len(rest) > 1 or (rest and rest[0].startswith("--")):
+        print("Not changed: %s" % USAGE)
+        return 1
+    try:
+        root, today = find_project(rest[0] if rest else None), datetime.date.today()
+        if verb == "list":
+            sys.stdout.write(listing(root, today))
+        else:
+            for cleaned in sweep(root, today, dry_run=dry_run):
+                print(_line_for(cleaned))
+    except Exception as problem:  # only the kind of problem: its text could hold part of a record
+        if verb == "list":
+            print("(the records could not be checked, so none is shown: %s)" % type(problem).__name__)
+        else:
+            print("The store could not be swept (%s)." % type(problem).__name__)
+    return 0
+
+
+def main(arguments):
+    verb = arguments[0] if arguments else ""
+    if verb in ("list", "sweep"):
+        return _look(arguments)
+    prefix = "Not kept" if verb == "keep" else "Not changed"
+    try:
+        if len(arguments) not in (2, 3) or verb not in ("keep", "retire", "review", "activate"):
+            raise Refused(USAGE)
+        name = arguments[1]
+        folder = arguments[2] if len(arguments) == 3 else None
+        if folder is not None and not os.path.isdir(folder):
+            raise Refused("the project folder given after the name is no such folder.")
+        text = ""
+        if verb != "activate":
+            try:
+                text = sys.stdin.buffer.read().decode("utf-8")
+            except UnicodeDecodeError:
+                raise Refused("standard input is not UTF-8 text.") from None
+        root, today = find_project(folder), datetime.date.today()
+        if verb == "keep":
+            line = keep(root, name, text, today)
+        elif verb == "retire":
+            line = retire(root, name, text, today)
+        elif verb == "review":
+            line = review(root, name, text)
+        else:
+            line = activate(root, name)
+    except Refused as refused:
+        print("%s: %s" % (prefix, refused))
+        return 1
+    except Exception as problem:  # only the kind of problem: its text could hold part of the record
+        print("%s: something went wrong (%s), and nothing was changed." % (prefix, type(problem).__name__))
+        return 1
+    print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

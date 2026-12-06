@@ -1,6 +1,6 @@
 #!/bin/sh
 # run.sh <event>: runs hook.py for one hook event, with the hook's JSON on standard input, and never fails.
-# <event> is session-start, prompt, tool or helper-start (hooks.json says which Claude Code event calls which).
+# <event> is session-start, prompt, tool, helper-start or stop (hooks.json says which Claude Code event calls which).
 # A hook that fails, or exits 2, can stop or change what Claude does, so this always exits 0. Until it
 # has found python3 it uses shell builtins only: the PATH may hold nothing else.
 case "$0" in */*) here="${0%/*}" ;; *) here="." ;; esac

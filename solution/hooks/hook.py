@@ -5,21 +5,49 @@ The part of the plugin that Claude Code calls. It turns a hook's input into what
 (scripts/recall.py) and the check (skills/recheck/check_rules.py) need, and their answers into
 hook output:
 
-  - session-start  checks the rules, then prints the start text (on a resume: only what the
-                   check changed). On a new start, a clear or a compact it forgets what was
-                   handed over, so each rule is handed over again.
-  - prompt         hands over the path rules for the paths the person's message names.
-  - tool           hands over the path rules for the place a tool call is aimed at.
-  - helper-start   gives a helper agent the start text.
+  - session-start  sweeps the store (memory.sweep: a secret value is cleaned out of each file),
+                   checks the rules, then prints the start text, with what was cleaned (on a
+                   resume: only what the sweep cleaned and the check changed). A file that could
+                   not be checked is neither shown nor opened by the check, and the text goes
+                   through guard.clean before it is printed. On a new start, a clear or a
+                   compact it forgets what was handed over, so each rule is handed over again.
+  - prompt         hands over the path rules for the paths the person's message names; when
+                   the message names .project-memory, it cleans the store first.
+  - tool           acts on what gate.py says the call does to project memory (see below), then
+                   hands over the path rules for the place the call is aimed at.
+  - helper-start   sweeps the store, then gives a helper agent the start text.
+  - stop           at the end of each turn, sweeps the store; when it cleaned a file, asks Claude
+                   to go on once and tell the person (not when Claude already goes on because of
+                   a Stop hook). Without a store it returns at once and loads nothing.
 
 A path rule is handed over once per session and agent. What was handed over is kept as empty
 files named by the rule's file name in the state folder ($CLAUDE_PLUGIN_DATA/delivered, or a
 folder of the user's own in the system temp folder); nothing else is written there, and the
-prompt is never written anywhere.
+prompt is never written anywhere. Each rule's file goes through memory.checked first: a rule
+that held a secret value is cleaned on disk and handed over cleaned, and one that could not be
+checked is held back and named.
 
-It only adds context: it never denies, asks about or changes a tool call. Whatever goes wrong,
-it exits 0; at session start it then prints one line saying the project memory could not be
-loaded, and otherwise nothing more.
+For every other call it only adds context; for project memory and the instruction files
+(CLAUDE.md, CLAUDE.local.md, .claude/rules/) the tool event also decides:
+
+  - a change of the store other than through the writer is refused;
+  - the writer's own call is checked by all four detectors of guard.py, and approved (so it
+    runs without asking) when nothing is found and it names no project folder or this session's
+    own; clean but aimed at another folder, it gets no answer, and Claude Code's rules decide;
+  - a read of the store cleans the store first; a file that could not be checked is not read
+    (the refusal names it), and neither is a store the call could reach that the hook cannot
+    tell from its text;
+  - a change of an instruction file is refused when it adds a secret value.
+
+guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
+sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
+message names the store.
+Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file (by the
+gate's verdict; by its raw text only when gate.py cannot be reached) is then refused as "could not
+be checked", and any other call gets nothing. At session start it then
+prints one line saying the project memory could not be loaded, and otherwise nothing more; when
+it is the sweep that cannot run, session start and helper-start say so and load no rule. A stop
+that goes wrong prints nothing: it must never hold the person's session.
 """
 import datetime
 import json
@@ -34,12 +62,36 @@ import time
 STARTED = time.monotonic()
 STALE_DAYS = 7
 CHECK_SECONDS = 12  # the check's share of session start; hooks.json gives the hook 30 seconds in all
+GUARD_SECONDS = 6  # the guard's share of a tool call or a stop; hooks.json gives each 10 seconds
+
+REFUSE_DIRECT = "Project memory is changed only through the remember and recheck skills. Nothing was written."
+REFUSE_SHELL = ("Project memory is changed only through the remember and recheck skills, so this command was not "
+                "run. To read a record, use the Read tool; to commit project memory, use plain git add and git "
+                "commit commands.")
+REFUSE_FOUND = "Not done: %s. %s"  # % (what was found, memory.INSTEAD: the writer's own advice)
+REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
+REFUSE_READ = ("Not done: this read of project memory could not be checked first. To read a record, use the Read "
+               "tool with its path.")
+# A read refused for a file of the store the sweep could not check: % (its path, why).
+# Claude's own rm or mv on the store is refused, so it can only pass the advice on to the person.
+REFUSE_PROBLEM = ("Not done: %s in project memory could not be checked for secrets (%s). Ask the person to remove "
+                  "it or move it out of .project-memory, then try again.")
+REFUSE_PROBLEMS = ("Not done: %s and %d more %s in project memory could not be checked for secrets (%s). Ask the "
+                   "person to remove them or move them out of .project-memory, then try again.")
+ALLOW_WRITER = "The project memory writer, checked."
+HELD_BACK = "Held back, could not be checked: %s"
+FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
+STOP_REASON = ("Project memory: a value that looked like a secret was removed from %s. Tell the person in one "
+               "line, and that a value already committed stays in git history.")  # % the files, comma-separated
+
+# What the raw input is looked for when even gate.py cannot be loaded, in lower case.
+MEMORY_MARKS = (".project-memory", "claude.md", "claude.local.md", ".claude/rules", "memory.sh")
 
 
-def read_input():
-    """The hook's JSON as a dict; {} when it is missing or not a JSON object."""
+def read_input(raw):
+    """The hook's JSON, from the raw bytes, as a dict; {} when it is missing or not a JSON object."""
     try:
-        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+        data = json.loads(raw.decode("utf-8", "replace"))
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
@@ -153,19 +205,449 @@ def tool_paths(name, given, cwd, recall):
     return [os.path.join(cwd, place) for place in places if place]
 
 
+# --- Project memory and the instruction files ---------------------------------------------------
+
+def decision(kind, reason):
+    """The PreToolUse answer that allows ("allow") or refuses ("deny") the call, with the reason."""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": kind,
+                                              "permissionDecisionReason": reason}})
+
+
+def store_root(path):
+    """The folder holding the .project-memory the path is inside (the innermost one, in any case),
+    as given or with links resolved; None when it is inside none."""
+    for form in (os.path.normpath(path), os.path.realpath(path)):
+        parts = pathlib.PurePath(form).parts
+        for at in range(len(parts) - 1, 0, -1):
+            if parts[at].casefold() == ".project-memory":
+                return pathlib.Path(*parts[:at])
+    return None
+
+
+# A cd, pushd, popd or chdir (zsh's other name for cd) anywhere.
+CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])")
+# A cd as the very first word of a command, its target (bare or in one pair of quotes), and then only
+# spaces or tabs before the end, a newline, ; & or |. A second word is refused: zsh's cd OLD NEW goes
+# to the current folder with OLD replaced by NEW.
+LEADING_CD = re.compile(r"[ \t]*cd[ \t]+(?:'([^']*)'|\"([^\"]*)\"|([^\s'\";&|()<>]+))(?=[ \t]*(?:$|[\n;&|]))")
+PLAIN_FOLDER = re.compile(r"/[A-Za-z0-9_\-./+,@%:]*")
+
+# A store token in a shell command is resolved only when it is plainly written (plain_path). It runs
+# from the store's name out to these: on the left the start, white space, a quote, = < or >; on the
+# right the end, white space, a quote, or ; & | ) < >. Anything else touching it becomes part of it.
+LEFT_EDGE = set(" \t\n\r'\"=<>")
+RIGHT_EDGE = set(" \t\n\r'\";&|)<>")
+QUOTE_LEFT = set(" \t\n\r=<>")  # what may stand before a quote that opens a token
+QUOTE_RIGHT = set(" \t\n\r;&|)<>")  # what may stand after a quote that closes one
+PREFIXES = (":(exclude)", ":!", "!")  # a negated pathspec or glob: taken off before the path is judged
+BEFORE_NAME = re.compile(r"[A-Za-z0-9_\-./+,@%:]*")
+AFTER_NAME = re.compile(r"[A-Za-z0-9_\-./+,@%:*?\[\]]*")
+
+
+def store_tokens(command):
+    """[(the path part of each token that holds the store's name, whether it is plainly written)]."""
+    import gate
+    found = []
+    for match in gate.STORE_WORD.finditer(command):
+        left, right = match.start(), match.end()
+        while left > 0 and command[left - 1] not in LEFT_EDGE:
+            left -= 1
+        while right < len(command) and command[right] not in RIGHT_EDGE:
+            right += 1
+        token = command[left:right]
+        # A quote is an edge only where it opens or closes the token, not glued to more text.
+        glued = (left > 0 and command[left - 1] in "'\"" and left > 1 and command[left - 2] not in QUOTE_LEFT) or \
+            (right < len(command) and command[right] in "'\"" and right + 1 < len(command)
+             and command[right + 1] not in QUOTE_RIGHT)
+        for prefix in PREFIXES:
+            if token.startswith(prefix):
+                token = token[len(prefix):]
+                break
+        found.append((token, not glued and plain_path(token)))
+    return found
+
+
+def plain_path(path):
+    """Whether a store token's path is plainly written: it names one store, as it stands, with
+    letters, digits and _ - . / + , @ % : up to the store's name, a glob over records after it, no
+    .. part, and the store's name once."""
+    import gate
+    names = list(gate.STORE_WORD.finditer(path))
+    if len(names) != 1 or path[:1] in ("@", "+") or ".." in path.split("/"):
+        return False
+    return bool(BEFORE_NAME.fullmatch(path[:names[0].start()]) and AFTER_NAME.fullmatch(path[names[0].end():]))
+
+
+def leading_cd(command, unquoted):
+    """The folder of the command's one cd, when that cd is its very first word and its target is a
+    plainly written absolute folder (no .. part); else None. unquoted is the command as gate.unquoted
+    reads it: it must hold no other cd, pushd or popd."""
+    match = LEADING_CD.match(command)
+    if not match or len(CHANGES_FOLDER.findall(unquoted)) != 1:
+        return None
+    target = match.group(1) if match.group(1) is not None else match.group(2) if match.group(2) is not None \
+        else match.group(3)
+    if not PLAIN_FOLDER.fullmatch(target) or ".." in target.split("/"):
+        return None
+    return target
+
+
+def runs_a_folder(command):
+    """Whether a part of the command has as its first word a plainly written absolute path that is an
+    existing folder. A folder is not a program: bash gives an error, but zsh with AUTO_CD goes there.
+    True when the command cannot be split into parts."""
+    import gate
+    try:
+        parts, _ = gate.split_shell(command)
+    except gate.TooOdd:
+        return True
+    for part in parts:
+        words = gate.words_of(part[1])
+        if words and PLAIN_FOLDER.fullmatch(words[0]) and os.path.isdir(words[0]):
+            return True
+    return False
+
+
+def literal_start(pattern):
+    """The path segments of a Grep or Glob pattern before the first one with * ? [ or {, joined with /."""
+    start = []
+    for segment in pattern.split("/"):
+        if any(mark in segment for mark in "*?[{"):
+            break
+        start.append(segment)
+    return "/".join(start).rstrip("/")
+
+
+def store_to_sweep(path):
+    """(whether the store the path leads to by its text can be told, the project folder to sweep or
+    None). A .project-memory there that does not exist holds nothing to give back: (True, None). One
+    that exists but is not the folder the sweep looks at (another case of its name) cannot be told."""
+    parts = pathlib.PurePath(os.path.normpath(path)).parts
+    for at in range(len(parts) - 1, 0, -1):
+        if parts[at].casefold() == ".project-memory":
+            named, root = os.path.join(*parts[:at + 1]), pathlib.Path(*parts[:at])
+            if not os.path.isdir(named):
+                return True, None
+            try:
+                same = os.path.samefile(named, str(root / ".project-memory"))
+            except OSError:
+                same = False
+            return (True, root) if same else (False, None)
+    return False, None
+
+
+def read_roots(verdict, tool_name, tool_input, cwd):
+    """The project folders whose stores a "read" verdict can reach, or None when one of them cannot
+    be told, so that it could not be swept: then the call is refused.
+
+    Read: the store the file is in. Grep and Glob: the store the search folder is in, else the one
+    the literal start of the pattern leads to; a .. part in the folder or the pattern, or a ~ in
+    that start, cannot be told. A pattern that starts with ! (an exclusion) is judged without the
+    ! as a shell token's path is (plain_path). A shell command: the store of every token that names one
+    (store_tokens), when the token is plainly written (plain_path), by an absolute path, or by a
+    relative one taken from cwd. A command with a part that runs an absolute folder (runs_a_folder)
+    is refused. So is one with a cd, pushd, popd or chdir, unless it is one cd as its very first
+    word to a plainly written absolute folder and nothing more (leading_cd): then a relative path
+    is taken from both cwd and that folder, and the store that folder is in counts too. Also the
+    store cwd is in. A store that does not exist is not swept, and not refused."""
+    if tool_name == "Read":
+        found = store_root(verdict.detail)
+        return [found] if found is not None else None
+    if tool_name in ("Grep", "Glob"):
+        pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
+        given = [tool_input.get("path"), pattern]
+        if any(isinstance(one, str) and ".." in re.split(r"[/\\]", one) for one in given):
+            return None  # the tool follows a link before it goes up; the text cannot tell where
+        found = store_root(verdict.detail)
+        if found is not None:
+            return [found]
+        if not isinstance(pattern, str):
+            return None
+        if pattern.startswith("!"):  # an exclusion: judged as a shell token's path is
+            rest = pattern[1:]
+            if not plain_path(rest):
+                return None
+            import gate
+            told, found = store_to_sweep(os.path.join(verdict.detail, rest[:gate.STORE_WORD.search(rest).end()]))
+            return ([found] if found is not None else []) if told else None
+        start = literal_start(pattern)
+        if "~" in start:
+            return None
+        told, found = store_to_sweep(os.path.join(verdict.detail, start))
+        return ([found] if found is not None else []) if told else None
+
+    import gate
+    command = verdict.detail
+    unquoted = gate.unquoted(command)
+    bases = [cwd]
+    roots = [store_root(cwd)] if cwd and store_root(cwd) else []
+    if runs_a_folder(command):
+        return None
+    if CHANGES_FOLDER.search(unquoted):
+        # One leading cd to a plain absolute folder: the shell may be there or, when the cd failed or
+        # was passed by ||, still in cwd, so relative paths are taken from both.
+        folder = leading_cd(command, unquoted)
+        if folder is None:
+            return None
+        bases.append(folder)
+        if store_root(folder) is not None:
+            roots.append(store_root(folder))
+    tokens = store_tokens(command)
+    if len(tokens) < len(gate.STORE_WORD.findall(unquoted)):
+        return None  # a store's name spelled through quotes or backslashes
+    for path, plain in tokens:
+        if not plain:
+            return None
+        for base in bases if not os.path.isabs(path) else [cwd]:
+            told, found = store_to_sweep(os.path.join(base, path[:gate.STORE_WORD.search(path).end()]))
+            if not told:
+                return None
+            if found is not None:
+                roots.append(found)
+    if not (tokens or roots):  # it reaches the store by a name not seen here
+        return None
+    unique = []
+    for one in roots:
+        if os.path.realpath(str(one)) not in [os.path.realpath(str(other)) for other in unique]:
+            unique.append(one)
+    return unique
+
+
+def same_file(path, others):
+    """Whether the path is the same file as one of the others; True when that cannot be told."""
+    try:
+        return any(os.path.samefile(path, other) for other in others)
+    except (OSError, ValueError):
+        return True
+
+
+def first_finding(text, known, said, before=None):
+    """The guard's line about the first secret value in the text, or "". With before, a value that
+    is also found in before does not count: it was there before this change."""
+    import guard
+    found = guard.findings(text, known, said)
+    if before is not None and found:
+        there = {before[one.start:one.end] for one in guard.findings(before, known, said)}
+        found = [one for one in found if text[one.start:one.end] not in there]
+    return guard.describe(found[0]) if found else ""
+
+
+def writer_finding(text, known, said):
+    """first_finding for a writer call's text: "verb name" on its first line, then what the writer
+    reads on standard input. The line named is the line of what the writer reads, the number its
+    own refusal gives; a finding on the first line is in the name, and is said so."""
+    import guard
+    found = guard.findings(text, known, said)
+    if not found:
+        return ""
+    if found[0].line == 1:
+        return "the name holds what looks like %s" % guard.WORDS[found[0].kind]
+    return guard.describe(found[0]._replace(line=found[0].line - 1))
+
+
+def guarded(verdict, tool_name, tool_input, data, cwd, root):
+    """What the gate's verdict makes of the call: (the answer to print instead of the usual one, or
+    "", and the lines to add to the context). Raises when the guard cannot finish; the caller then
+    refuses the call."""
+    if verdict.kind == "direct":
+        return decision("deny", REFUSE_SHELL if tool_name == "Bash" else REFUSE_DIRECT), ""
+
+    import guard
+    import memory
+    deadline = STARTED + GUARD_SECONDS
+    if verdict.kind == "read":
+        import recall
+        roots = read_roots(verdict, tool_name, tool_input, cwd)
+        if roots is None:  # a store it can reach could not be swept
+            return decision("deny", REFUSE_READ), ""
+        cleaned = []
+        for one_root in roots:
+            known = guard.known_values(one_root, cwd, walk=False)
+            swept = memory.sweep(one_root, datetime.date.today(), known)
+            cleaned += swept
+            unchecked = [one for one in swept if one.problem]
+            problems = [str(one_root / one.file) for one in unchecked]
+            if tool_name == "Read":
+                refused = bool(problems) and same_file(verdict.detail, problems)
+            else:  # a search or a shell command may read any file of the store
+                refused = bool(problems)
+            if refused:
+                return decision("deny", refuse_problem(unchecked, one_root, root, guard, known)), ""
+        return "", recall.changes_text([], cleaned=cleaned) if cleaned else ""
+
+    known = guard.known_values(root, cwd, deadline=deadline)
+    said = guard.said_values(text_of(data, "transcript_path"), deadline)
+    if verdict.kind == "instruction":
+        given = dict(tool_input, **{"notebook_path" if tool_name == "NotebookEdit" else "file_path": verdict.detail})
+        import gate
+        before, after = gate.after_change(tool_name, given)
+        found = first_finding(after, known, said, before)
+    elif verdict.kind == "writer":  # the verb, the name and the record; not the launcher's or the folder's path
+        import gate
+        text = gate.writer_text(verdict.detail)
+        found = writer_finding(text, known, said) if text else first_finding(verdict.detail, known, said)
+    else:  # "instruction-shell": the command's text
+        found = first_finding(verdict.detail, known, said)
+    if found:
+        return decision("deny", REFUSE_FOUND % (found, memory.INSTEAD)), ""
+    if verdict.kind == "writer":
+        import gate
+        if this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
+            return decision("allow", ALLOW_WRITER), ""
+        return NO_ANSWER, ""
+    return "", ""
+
+
+def refuse_problem(unchecked, store_root, root, guard, known):
+    """The refusal of a read for the files of a store the sweep could not check: the first one by
+    its path from the project (whole when it is not in the project), why, and how many more. It
+    goes through guard.clean, like every text a hook prints."""
+    first = os.path.join(str(store_root), unchecked[0].file)
+    shown = os.path.relpath(first, str(root))
+    if shown == os.pardir or shown.startswith(os.pardir + os.sep):
+        shown = first
+    shown = shown.replace(os.sep, "/")
+    if len(unchecked) == 1:
+        text = REFUSE_PROBLEM % (shown, unchecked[0].problem)
+    else:
+        more = len(unchecked) - 1
+        text = REFUSE_PROBLEMS % (shown, more, "file" if more == 1 else "files", unchecked[0].problem)
+    return guard.clean(text, known=known)[0]
+
+
+NO_ANSWER = object()  # guarded's answer for a clean writer call aimed at another project: print nothing
+
+
+def this_project(folder, root, found=None):
+    """Whether a writer call's folder is this session's project: no folder, or, links resolved, the
+    project root the hook works with, CLAUDE_PROJECT_DIR, or found: the folder memory.find_project
+    gives for the working folder (the top of the git repository when there is no store yet, as the
+    remember skill's facts say)."""
+    if not folder:
+        return True
+    ours = [str(root)] + [os.environ[key] for key in ("CLAUDE_PROJECT_DIR",) if os.environ.get(key)]
+    ours += [str(found)] if found else []
+    return os.path.realpath(folder) in [os.path.realpath(one) for one in ours]
+
+
+def checked_rules(rules, recall, cwd):
+    """(the rules to hand over, the files held back): each rule's file is checked and cleaned first
+    (memory.checked, with the .env files near only); a cleaned rule is read again, so it is handed
+    over cleaned, and one that could not be checked is held back."""
+    if not rules:
+        return [], []
+    try:
+        import guard
+        import memory
+        root = rules[0].root
+        known = guard.known_values(root, cwd, walk=False)
+    except Exception:  # what cannot be checked is not handed over
+        return [], [rule.file for rule in rules]
+    today = datetime.date.today()
+    kept, held, again = [], [], []
+    for rule in rules:
+        try:
+            cleaned = memory.checked(pathlib.Path(rule.root) / rule.file, today, known)
+        except Exception:
+            held.append(rule.file)
+            continue
+        if cleaned is None:
+            kept.append(rule)
+        elif cleaned.problem:
+            held.append(rule.file)
+        else:
+            again.append(rule)
+            kept.append(rule)
+    if again:
+        try:
+            fresh = {rule.file: rule for rule in recall.load(again[0].root)[0]}
+        except Exception:
+            fresh = {}
+        for rule in again:
+            at = kept.index(rule)
+            if rule.file in fresh:
+                kept[at] = fresh[rule.file]
+            else:
+                del kept[at]
+                held.append(rule.file)
+    return kept, held
+
+
+def handed_text(rules, recall, heading, cwd):
+    """The hand-over of the rules, each checked first, with a line naming those held back."""
+    kept, held = checked_rules(rules, recall, cwd)
+    text = recall.handover_text(kept, heading)
+    if held:
+        text = "\n".join(part for part in (text, HELD_BACK % ", ".join(held)) if part)
+    return text
+
+
 # --- The events -------------------------------------------------------------------------------
 
 def project_root(cwd, find_project):
     """The nearest folder with .project-memory/ at or above the call's own working folder, so a copy
     of the project inside it (a git worktree) keeps its own rules. Without one, the project Claude
     Code names, or the folder find_project falls back to."""
-    start = pathlib.Path(cwd)
+    return nearest_store(cwd) or find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+
+
+def nearest_store(start):
+    """The nearest folder with .project-memory/ at or above start; None when there is none."""
+    start = pathlib.Path(start)
     if start.is_dir():
         start = start.resolve()
         for folder in [start] + list(start.parents):
             if (folder / ".project-memory").is_dir():
                 return folder
-    return find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    return None
+
+
+def store_of_project(cwd):
+    """The folder project_root finds, when it has a .project-memory/ folder; else None. It loads
+    nothing, so the end of a turn without a store costs only Python's start."""
+    named = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    return nearest_store(cwd) or nearest_store(named if os.path.isdir(named) else os.getcwd())
+
+
+def holds_a_file(root):
+    """Whether the store holds a file the sweep would check: a regular file that is not a link."""
+    for top, _, names in os.walk(str(pathlib.Path(root) / ".project-memory")):
+        for name in names:
+            path = os.path.join(top, name)
+            if not os.path.islink(path) and os.path.isfile(path):
+                return True
+    return False
+
+
+def sweep_store(root, cwd, walk, deadline=None):
+    """(what memory.sweep cleaned or could not check in the store, the known values it used).
+    walk: the .env files of the whole project, else only near (see guard.known_values). A store
+    without a file costs no .env walk: ([], an empty set). Raises when the sweep cannot run; a file
+    it cannot check is only reported."""
+    if not holds_a_file(root):
+        return [], frozenset()
+    import guard
+    import memory
+    known = guard.known_values(root, cwd, walk=walk, deadline=deadline)
+    return memory.sweep(root, datetime.date.today(), known), known
+
+
+def problem_files(cleaned):
+    """The files the sweep could not check, as Cleaned gives them."""
+    return [one.file for one in cleaned if one.problem]
+
+
+def stop(data):
+    """The end of a turn: the store swept; the Stop answer that asks Claude to tell the person, or ""."""
+    cwd = text_of(data, "cwd") or os.getcwd()
+    root = store_of_project(cwd)
+    if root is None:
+        return ""
+    cleaned, _ = sweep_store(root, cwd, walk=True, deadline=STARTED + GUARD_SECONDS)
+    files = [one.file for one in cleaned if one.lines and not one.problem]
+    if not files or data.get("stop_hook_active") is True:
+        return ""
+    return json.dumps({"decision": "block", "reason": STOP_REASON % ", ".join(files)})
 
 
 def context(event_name, text):
@@ -177,6 +659,9 @@ def answer(event, data):
     """What the hook prints for this event; "" for nothing."""
     here = pathlib.Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(here / "scripts"))
+    sys.path.insert(0, str(here / "hooks"))  # python3 -I leaves the script's own folder off the import path
+    if event == "stop":
+        return stop(data)
     import recall  # also puts the recheck skill's folder on the path, for check_rules
     from check_rules import check_all, find_project
 
@@ -193,52 +678,133 @@ def answer(event, data):
                 forget(state, session)
             except OSError:
                 pass
+        deadline = STARTED + CHECK_SECONDS  # the sweep and the check share the check's time
         try:
-            outcomes = check_all(root, datetime.date.today(), deadline=STARTED + CHECK_SECONDS)
+            import guard  # also for the last net below
+            cleaned, known = sweep_store(root, cwd, walk=True, deadline=deadline)
+        except Exception:  # what could not be checked for secrets is not loaded
+            return FAILED_SWEEP
+        held = problem_files(cleaned)
+        try:  # a file the sweep could not check is not opened by the check either
+            outcomes = check_all(root, datetime.date.today(), deadline=deadline, known=known, skip=held)
         except Exception:  # without the check, the rules are still loaded
             outcomes = []
         if resumed:
-            return recall.changes_text(outcomes, resumed=True)
-        return recall.start_text(root, recall.changes_text(outcomes))
+            text = recall.changes_text(outcomes, resumed=True, cleaned=cleaned)
+        else:
+            text = recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned), held=held)
+        return guard.clean(text, known=known)[0]  # a last net: nothing the guard would find reaches Claude
 
     if event == "prompt":
-        rules = recall.rules_for_text(root, text_of(data, "prompt"))
-        return recall.handover_text(not_yet_handed(rules, state, session, "main"), recall.HEADING_TEXT)
+        prompt = text_of(data, "prompt")
+        swept = ""
+        if ".project-memory" in prompt.casefold():  # the message may bring a file of the store along
+            try:
+                import guard
+                import memory
+                cleaned = memory.sweep(root, datetime.date.today(), guard.known_values(root, cwd, walk=False))
+                swept = recall.changes_text([], cleaned=cleaned) if cleaned else ""
+            except Exception:  # a prompt cannot be refused; the gate still checks each read
+                pass
+        rules = recall.rules_for_text(root, prompt)
+        text = handed_text(not_yet_handed(rules, state, session, "main"), recall, recall.HEADING_TEXT, cwd)
+        return "\n\n".join(part for part in (text, swept) if part)
 
     if event == "tool":
         name = text_of(data, "tool_name")
         given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        import gate  # only here: a broken gate.py must not stop the other events
+        verdict = gate.judge(name, given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here))
+        JUDGED.append(verdict)
+        swept = ""
+        if verdict.kind:
+            try:
+                decided, swept = guarded(verdict, name, given, data, cwd, root)
+            except Exception:  # fail closed: what concerns memory and could not be checked is refused
+                return decision("deny", REFUSE_READ if verdict.kind == "read" else REFUSE_UNCHECKED)
+            if decided is NO_ANSWER:  # neither approved nor refused: Claude Code's own rules decide
+                return ""
+            if decided:
+                return decided
         if name == "Bash":
             command = given.get("command") if isinstance(given.get("command"), str) else ""
             rules = recall.rules_for_command(root, command, cwd)
         else:
             paths = tool_paths(name, given, cwd, recall)
             rules = recall.rules_for_paths(root, paths) if paths else []
-        text = recall.handover_text(not_yet_handed(rules, state, session, agent), recall.HEADING_PATHS)
+        text = handed_text(not_yet_handed(rules, state, session, agent), recall, recall.HEADING_PATHS, cwd)
+        text = "\n\n".join(part for part in (text, swept) if part)
         return context("PreToolUse", text) if text else ""
 
-    if event == "helper-start":
-        return context("SubagentStart", recall.start_text(root, helper=True))
+    if event == "helper-start":  # the main session is told what was cleaned, at its next stop or start
+        try:
+            cleaned, _ = sweep_store(root, cwd, walk=False)
+        except Exception:
+            return context("SubagentStart", FAILED_SWEEP)
+        return context("SubagentStart", recall.start_text(root, helper=True, held=problem_files(cleaned)))
     return ""
 
 
 FAILED_START = "Project memory could not be loaded: the plugin's loader failed. Rules in .project-memory/rules/ still apply."
 
 
+JUDGED = []  # the gate's verdict on this tool call, once answer has it
+
+
+def concerns_memory(raw):
+    """After a failure on a tool call: whether the call concerns memory or an instruction file. The
+    gate's verdict when answer got one, else the gate asked now; the raw text (names_memory) only
+    when the gate cannot be reached."""
+    try:
+        if not JUDGED:
+            here = pathlib.Path(__file__).resolve().parent.parent
+            sys.path.insert(0, str(here / "hooks"))
+            import gate
+            data = read_input(raw)
+            given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+            JUDGED.append(gate.judge(text_of(data, "tool_name"), given, text_of(data, "cwd") or os.getcwd(),
+                                     os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here)))
+        return bool(JUDGED[0].kind)
+    except BaseException:
+        return names_memory(raw)
+
+
+def names_memory(raw):
+    """Whether the raw input could concern memory or an instruction file: by gate.names_memory, or
+    when even gate.py cannot be loaded, by the marks in MEMORY_MARKS."""
+    try:
+        import gate
+        return gate.names_memory(raw)
+    except BaseException:
+        text = raw.decode("utf-8", "replace").replace("\\/", "/").casefold()
+        return any(mark in text for mark in MEMORY_MARKS)
+
+
+def say(text):
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    sys.stdout.flush()
+
+
 def main():
     event = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = b""
+    printed = False
     try:
-        text = answer(event, read_input())
+        raw = sys.stdin.buffer.read()
+        text = answer(event, read_input(raw))
         if text:
-            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
-            sys.stdout.flush()
+            printed = True
+            say(text)
     except BaseException:  # a hook must never fail; whatever was not printed stays unprinted
-        if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
-            try:
-                sys.stdout.buffer.write((FAILED_START + "\n").encode("utf-8"))
-                sys.stdout.flush()
-            except BaseException:
-                pass
+        if printed:
+            return 0
+        try:
+            if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
+                say(FAILED_START)
+            elif event == "tool" and concerns_memory(raw):  # and memory is not touched unchecked
+                say(decision("deny", REFUSE_UNCHECKED))
+        except BaseException:
+            pass
     return 0
 
 

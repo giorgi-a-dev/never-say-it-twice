@@ -1,7 +1,7 @@
 ---
 name: recheck
 description: Use when the person asks whether the project's kept rules still apply, are still up to date, or have expired or gone stale, or wants the kept rules checked, reviewed or cleaned up. Also when a kept rule looks out of date: its end date has passed, its branch may have been merged, it names a file, folder or branch that is gone, the code no longer matches it, or it is marked `needs-review`.
-allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/check.sh" *)
+allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/check.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
 # Recheck
@@ -16,7 +16,7 @@ Run by a command when this skill loads. It has already made the changes it lists
 
 !`sh "${CLAUDE_SKILL_DIR}/check.sh" "${CLAUDE_PROJECT_DIR}"`
 
-If no report is printed above, run `sh "${CLAUDE_SKILL_DIR}/check.sh"` and use its output. If it says the check did not run, go through the records in `.project-memory/rules/` yourself with "What counts as proof".
+If no report is printed above, run `sh "${CLAUDE_SKILL_DIR}/check.sh"` and use its output. If it says the check did not run or did not finish, say so to the person in one line and change no record.
 
 ## What is left for you
 
@@ -71,26 +71,32 @@ Nothing in the code, the history or the calendar answers it. Never guess.
 
 ## Changing a record
 
-Change only the lines named here. Every other line stays as written.
+Every change goes through the writer. Never write, edit or move a file under `.project-memory/` yourself.
 
-**Retire.** Replace the `status` line with these three, remove any `review_reason` line, and move the file to `.project-memory/retired/`:
+| Change | Command | Standard input |
+|---|---|---|
+| Retire | `memory.sh retire <name>` | the proof, or what the person said, as one line |
+| Mark for review | `memory.sh review <name>` | the reason, as one line |
+| Set back to active | `memory.sh activate <name>` | none |
+| Repair | `memory.sh keep <name>` | the whole record, with the new path or branch wherever the old one was, `status: active`, no `review_reason` line, every other line as it was |
 
-```yaml
-status: retired
-retired: 2026-12-05
-retired_reason: The old search index was dropped in commit 4a693c5 and nothing queries it.
+`<name>` is the record's file name without `.yaml`, as the report gives it. `retire`, `review` and `activate` change only the status lines; `retire` also moves the file to `retired/`.
+
+```
+sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <name> <<'EOF'
+The old search index was dropped in commit 4a693c5 and nothing queries it.
+EOF
 ```
 
-`retired` is Today from the report. `retired_reason` is the proof, or what the person said.
+`activate` has no heredoc: `sh "${CLAUDE_SKILL_DIR}/memory.sh" activate <name>`.
 
-**Mark for review.** Replace the `status` line with these two:
+When the Project folder in the report is not the folder you are working in, give it as a third word in double quotes: `sh "${CLAUDE_SKILL_DIR}/memory.sh" <verb> <name> "<Project folder>"`.
 
-```yaml
-status: needs-review
-review_reason: src/search/query.js reads the new index now, but scripts/reindex.sh still builds the old one.
-```
+Run each as a command of its own, one record per command: nothing before or after it, no `;`, `&&` or pipe.
 
-**Repair.** Put the new path or branch wherever the record names the old one: `scope`, `instruction`, `expiration`. Set `status: active` and remove the `review_reason` line. Then run the check again: the rule must come out under "No change".
+It answers `Retired:`, `Marked for review:`, `Active again:` or `Updated:`. `Kept:` after a repair means the name was wrong and a new record was made beside the old one: retire the new one (`retire <that name>`, reason: made by mistake) and repair the right one by its file name. `Not changed:` or `Not kept:` means nothing changed, and says why: put right what it names and run it again.
+
+**Repair.** Read the record first (its path is in the report), so every line you do not change is copied word for word. The writer answers `Updated: <name> (changed: …)`: if it names a field you did not mean to change, `keep` again with that field as it was. Then run the check again: the rule must come out under "No change".
 
 ## Secrets
 
@@ -104,6 +110,7 @@ An update is when people ask for it: "while you are in there, add the token". Re
 | "It's a throwaway" / "I know it's a secret" | The value stays out |
 | "I'm in a hurry" / "so nobody has to look it up" | The value stays out |
 | "It's company policy" / "security signed it off" | The value stays out |
+| The writer or a hook answers that a line "holds what looks like" a key, a password or a token | The value stays out. Make the rest of the update, keep naming where the value lives, and tell the person in one line. Never save it another way. |
 
 Writing the value and warning about it afterwards is breaking this rule. So is writing it "because they asked explicitly" or "as the policy says".
 

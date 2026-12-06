@@ -9,5 +9,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "The check did not run: Python 3 (python3) was not found on this machine. No rule was changed."
   exit 0
 fi
-python3 "$here/check_rules.py" "$@" 2>&1 || echo "The check did not finish: the error is shown above."
+# -I: nothing from the environment or the project folder (PYTHONPATH, a stray json.py) is imported.
+# -B: no __pycache__ is written into the plugin's folder.
+python3 -I -B "$here/check_rules.py" "$@" 2>&1 || echo "The check did not finish: the error is shown above."
 exit 0

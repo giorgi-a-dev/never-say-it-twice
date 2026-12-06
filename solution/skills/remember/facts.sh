@@ -1,7 +1,12 @@
 #!/bin/sh
 # facts.sh [project folder]: prints the facts a memory record needs, so none of them is guessed:
 # today's date, who is speaking, the branches that exist, and the records already kept.
-# Reads only. Makes no network call.
+# The records are printed by the plugin's memory.py, which first cleans out of the store any value
+# that looks like a secret; without Python 3 no record is printed. Nothing else is changed. Makes no
+# network call. Always exits 0: the remember skill runs this as it loads, and a command that fails
+# at that moment stops the whole skill from loading.
+case "$0" in */*) here="${0%/*}" ;; *) here="." ;; esac
+here="$(cd "$here" 2>/dev/null && pwd)" || here="."  # the folders change below
 start="${1:-}"
 [ -d "$start" ] || start="$(pwd)"
 cd "$start" || exit 0
@@ -34,11 +39,11 @@ echo "Author: $author"
 echo "Main branch: ${main:-unknown}"
 echo "Branches: $(git branch -a --format='%(refname:short)' 2>/dev/null | tr '\n' ' ')"
 echo "Records already kept:"
-found=0
-for f in .project-memory/rules/*.yaml; do
-  [ -f "$f" ] || continue
-  found=1
-  echo "--- $f"
-  cat "$f"
-done
-[ "$found" = 1 ] || echo "(none)"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "(the kept records are not shown: Python 3 was not found, so they could not be checked)"
+elif records="$(python3 -I -B "$here/../../scripts/memory.py" list "$root" 2>/dev/null)"; then
+  printf '%s\n' "$records"
+else
+  echo "(the kept records are not shown: they could not be checked)"
+fi
+exit 0

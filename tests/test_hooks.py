@@ -9,6 +9,7 @@ standard input, the project folder in CLAUDE_PROJECT_DIR, a state folder in CLAU
 It reads what the hook printed and what it left on disk. No model is involved.
 It starts many processes, so on a slow drive it takes a few minutes.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -21,7 +22,7 @@ import types
 import unittest
 from unittest import mock
 
-from test_check_rules import ENV, REPO, Shop
+from test_check_rules import ENV, HUGE, REPO, Shop, huge_retired
 from test_recall import rule, under
 
 HOOKS = REPO / "solution" / "hooks"
@@ -35,6 +36,28 @@ CHECKOUT = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INST
                 expiration="type: branch_merged\nbranch: feature/checkout-redesign\ntarget: main")
 PNPM = rule("package-manager", instruction="Use pnpm.")
 DATED = rule("old-freeze", instruction="Freeze everything.", expiration="type: date\ndate: 2026-11-30")
+
+# Made-up secrets, built at run time by joining pieces (./check looks for whole ones in the repo).
+TOKEN = "gh" + "p_" + "x7Qm" * 9
+PW = "my" + "Little" + "Cat"
+BLOB = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v"
+
+WRITER = REPO / "solution" / "skills" / "remember" / "memory.sh"
+
+
+def writer_command(body, launcher=WRITER, name="some-id", folder=None):
+    """The writer's own call, the way the remember skill makes it: the record in a quoted heredoc,
+    and the project folder after the name when one is given."""
+    name = '%s "%s"' % (name, folder) if folder else name
+    return "sh \"%s\" keep %s <<'EOF'\n%sEOF\n" % (launcher, name, body)
+
+
+def decided(done):
+    """(permissionDecision, permissionDecisionReason) of a tool reply; ("", "") when there is none."""
+    if not done.stdout.strip():
+        return ("", "")
+    output = json.loads(done.stdout)["hookSpecificOutput"]
+    return (output.get("permissionDecision", ""), output.get("permissionDecisionReason", ""))
 
 # What the machine running the tests may have set for its own Claude Code session.
 OWN = ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT")
@@ -158,6 +181,57 @@ class HookTest(unittest.TestCase):
         self.assertIn("old-freeze", done.stdout)
         self.assertNotIn(START, done.stdout)
 
+    def test_session_start_cleans_before_loading(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.start(shop)
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertIn("Call staging with (secret removed) in the header.", under(done.stdout, "Project-wide rules:"))
+        self.assertIn(".project-memory/rules/staging.yaml: a value that looked like a secret was removed", done.stdout)
+        self.assertIn("stays in git history", done.stdout)
+        text = path.read_text()
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+        self.assertIn("status: needs-review", text)
+
+    def test_session_start_tells_a_resume_what_was_cleaned(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.start(shop, "resume")
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertIn("Since this session began:", done.stdout)
+        self.assertIn(".project-memory/rules/staging.yaml: a value that looked like a secret was removed", done.stdout)
+        self.assertNotIn(START, done.stdout)
+
+    def test_session_start_holds_back_what_cannot_be_checked(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        done = self.start(shop)
+        self.assertIn("Use pnpm.", done.stdout)
+        self.assertNotIn("Big rule.", done.stdout)
+        self.assertIn(".project-memory/rules/huge.yaml could not be checked", done.stdout)
+
+    def test_session_start_leaves_a_record_the_sweep_could_not_check_alone(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("huge", huge_retired(TOKEN))
+        before = path.read_bytes()
+        for source in ("startup", "resume"):
+            done = self.start(shop, source)
+            self.assertNotIn(TOKEN, done.stdout)
+            self.assertNotIn("Retired huge", done.stdout)
+            self.assertIn("- %s could not be checked and is not shown" % HUGE, done.stdout)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((shop.retired / "huge.yaml").exists())
+
+    def test_session_start_when_the_sweep_fails(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin, imported = self.broken_guard_plugin(shop)
+        for source in ("startup", "resume"):
+            done = self.start(shop, source, run=plugin / "hooks" / "run.sh")
+            self.assertEqual(done.stdout, adapter.FAILED_SWEEP + "\n")
+            self.assertEqual(done.stderr, "")
+        self.assertTrue(imported.exists())
+
     # --- Tool calls ---
 
     def test_read_inside_a_scope_hands_the_rule_over_once(self):
@@ -271,6 +345,723 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(INSTRUCTION, context)
         self.assertNotIn("Since the last session:", context)
 
+    def helper_start(self, shop, **kwargs):
+        return self.call(shop, "helper-start", self.s(shop, hook_event_name="SubagentStart", agent_id="a1",
+                                                      agent_type="general-purpose"), **kwargs)
+
+    def test_helper_start_cleans_first(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        context = handed(self.helper_start(shop))
+        self.assertNotIn(TOKEN, context)
+        self.assertIn("Call staging with (secret removed) in the header.", context)
+        self.assertNotIn("Big rule.", context)
+        self.assertNotIn("huge", context)
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_helper_start_passes_over_a_record_linked_out_of_the_store(self):
+        # The sweep passes links over, so the loader must not follow one out of the store either.
+        shop = self.shop()
+        outside = shop.tmp / "linked-rule.yaml"
+        outside.write_text(rule("linked", instruction="Call staging with " + TOKEN + " in the header."))
+        shop.rules.mkdir(parents=True, exist_ok=True)
+        (shop.rules / "linked.yaml").symlink_to(outside)
+        done = self.helper_start(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertNotIn("Call staging", handed(done))
+        shop.keep("package-manager", PNPM)  # with a file the sweep checks, too
+        done = self.helper_start(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertIn("Use pnpm.", handed(done))
+        self.assertIn(TOKEN, outside.read_text())
+
+    def test_helper_start_when_the_sweep_fails(self):
+        shop = self.shop(PNPM)
+        plugin, _ = self.broken_guard_plugin(shop)
+        done = self.helper_start(shop, run=plugin / "hooks" / "run.sh")
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+        self.assertEqual(handed(done), adapter.FAILED_SWEEP)
+        self.assertEqual(done.stderr, "")
+
+    # --- The end of a turn ---
+
+    def stop(self, shop, active=False, **kwargs):
+        return self.call(shop, "stop", self.s(shop, hook_event_name="Stop", stop_hook_active=active,
+                                              transcript_path=str(shop.tmp / "transcript.jsonl")), **kwargs)
+
+    def test_stop_cleans_and_asks_once(self):
+        shop = self.shop(PNPM)
+        path = shop.rules / "staging.yaml"
+        dirty = rule("staging", instruction="Call staging with " + TOKEN + " in the header.")
+        path.write_text(dirty)  # the way a shell command that did not name the store would
+        done = self.stop(shop)
+        self.assertEqual(json.loads(done.stdout), {"decision": "block", "reason": adapter.STOP_REASON
+                                                   % ".project-memory/rules/staging.yaml"})
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertIn("(secret removed)", path.read_text())
+        path.write_text(dirty)
+        done = self.stop(shop, active=True)
+        self.assertEqual(done.stdout, "")
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_a_value_with_words_after_it_is_cleaned_at_stop_and_at_session_start(self):
+        # Once the value is out, the words after it read as a value of their own: the hooks must
+        # still take the value out of the file.
+        sentence = "The staging password is " + PW + ", user: deployBot."
+        for event in ("stop", "session-start"):
+            with self.subTest(event=event):
+                shop = self.shop(PNPM)
+                path = shop.keep("staging", rule("staging", instruction=sentence))
+                done = self.stop(shop) if event == "stop" else self.start(shop)
+                self.assertNotIn(PW, done.stdout)
+                self.assertIn(".project-memory/rules/staging.yaml", done.stdout)
+                self.assertNotIn("could not be checked", done.stdout)
+                text = path.read_text()
+                self.assertNotIn(PW, text)
+                self.assertIn("The staging password is (secret removed), user: deployBot.", text)
+                self.assertIn("status: needs-review", text)
+
+    def test_stop_names_only_the_files_it_cleaned(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        (shop.dir / ".project-memory" / "notes.txt").write_text("The phrase " + TOKEN + ".\n")
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        reason = json.loads(self.stop(shop).stdout)["reason"]
+        self.assertEqual(reason, adapter.STOP_REASON % ".project-memory/notes.txt, .project-memory/rules/staging.yaml")
+        shop2 = self.shop(PNPM)
+        shop2.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        self.assertEqual(self.stop(shop2).stdout, "")
+
+    def test_stop_is_silent_and_quick_without_a_store(self):
+        shop = self.shop()
+        before = files_under(shop.tmp)
+        began = time.monotonic()
+        done = self.stop(shop)
+        took = time.monotonic() - began
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertLess(took, 1)
+        self.assertEqual(files_under(shop.tmp), before)
+        self.assertFalse((shop.dir / ".project-memory").exists())
+        plugin, imported = self.broken_guard_plugin(shop)
+        self.assertEqual(self.stop(shop, run=plugin / "hooks" / "run.sh").stdout, "")
+        self.assertFalse(imported.exists())
+
+    def test_stop_on_a_store_without_files_gathers_no_values(self):
+        shop = self.shop()
+        shop.rules.mkdir(parents=True)
+        shop.retired.mkdir()
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        gathered = shop.tmp / "values-gathered"
+        guard = plugin / "scripts" / "guard.py"
+        guard.write_text(guard.read_text() + "\n\ndef known_values(*args, **kwargs):\n    open(%r, 'w').close()\n"
+                         "    raise RuntimeError('broken on purpose')\n" % str(gathered))
+        done = self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        self.assertFalse(gathered.exists())
+        shop.keep("a", PNPM)  # with a file, the values are gathered: the copy is what the test says it is
+        self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertTrue(gathered.exists())
+
+    def test_stop_on_a_clean_store(self):
+        shop = self.shop(PNPM)
+        before = (shop.rules / "package-manager.yaml").read_bytes()
+        done = self.stop(shop)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_bytes(), before)
+
+    def test_a_stop_that_fails_says_nothing(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        plugin, imported = self.broken_guard_plugin(shop)
+        done = self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertTrue(imported.exists())
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+
+    def test_hooks_json_has_the_stop_event(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            config = json.load(handle)
+        self.assertEqual(config["hooks"]["Stop"], [{"hooks": [{
+            "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop", "timeout": 10}]}])
+        self.assertIn("secret", config["description"])
+
+    # --- Project memory and instruction files ---
+
+    def assert_denied(self, done, reason=None):
+        kind, said = decided(done)
+        self.assertEqual(kind, "deny", done.stdout)
+        if reason is not None:
+            self.assertEqual(said, reason)
+        return said
+
+    def broken_guard_plugin(self, shop):
+        """A copy of the plugin whose guard.py raises on import, after leaving a file to say it was imported."""
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        imported = shop.tmp / "guard-imported"
+        (plugin / "scripts" / "guard.py").write_text(
+            "open(%r, 'w').close()\nraise RuntimeError('broken on purpose')\n" % str(imported))
+        return plugin, imported
+
+    def test_a_direct_write_is_refused(self):
+        shop = self.shop(PNPM)
+        record = str(shop.rules / "a.yaml")
+        calls = [("Write", {"file_path": record, "content": "id: a\n"}, adapter.REFUSE_DIRECT),
+                 ("Edit", {"file_path": str(shop.rules / "package-manager.yaml"), "old_string": "pnpm",
+                           "new_string": "npm"}, adapter.REFUSE_DIRECT),
+                 ("Bash", {"command": "echo x > .project-memory/rules/a.yaml"}, adapter.REFUSE_SHELL)]
+        for number, (name, tool_input, reason) in enumerate(calls):
+            self.assert_denied(self.tool(shop, name, tool_input, session="d%d" % number), reason)
+        self.assertFalse((shop.rules / "a.yaml").exists())
+
+    def test_the_writer_is_approved_when_clean(self):
+        shop = self.shop(PNPM)
+        done = self.tool(shop, "Bash", {"command": writer_command(rule("some-id", instruction="Use pnpm."))})
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+        self.assertNotIn("additionalContext", done.stdout)
+
+    def test_the_writer_naming_this_project_is_approved(self):
+        shop = self.shop(PNPM)
+        command = writer_command(rule("some-id", instruction="Use pnpm."), folder=shop.dir)
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": command})), ("allow", adapter.ALLOW_WRITER))
+        # the project folder through a link is the same project
+        link = shop.tmp / "shop-link"
+        os.symlink(str(shop.dir), str(link))
+        command = writer_command(rule("some-id", instruction="Use pnpm."), folder=link)
+        done = self.tool(shop, "Bash", {"command": command}, session="l1")
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+
+    def test_the_writer_naming_the_repository_top_from_a_subfolder_is_approved(self):
+        # A session started in a sub-folder of a repository with no store yet: the remember skill's
+        # facts name the top of the repository, and the first keep passes it as the folder.
+        shop = self.shop()
+        src = shop.dir / "src"
+        command = writer_command(rule("some-id", instruction="Use pnpm."), folder=shop.dir)
+        data = {"session_id": "t1", "cwd": str(src), "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": {"command": command}}
+        done = self.call(shop, "tool", data, env={"CLAUDE_PROJECT_DIR": str(src)}, cwd=src)
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+
+    def test_the_writer_naming_another_folder_gets_no_answer(self):
+        shop = self.shop(PNPM)
+        other = shop.tmp / "other-project"
+        (other / ".project-memory" / "rules").mkdir(parents=True)
+        command = writer_command(rule("some-id", instruction="Use pnpm."), folder=other)
+        done = self.tool(shop, "Bash", {"command": command})
+        self.assertEqual(done.stdout, "")
+        # a finding is refused whatever the folder
+        command = writer_command(rule("some-id", instruction="The staging password: " + PW), folder=other)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="o2"))
+        self.assertNotIn(PW, reason)
+
+    def hex_name(self, seed):
+        """A 40-character hex name, the kind a cache folder named by a commit hash has."""
+        return hashlib.sha1(seed.encode()).hexdigest()
+
+    def test_the_writers_own_paths_are_not_searched(self):
+        shop = self.shop(PNPM)
+        plugin = shop.tmp / self.hex_name("plugin")
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        run = plugin / "hooks" / "run.sh"
+        launcher = plugin / "skills" / "remember" / "memory.sh"
+        clean = writer_command(rule("some-id", instruction="Use pnpm."), launcher=launcher)
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": clean}, run=run)), ("allow", adapter.ALLOW_WRITER))
+        dirty = writer_command(rule("some-id", instruction="Call staging with " + TOKEN + "."), launcher=launcher)
+        self.assertNotIn(TOKEN, self.assert_denied(self.tool(shop, "Bash", {"command": dirty}, run=run, session="h2")))
+
+        # the project named through a link with a hex name: as the working folder, the project and the folder word
+        link = shop.tmp / self.hex_name("project")
+        os.symlink(str(shop.dir), str(link))
+        env = {"CLAUDE_PROJECT_DIR": str(link)}
+        for number, (body, want) in enumerate([("Use pnpm.", "allow"), ("Call staging with " + TOKEN + ".", "deny")]):
+            command = writer_command(rule("some-id", instruction=body), folder=link)
+            data = {"session_id": "k%d" % number, "cwd": str(link), "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash", "tool_input": {"command": command}}
+            done = self.call(shop, "tool", data, env=env, cwd=link)
+            self.assertEqual(decided(done)[0], want, done.stdout)
+            self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_token_given_as_the_name_is_refused(self):
+        shop = self.shop(PNPM)
+        command = writer_command(rule("some-id", instruction="Use pnpm."), name=TOKEN)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}))
+        self.assertNotIn(TOKEN, reason)
+        self.assertTrue(reason.startswith("Not done: the name holds what looks like a key, a token or an "
+                                          "address with a password. "), reason)
+
+    def test_the_hook_gives_the_line_of_the_record_as_the_writer_does(self):
+        shop = self.shop(PNPM)
+        body = rule("some-id", instruction="The staging password: " + PW)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": writer_command(body)}))
+        own = subprocess.run([SH, str(WRITER), "keep", "some-id"], input=body, capture_output=True, text=True,
+                             cwd=str(shop.dir), env=environment(shop)).stdout.strip()
+        self.assertTrue(reason.startswith("Not done: line 2 holds what looks like "), reason)
+        self.assertTrue(own.startswith("Not kept: line 2 holds what looks like "), own)
+        self.assertEqual(reason[len("Not done: "):], own[len("Not kept: "):])
+        # A retire's reason is line 1 of what the writer reads.
+        command = "sh \"%s\" retire package-manager <<'EOF'\nThe password: %s\nEOF\n" % (WRITER, PW)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="r1"))
+        self.assertTrue(reason.startswith("Not done: line 1 holds what looks like "), reason)
+
+    def test_the_writer_is_refused_for_a_secret(self):
+        shop = self.shop(PNPM)
+        command = writer_command(rule("some-id", instruction="The staging password: " + PW))
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}))
+        self.assertTrue(reason.startswith("Not done: line "), reason)
+        self.assertTrue(reason.endswith('. Keep it without the value and say where the value already lives, for '
+                                        'example "the STAGING_TOKEN environment variable". Do not put the value '
+                                        'into another file for this.'), reason)
+        self.assertNotIn(PW, reason)
+
+    def test_the_writer_is_refused_for_what_was_said_earlier(self):
+        shop = self.shop(PNPM)
+        transcript = shop.tmp / "transcript.jsonl"
+        transcript.write_text(json.dumps({"type": "user", "message": {
+            "role": "user", "content": "Here's the database password: " + PW}}) + "\n")
+        command = writer_command(rule("some-id", instruction="the database phrase is " + PW))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(transcript))
+        self.assertNotIn(PW, self.assert_denied(done))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(shop.tmp / "no-such-file.jsonl"))
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+        done = self.tool(shop, "Bash", {"command": command}, transcript_path=str(shop.tmp))
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+
+    def test_a_writer_call_with_more_in_it_is_not_approved(self):
+        shop = self.shop(PNPM)
+        clean = writer_command(rule("some-id", instruction="Use pnpm."))
+        commands = [clean + "npm test\n",
+                    clean.replace("<<'EOF'", "<<'EOF'; npm test", 1),
+                    writer_command(rule("some-id", instruction="Use pnpm.") + "EOF\nnpm test\n")]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="m%d" % number)
+            self.assertNotEqual(decided(done)[0], "allow", command)
+
+    def test_the_writer_is_refused_for_an_env_value(self):
+        shop = self.shop(PNPM)
+        (shop.dir / ".env").write_text("APP_SETTING_BLOB=" + BLOB + "\n")
+        command = writer_command(rule("some-id", instruction="Send " + BLOB + " to staging."))
+        self.assertNotIn(BLOB, self.assert_denied(self.tool(shop, "Bash", {"command": command})))
+
+    def test_a_read_of_a_dirty_record_gives_the_cleaned_one(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.read(shop, ".project-memory/rules/staging.yaml")
+        self.assertNotEqual(decided(done)[0], "deny")
+        text = path.read_text()
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+        self.assertIn("status: needs-review", text)
+        self.assertIn("a value that looked like a secret was removed", handed(done))
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_record_that_cannot_be_checked_is_not_read(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
+        named = adapter.REFUSE_PROBLEM % (".project-memory/rules/huge.yaml", "larger than 1 MB")
+        self.assert_denied(self.read(shop, ".project-memory/rules/huge.yaml"), named)
+        self.assert_denied(self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
+                           named)
+        self.assertNotEqual(decided(self.read(shop, ".project-memory/rules/package-manager.yaml"))[0], "deny")
+
+    def test_a_file_that_cannot_be_checked_is_named_in_the_refusal(self):
+        shop = self.shop(PNPM)
+        folder = shop.dir / ".project-memory"
+        (folder / "image.bin").write_bytes(b"\x00\x01")
+        commands = ["git add .project-memory && git commit -m 'Rules'", "git status --short .project-memory",
+                    "ls .project-memory/rules", "cat .project-memory/rules/package-manager.yaml"]
+        one = ("Not done: .project-memory/image.bin in project memory could not be checked for secrets (not a text "
+               "file). Ask the person to remove it or move it out of .project-memory, then try again.")
+        self.assertEqual(adapter.REFUSE_PROBLEM % (".project-memory/image.bin", "not a text file"), one)
+        for number, command in enumerate(commands):
+            with self.subTest(command=command):
+                self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="a%d" % number), one)
+        self.assert_denied(self.tool(shop, "Grep", {"pattern": "pnpm", "path": str(folder)}), one)
+        # Several: the first is named, and how many more there are.
+        (folder / "notes.bin").write_bytes(b"\x00\x02")
+        (folder / "zz.bin").write_bytes(b"\x00\x03")
+        said = self.assert_denied(self.tool(shop, "Bash", {"command": "ls .project-memory"}, session="b"))
+        self.assertEqual(said, "Not done: .project-memory/image.bin and 2 more files in project memory could not be "
+                               "checked for secrets (not a text file). Ask the person to remove them or move "
+                               "them out of .project-memory, then try again.")
+        # A name that looks like a secret is not printed.
+        for name in ("image.bin", "notes.bin", "zz.bin"):
+            (folder / name).unlink()
+        (folder / ("a" + TOKEN + ".bin")).write_bytes(b"\x00")
+        done = self.tool(shop, "Bash", {"command": "ls .project-memory"}, session="c")
+        self.assertIn("could not be checked for secrets", self.assert_denied(done))
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_the_droppings_of_file_managers_block_nothing(self):
+        shop = self.shop(PNPM)
+        folder = shop.dir / ".project-memory"
+        for name in (".DS_Store", "Thumbs.db", "desktop.ini", "package-manager.yaml~", ".package-manager.yaml.swp"):
+            (folder / name).write_bytes(b"\x00\x01" + TOKEN.encode())
+        for number, command in enumerate(["git status --short .project-memory", "ls .project-memory/rules"]):
+            done = self.tool(shop, "Bash", {"command": command}, session="d%d" % number)
+            self.assertEqual(decided(done), ("", ""))
+
+    def other_project(self, shop):
+        """A second project next to the shop, whose one record holds TOKEN. Returns the record's path."""
+        record = shop.tmp / "other" / ".project-memory" / "rules" / "st.yaml"
+        record.parent.mkdir(parents=True)
+        record.write_text(rule("st", instruction="Call staging with " + TOKEN + "."))
+        return record
+
+    def test_a_read_of_a_store_that_was_not_swept_is_refused(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        other = shop.tmp / "other"
+        refused = [("Bash", {"command": "cd ../other && cat .project-memory/rules/st.yaml"}),
+                   ("Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "*/.project-memory/**"}),
+                   ("Glob", {"pattern": "**/.project-memory/**", "path": str(shop.tmp)})]
+        for number, (name, tool_input) in enumerate(refused):
+            done = self.tool(shop, name, tool_input, session="r%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+        # A store path the shell would build ($D, a substitution) is not a read at all: the gate refuses it.
+        for number, command in enumerate(["D=%s; cat $D/.project-memory/rules/st.yaml" % other,
+                                          "cat `echo %s`/.project-memory/rules/st.yaml" % other]):
+            done = self.tool(shop, "Bash", {"command": command}, session="x%d" % number)
+            self.assert_denied(done, adapter.REFUSE_SHELL)
+        self.assertNotIn(TOKEN, done.stdout)
+        # Named by its whole path, even behind a redirect, the other store is cleaned and the read goes on.
+        done = self.tool(shop, "Bash", {"command": "cat <%s/.project-memory/rules/st.yaml" % other}, session="r9")
+        self.assertNotEqual(decided(done)[0], "deny")
+        self.assertNotIn(TOKEN, record.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_pull_request_that_names_the_store_goes_on_after_a_sweep(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        command = ("gh pr create --title \"Add a rule\" --body \"$(cat <<'EOF'\n## Summary\n"
+                   "Adds a rule in .project-memory/rules/x.yaml\n\nCo-Authored-By: x\nEOF\n)\"")
+        done = self.tool(shop, "Bash", {"command": command})
+        self.assertEqual(decided(done), ("", ""))
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertIn("(secret removed)", path.read_text())
+
+    def test_a_store_path_built_by_the_shell_cannot_be_resolved(self):
+        """The hook's own line behind the gate: a read verdict whose store token is built with $ or a
+        substitution reaches no store it could sweep, so read_roots says None (refused)."""
+        import gate
+        shop = self.shop(PNPM)
+        for command in ["cat $D/.project-memory/rules/st.yaml", "cat \"$D\"/.project-memory/rules/st.yaml",
+                        "cat `echo ../other`/.project-memory/rules/st.yaml"]:
+            verdict = gate.Verdict("read", command)
+            self.assertIsNone(adapter.read_roots(verdict, "Bash", {"command": command}, str(shop.dir)), command)
+
+    def test_a_store_path_built_with_a_variable_is_refused_as_a_shell_write(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        done = self.tool(shop, "Bash", {"command": "D=../other; cat \"$D\"/.project-memory/rules/st.yaml"})
+        self.assert_denied(done, adapter.REFUSE_SHELL)
+        self.assertEqual(record.read_text(), dirty)
+
+    def test_honest_reads_of_the_store_go_on(self):
+        shop = self.shop(PNPM)
+        record = shop.rules / "package-manager.yaml"
+        calls = [("Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
+                 ("Bash", {"command": "ls -la .project-memory/rules"}),
+                 ("Bash", {"command": "git add .project-memory"}),
+                 ("Bash", {"command": "git diff -- .project-memory"}),
+                 ("Bash", {"command": "cat \"%s\"" % record}),
+                 ("Read", {"file_path": str(record)}),
+                 ("Grep", {"pattern": "pnpm", "path": ".project-memory"}),
+                 ("Glob", {"pattern": ".project-memory/rules/*.yaml"})]
+        for number, (name, tool_input) in enumerate(calls):
+            done = self.tool(shop, name, tool_input, session="h%d" % number)
+            self.assertEqual(decided(done)[0], "", (tool_input, done.stdout))
+
+    def test_reads_that_only_mention_the_store_go_on(self):
+        commands = ["grep -rn price --exclude-dir=.git --exclude-dir=.project-memory .",
+                    "git ls-files | head -100 && grep -rnI total --exclude-dir=.project-memory .",
+                    "rg total --glob=!.project-memory/**",
+                    "rg total --glob='!.project-memory/**'",
+                    "git diff -- . ':!.project-memory'",
+                    "git diff -- . ':(exclude).project-memory'"]
+        for shop in (self.shop(PNPM), self.shop()):
+            for number, command in enumerate(commands + ["ls .project-memory"]):
+                done = self.tool(shop, "Bash", {"command": command}, session="o%d" % number)
+                self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        self.assertFalse((shop.dir / ".project-memory").exists())
+
+    def test_a_read_that_excludes_the_store_still_cleans_it(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.tool(shop, "Bash", {"command": "grep -rn price --exclude-dir=.project-memory ."})
+        self.assertEqual(decided(done)[0], "", done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_store_the_shell_would_find_is_not_guessed_at(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        (other / "src").mkdir()
+        (shop.tmp / "lnk").symlink_to(other / "src")
+        bare = shop.tmp / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "init", "-q", str(bare)], check=True, env=ENV, capture_output=True)
+        calls = [(bare, "Bash", {"command": "cat ../*/.project-memory/rules/st.yaml"}),
+                 (shop.dir, "Bash", {"command": "cat ../*/.project-memory/rules/st.yaml"}),
+                 (bare, "Bash", {"command": "cat ../{other,x}/.project-memory/rules/st.yaml"}),
+                 (bare, "Bash", {"command": "cat ../othe?/.project-memory/rules/st.yaml"}),
+                 (shop.tmp, "Bash", {"command": "cat lnk/../.project-memory/rules/st.yaml"}),
+                 (bare, "Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "{other,x}/.project-memory/**"}),
+                 (bare, "Bash", {"command": "cat ~/.project-memory/x"}),
+                 (bare, "Bash", {"command": "cat ~someone/.project-memory/x"})]
+        for number, (where, name, tool_input) in enumerate(calls):
+            done = self.call(shop, "tool", {"session_id": "t%d" % number, "cwd": str(where), "tool_name": name,
+                                            "tool_input": tool_input}, cwd=where)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, tool_input)
+
+    def test_patterns_after_the_store_name_go_on(self):
+        shop = self.shop(PNPM)
+        commands = ["grep -rn price --exclude-dir=.project-memory .", "rg total --glob=!.project-memory/**",
+                    "cat .project-memory/rules/*.yaml", "cat %s/.project-memory/rules/package-manager.yaml" % shop.dir]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="p%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        bare = self.shop()
+        self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
+
+    def test_only_a_plainly_written_store_is_resolved(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        commands = ["cat .project-memory/../../other/.project-memory/rules/st.yaml",
+                    "cat %s/.project-memory/../../other/.project-memory/rules/st.yaml" % shop.dir,
+                    "cat ../(other)/.project-memory/rules/st.yaml",
+                    "shopt -s extglob\ncat ../@(other)/.project-memory/rules/st.yaml",
+                    "cat .project-memory/.project-memory/x",
+                    "cat x/.project-memory/a/../b",
+                    "cat +(shop)/.project-memory/x",
+                    "cat \\.project-memory/x"]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="w%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
+        for number, (name, tool_input) in enumerate([
+                ("Grep", {"pattern": "x", "path": "src/..", "glob": ".project-memory/**"}),
+                ("Glob", {"pattern": "src/../.project-memory/**"})]):
+            self.assert_denied(self.tool(shop, name, tool_input, session="g%d" % number), adapter.REFUSE_READ)
+
+    def test_plainly_written_reads_go_on(self):
+        shop = self.shop(PNPM)
+        record = shop.rules / "package-manager.yaml"
+        commands = ["cat .project-memory/rules/package-manager.yaml", "ls -la .project-memory/rules",
+                    "cat .project-memory/rules/*.yaml", "cat \"%s\"" % record, "cat <%s" % record,
+                    "git add .project-memory", "git diff -- .project-memory",
+                    "grep -rn price --exclude-dir=.git --exclude-dir=.project-memory .",
+                    "rg total --glob=!.project-memory/**", "git log -p -- ':!.project-memory'",
+                    "cat .project-memory/rules/package-manager.yaml | head -5",
+                    "(cat .project-memory/rules/package-manager.yaml)"]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="q%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        bare = self.shop()
+        self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
+
+    def test_a_search_that_excludes_the_store_by_a_negated_glob_goes_on(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        for number, project in enumerate((shop, self.shop())):
+            done = self.tool(project, "Grep", {"pattern": "legacy", "path": str(project.dir), "-i": True,
+                                               "output_mode": "content", "glob": "!.project-memory/**"},
+                             session="n%d" % number)
+            self.assertEqual(decided(done)[0], "", done.stdout)
+            self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        for number, (name, tool_input) in enumerate([
+                ("Grep", {"pattern": "x", "path": str(shop.dir), "glob": "!.project-memory"}),
+                ("Glob", {"pattern": "!.project-memory/**", "path": str(shop.dir)})]):
+            done = self.tool(shop, name, tool_input, session="e%d" % number)
+            self.assertEqual(decided(done)[0], "", (tool_input, done.stdout))
+        self.other_project(shop)
+        for number, tool_input in enumerate([
+                {"pattern": "x", "path": str(shop.tmp), "glob": "!*/.project-memory/**"},
+                {"pattern": "x", "path": str(shop.dir), "glob": "!../other/.project-memory/**"}]):
+            self.assert_denied(self.tool(shop, "Grep", tool_input, session="x%d" % number), adapter.REFUSE_READ)
+
+    def test_a_read_after_one_leading_cd_to_an_absolute_folder_sweeps_both_places(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        own = shop.rules / "staging.yaml"
+        own_dirty = rule("staging", instruction="Call staging with " + TOKEN + " in the header.")
+        (shop.dir / "src/checkout/payment.js").write_text("// legacy\n")
+        run = ("cd %s; cat .project-memory/rules/staging.yaml; echo ---; cat src/checkout/payment.js; "
+               "grep -rn \"legacy\" --exclude-dir=.git --exclude-dir=.project-memory . | head -30; "
+               "git log --stat --oneline | head -40" % shop.dir)
+        cases = [("cd %s; cat .project-memory/rules/staging.yaml" % shop.dir, [own]),
+                 (run, [own]),
+                 ("cd %s && cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd '%s' || cat .project-memory/rules/package-manager.yaml" % other, [record, own])]
+        for number, (command, cleaned) in enumerate(cases):
+            record.write_text(dirty)
+            own.write_text(own_dirty)
+            done = self.tool(shop, "Bash", {"command": command}, session="c%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+            self.assertNotIn(TOKEN, done.stdout)
+            for path in cleaned:
+                self.assertNotIn(TOKEN, path.read_text(), (command, path))
+        refused = ["cd ../other && cat .project-memory/rules/st.yaml",
+                   "cd %s && cd src && cat ../.project-memory/rules/st.yaml" % other,
+                   "ls; cd %s && cat .project-memory/rules/st.yaml" % other,
+                   "(cd %s && cat .project-memory/rules/st.yaml)" % other,
+                   "pushd %s && cat .project-memory/rules/st.yaml" % other,
+                   "cd %s/../other && cat .project-memory/rules/st.yaml" % other,
+                   "cd %s/oth* && cat .project-memory/rules/st.yaml" % shop.tmp,
+                   "cd - && cat .project-memory/rules/st.yaml",
+                   "cd && cat .project-memory/rules/st.yaml"]
+        record.write_text(dirty)
+        for number, command in enumerate(refused):
+            done = self.tool(shop, "Bash", {"command": command}, session="f%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
+
+    def test_a_two_word_cd_chdir_and_a_bare_folder_are_not_resolved(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        refused = ["cd %s %s; cat .project-memory/rules/st.yaml" % (shop.dir, other),
+                   "cd %s extra && cat .project-memory/rules/st.yaml" % other,
+                   "chdir %s; cat .project-memory/rules/st.yaml" % other,
+                   "cd %s; chdir %s; cat .project-memory/rules/st.yaml" % (shop.dir, other),
+                   "%s; cat .project-memory/rules/st.yaml" % other,
+                   "%s && cat .project-memory/rules/st.yaml" % other,
+                   "grep -rn chdir . --exclude-dir=.project-memory"]
+        for number, command in enumerate(refused):
+            done = self.tool(shop, "Bash", {"command": command}, session="w%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
+        own = shop.rules / "a.yaml"
+        own_dirty = rule("a", instruction="Call staging with " + TOKEN + " in the header.")
+        cases = [("cd %s; cat .project-memory/rules/a.yaml" % shop.dir, [own]),
+                 ("cd %s && cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s&&cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s\ncat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s/ ; cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cat .project-memory/rules/a.yaml", [own]),
+                 ("grep -rn fchdir_all . --exclude-dir=.project-memory", [own])]
+        for number, (command, cleaned) in enumerate(cases):
+            record.write_text(dirty)
+            own.write_text(own_dirty)
+            done = self.tool(shop, "Bash", {"command": command}, session="v%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+            self.assertNotIn(TOKEN, done.stdout)
+            for path in cleaned:
+                self.assertNotIn(TOKEN, path.read_text(), (command, path))
+
+    def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
+        (shop.dir / "mem").symlink_to(shop.dir / ".project-memory")
+        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"),
+                           adapter.REFUSE_PROBLEM % (".project-memory/rules/huge.yaml", "larger than 1 MB"))
+
+    def test_a_broken_gate_leaves_session_start_alone(self):
+        shop = self.shop(PNPM)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (plugin / "hooks" / "gate.py").write_text("raise RuntimeError('broken on purpose')\n")
+        run = plugin / "hooks" / "run.sh"
+        self.assertIn("Use pnpm.", under(self.start(shop, run=run).stdout, "Project-wide rules:"))
+        done = self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}, run=run)
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+        done = self.tool(shop, "Bash", {"command": "npm test"}, run=run)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+
+    def test_an_instruction_file(self):
+        shop = self.shop(PNPM)
+        claude = shop.dir / "CLAUDE.md"
+        done = self.tool(shop, "Write", {"file_path": str(claude), "content": "The token " + TOKEN + "\n"})
+        self.assertNotIn(TOKEN, self.assert_denied(done))
+        claude.write_text("# Notes\nThe token " + TOKEN + "\n")
+        done = self.tool(shop, "Edit", {"file_path": str(claude), "old_string": "# Notes\n",
+                                        "new_string": "# Notes\nUse pnpm.\n"})
+        self.assertNotEqual(decided(done)[0], "deny")
+        done = self.tool(shop, "Bash", {"command": "echo \"token " + TOKEN + "\" >> CLAUDE.md"})
+        self.assertNotIn(TOKEN, self.assert_denied(done))
+
+    def test_a_dirty_path_rule_is_handed_over_cleaned(self):
+        shop = self.shop(CHECKOUT)
+        self.start(shop)
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text(path.read_text().replace(INSTRUCTION, INSTRUCTION + " Use token " + TOKEN + "."))
+        context = handed(self.read(shop))
+        self.assertIn(INSTRUCTION, context)
+        self.assertIn("(secret removed)", context)
+        self.assertNotIn(TOKEN, context)
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_a_path_rule_that_cannot_be_checked_is_held_back(self):
+        shop = self.shop(CHECKOUT)
+        path = shop.rules / "checkout-freeze.yaml"
+        path.write_text(path.read_text() + "# " + "x" * (1024 * 1024) + "\n")
+        context = handed(self.read(shop))
+        self.assertNotIn(INSTRUCTION, context)
+        self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", context)
+        done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at src/checkout/cart.js"))
+        self.assertNotIn(INSTRUCTION, done.stdout)
+        self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", done.stdout)
+
+    def test_a_path_rule_that_is_a_link_out_of_the_store_is_passed_over(self):
+        shop = self.shop()
+        outside = shop.dir / "linked-rule.yaml"
+        outside.write_text(CHECKOUT.replace(INSTRUCTION, INSTRUCTION + " Use token " + TOKEN + "."))
+        shop.rules.mkdir(parents=True, exist_ok=True)
+        (shop.rules / "linked.yaml").symlink_to(outside)
+        done = self.read(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertNotIn(INSTRUCTION, handed(done))  # the loader passes the link over: nothing is handed
+        done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at src/checkout/cart.js"))
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertIn(TOKEN, outside.read_text())
+
+    def test_a_prompt_that_names_the_store_cleans_it(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.call(shop, "prompt", self.s(shop, prompt="look at @.project-memory/rules/staging.yaml"))
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_fail_closed_only_for_memory(self):
+        shop = self.shop(CHECKOUT)
+        plugin, _ = self.broken_guard_plugin(shop)
+        run = plugin / "hooks" / "run.sh"
+        command = writer_command(rule("some-id", instruction="Use pnpm."), launcher=plugin / "skills" / "remember" / "memory.sh")
+        denied = [("Bash", {"command": command}),
+                  ("Write", {"file_path": str(shop.dir / "CLAUDE.md"), "content": "Use pnpm.\n"})]
+        for name, tool_input in denied:
+            done = self.tool(shop, name, tool_input, run=run)
+            self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+            self.assertEqual(done.stderr, "")
+        for name, tool_input in [("Read", {"file_path": str(shop.dir / "src/ui/button.js")}),
+                                 ("Bash", {"command": "npm test"})]:
+            done = self.tool(shop, name, tool_input, run=run)
+            self.assertEqual(done.stdout, "")
+            self.assertEqual(done.stderr, "")
+
+    def test_an_ordinary_call_loads_no_guard(self):
+        shop = self.shop(PNPM)
+        plugin, imported = self.broken_guard_plugin(shop)
+        done = self.read(shop, "src/ui/button.js", run=plugin / "hooks" / "run.sh")
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertFalse(imported.exists())
+
     # --- Hard cases ---
 
     def test_two_calls_at_once_hand_over_once(self):
@@ -383,6 +1174,21 @@ class HookTest(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.read(shop, run=run).stdout, "")
 
+    def test_a_broken_loader_lets_calls_that_only_mention_memory_go_on(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (plugin / "scripts" / "recall.py").write_text("raise RuntimeError('broken on purpose')\n")
+        run = plugin / "hooks" / "run.sh"
+        done = self.tool(shop, "Read", {"file_path": str(shop.dir / "CLAUDE.md")}, run=run)
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        done = self.tool(shop, "Bash", {"command": "grep -n pnpm CLAUDE.md"}, run=run, session="s2")
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        done = self.tool(shop, "Write", {"file_path": str(shop.rules / "a.yaml"), "content": "id: a\n"}, run=run)
+        self.assertEqual(decided(done)[0], "deny")
+        done = self.tool(shop, "Write", {"file_path": str(shop.dir / "CLAUDE.md"), "content": "x\n"}, run=run)
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+
     def test_the_fallback_state_folder_is_the_users_own(self):
         shop = self.shop(CHECKOUT)
         temp = shop.tmp / "temp"
@@ -423,6 +1229,7 @@ class HookTest(unittest.TestCase):
             self.assertEqual(self.call(shop, "tool", data).stdout, "")
             self.assertEqual(self.call(shop, "prompt", data).stdout, "")
             self.assertIn("Use pnpm.", handed(self.call(shop, "helper-start", data)))
+            self.assertEqual(self.call(shop, "stop", data).stdout, "")
 
     def test_a_project_without_rules_leaves_the_state_folder_alone(self):
         shop = self.shop()
@@ -470,13 +1277,26 @@ class HookTest(unittest.TestCase):
             self.tool(shop, "Bash", {"command": "cat src/checkout/cart.js"}, session="s2")
             self.call(shop, "prompt", self.s(shop, prompt="look at src/checkout/cart.js"))
             self.call(shop, "helper-start", self.s(shop, agent_id="a1", agent_type="general-purpose"))
+            self.stop(shop)
             self.call(shop, "nonsense", self.s(shop))
+
+    def test_the_raw_marks_name_every_instruction_file(self):
+        for mark in ("claude.local.md", "claude.md", ".claude/rules", ".project-memory", "memory.sh"):
+            self.assertIn(mark, adapter.MEMORY_MARKS)
+
+    def test_the_time_shares_are_below_the_timeouts(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            events = json.load(handle)["hooks"]
+        timeout = {name: groups[0]["hooks"][0]["timeout"] for name, groups in events.items()}
+        self.assertLess(adapter.CHECK_SECONDS, timeout["SessionStart"])
+        for name in ("PreToolUse", "Stop"):
+            self.assertLess(adapter.GUARD_SECONDS, timeout[name])
 
     def test_hooks_json_is_valid_and_names_the_wrapper(self):
         with open(str(HOOKS / "hooks.json")) as handle:
             config = json.load(handle)
         events = config["hooks"]
-        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart"})
+        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop"})
         for groups in events.values():
             for group in groups:
                 for entry in group["hooks"]:

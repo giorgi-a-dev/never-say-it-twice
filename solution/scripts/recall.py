@@ -13,12 +13,14 @@ records, sorts each rule into a tier, and prints the text Claude is given:
   - doubt:    a scope with a path that is gone, so nothing can trigger it by touch. Printed in
               full, like a project rule, until someone settles it.
 
-With --check, the plain checks of the recheck skill run first (check_rules.py, from the recheck
-skill's folder), so a rule that is over is retired before the text is made, and what the check
-changed is added at the end. --helper leaves that part out: a helper agent does not need it.
+With --check, the store is swept first (memory.sweep: a value that looks like a secret is
+removed, and the rule that held it is marked needs-review), then the plain checks of the recheck
+skill run (check_rules.py, from the recheck skill's folder), so a rule that is over is retired
+before the text is made. What the sweep cleaned and what the check changed are added at the end.
+--helper leaves that part out: a helper agent does not need it.
 
 The text never passes CAP characters. It reads only: it writes nothing itself, and with --check
-only check_rules.py writes, under .project-memory/. It needs Python 3.7 or newer and no extra
+only memory.py writes, under .project-memory/. It needs Python 3.7 or newer and no extra
 packages. It exits 0 when it ran and 1 when it was called wrongly (never 2, which a hook reads
 as "block").
 """
@@ -31,7 +33,7 @@ import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "skills" / "recheck"))
-from check_rules import Record, check_all, find_project, missing_paths  # noqa: E402
+from check_rules import Record, check_all, cleaned_lines, find_project, missing_paths, writer  # noqa: E402
 
 CAP = 9000
 RULES = ".project-memory/rules"
@@ -45,6 +47,8 @@ CLOSING = (
     "To keep a new rule or check the kept ones, use the remember and recheck skills.")
 
 TASKS = "Available task-specific rules (read the record before you start a task like these):"
+
+CLEANED_TELL = "Tell the person which records were cleaned, and that a value already committed stays in git history."
 
 ENDING_NOTE = ("A rule that ends on the code or on a person's word: when your work falls under it,\n"
                "look at the code or ask the person one line. Otherwise say nothing about it.")
@@ -88,11 +92,16 @@ class Rule:
 
 
 def load(root):
-    """(rules, unreadable): the rules that apply, sorted by id, and the files that could not be read."""
+    """(rules, unreadable): the rules that apply, sorted by id, and the files that could not be read.
+    A record that is a link leading out of the store is passed over: the sweep does not check what
+    it leads to, so it is never loaded."""
     root = pathlib.Path(root)
     folder = root / ".project-memory" / "rules"
+    store = os.path.realpath(str(root / ".project-memory"))
     rules, unreadable = [], []
     for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
+        if not os.path.realpath(str(path)).startswith(store + os.sep):
+            continue
         try:
             record = Record(path)
             if record.status == "retired":
@@ -143,13 +152,17 @@ def rule_text(rule, reasons=True, instruction_only=False):
     return "\n".join(lines)
 
 
-def changes_text(outcomes, resumed=False):
-    """What the check changed, as text for Claude. "" when it retired, flagged and skipped nothing.
+def changes_text(outcomes, resumed=False, cleaned=()):
+    """What the sweep cleaned and the check changed, as text for Claude. "" when nothing was
+    cleaned and the check retired, flagged and skipped nothing.
 
-    When rules were not checked in time, a line counts them. When a rule was retired, a last line
+    cleaned is what memory.sweep returned: one line for each file cleaned or not checked, ahead of
+    the check's changes, and when a value was removed a last line asks Claude to tell the person.
+    When rules were not checked in time, a line counts them. When a rule was retired, a line
     asks Claude to tell the person, and in what form.
     Never longer than CAP: first the instructions of retired rules are left out, then only as
-    many changes as fit are listed, with a line saying where the others are."""
+    many changes as fit are listed, with a line saying where the others are; the cleaned files
+    come first, so they are the last to be left out."""
     def lines(instructions):
         found = []
         for outcome in outcomes:
@@ -164,6 +177,7 @@ def changes_text(outcomes, resumed=False):
         return found
 
     heading = "Since this session began:" if resumed else "Since the last session:"
+    swept = cleaned_lines(cleaned)
     tell = []
     unchecked = len([outcome for outcome in outcomes if outcome.group == "unchecked"])
     if unchecked:
@@ -173,8 +187,10 @@ def changes_text(outcomes, resumed=False):
         tell.append("The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
                     "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\""
                     % ("next" if resumed else "first"))
+    if any(one.lines for one in cleaned):
+        tell.append(CLEANED_TELL)
     for instructions in (True, False):
-        found = lines(instructions)
+        found = swept + lines(instructions)
         if not found and not unchecked:
             return ""
         text = "\n".join([heading] + found + tell)
@@ -188,9 +204,16 @@ def changes_text(outcomes, resumed=False):
     return text[:CAP]  # not reached: the heading and the last lines alone are short
 
 
-def start_text(root, changes="", helper=False):
-    """The session-start text, never longer than CAP."""
+def start_text(root, changes="", helper=False, held=()):
+    """The session-start text, never longer than CAP.
+
+    held: files, relative to the project folder (as memory.Cleaned gives them), that must not be
+    shown because they could not be checked. Their rules are left out of every part of the text;
+    the line the changes already hold for each is the only mention of it."""
     rules, unreadable = load(root)
+    held = set(held)
+    rules = [rule for rule in rules if rule.file not in held]
+    unreadable = [name for name in unreadable if "%s/%s" % (RULES, name) not in held]
     shown = [rule for rule in rules if rule.tier in ("project", "doubt")]
     tasks = [rule for rule in rules if rule.tier == "task"]
     note = any(rule.expiration.get("type") in ("semantic", "human") or rule.status == "needs-review"
@@ -525,10 +548,20 @@ def main():
         if text:
             print(text)
         return 0
-    changes = ""
-    if args.check:
-        changes = changes_text(check_all(root, args.today or datetime.date.today()))
-    print(start_text(root, changes, args.helper))
+    if not args.check:
+        print(start_text(root, "", args.helper))
+        return 0
+    today = args.today or datetime.date.today()
+    memory = writer()
+    import guard
+    # The values the project's environment and .env files hold, gathered once, and only when there is a store.
+    known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
+    cleaned = memory.sweep(root, today, known=known)
+    held = [one.file for one in cleaned if one.problem]
+    changes = changes_text(check_all(root, today, known=known, skip=held), cleaned=cleaned)
+    text = start_text(root, changes, args.helper, held=held)
+    # A last net: the guard is loaded here anyway, and nothing it would find may reach Claude.
+    print(guard.clean(text, known=known)[0])
     return 0
 
 

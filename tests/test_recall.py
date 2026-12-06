@@ -7,6 +7,7 @@ Each test builds the throwaway shop project from make-fixture.sh, keeps records 
 .project-memory/ and reads what the loader would print. No model is involved.
 """
 import base64
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,11 +15,12 @@ import time
 import unittest
 from unittest import mock
 
-from test_check_rules import ENV, REPO, Shop, freeze
+from test_check_rules import ENV, HUGE, REPO, Shop, freeze, huge_retired
 
 sys.path.insert(0, str(REPO / "solution" / "scripts"))
 import recall  # noqa: E402
 from check_rules import Outcome  # noqa: E402
+from memory import Cleaned  # noqa: E402
 
 SCRIPT = REPO / "solution" / "scripts" / "recall.py"
 TASKS = "Available task-specific rules (read the record before you start a task like these):"
@@ -244,6 +246,94 @@ class RecallTest(unittest.TestCase):
             self.assertIn("ui-rule", only_marked)
             self.assertNotIn("Begin your", only_marked)
             self.assertNotIn("Retired", only_marked)
+
+    def test_changes_text_lists_what_was_cleaned(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        cleaned = [Cleaned(".project-memory/rules/a.yaml", (2,), ""),
+                   Cleaned(".project-memory/retired/b.yaml", (3, 4), ""),
+                   Cleaned(".project-memory/rules/c.yaml", (), "not a text file")]
+        lines = {
+            "a": "- .project-memory/rules/a.yaml: a value that looked like a secret was removed. "
+                 "The rule is marked needs-review and still applies.",
+            "b": "- .project-memory/retired/b.yaml: a value that looked like a secret was removed.",
+            "c": "- .project-memory/rules/c.yaml could not be checked and is not shown: not a text file",
+        }
+        tell = "Tell the person which records were cleaned, and that a value already committed stays in git history."
+        flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
+        for resumed, heading in ((False, "Since the last session:"), (True, "Since this session began:")):
+            text = recall.changes_text([flagged], resumed=resumed, cleaned=cleaned)
+            self.assertEqual(text.splitlines()[:4], [heading, lines["a"], lines["b"], lines["c"]])
+            self.assertIn("- ui-rule is in doubt", text)
+            self.assertEqual(text.splitlines()[-1], tell)
+            self.assertEqual(text.count(heading), 1)
+        # Only a file that could not be checked: it is named, and there is nothing to tell about cleaning.
+        text = recall.changes_text([], cleaned=cleaned[2:])
+        self.assertEqual(text, "Since the last session:\n" + lines["c"])
+        self.assertEqual(recall.changes_text([Outcome("fine", "a", "A.", "", [])], cleaned=[]), "")
+
+        # Under the cap, what was cleaned and the lines to tell are kept ahead of the other changes.
+        many = [Outcome("retired", "rule-%03d" % number, "I" * 200, "W" * 100, []) for number in range(150)]
+        text = recall.changes_text(many, cleaned=cleaned[:1])
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertEqual(text.splitlines()[1], lines["a"])
+        self.assertEqual(text.splitlines()[-1], tell)
+        self.assertIn("more changes", text)
+
+        # recall.py start --check sweeps the store first and says what it cleaned.
+        shop = Shop(self)
+        shop.keep("a", rule("a", instruction="Send the header Authorization: token %s to staging." % token))
+        done = subprocess.run([sys.executable, str(SCRIPT), "start", str(shop.dir), "--check", "--today", "2026-12-05"],
+                              env=ENV, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn(token, (shop.dir / ".project-memory" / "rules" / "a.yaml").read_text())
+        self.assertIn(lines["a"], under(done.stdout, "Since the last session:"))
+        self.assertIn(tell, under(done.stdout, "Since the last session:"))
+
+    def test_start_text_leaves_held_records_out(self):
+        shop = Shop(self)
+        shop.keep("held-project", rule("held-project", instruction="HELD project rule."))
+        shop.keep("held-task", rule("held-task", applies_when="HELD deploying", instruction="HELD task rule."))
+        shop.keep("held-doubt", rule("held-doubt", scope="\n  - src/ui/gone.js", instruction="HELD doubt rule."))
+        shop.keep("shown-project", rule("shown-project", instruction="Shown project rule."))
+        shop.keep("shown-task", rule("shown-task", applies_when="releasing", instruction="Shown task rule."))
+        shop.keep("shown-doubt", rule("shown-doubt", scope="\n  - src/ui/lost.js", instruction="Shown doubt rule."))
+        held = [".project-memory/rules/held-%s.yaml" % kind for kind in ("project", "task", "doubt")]
+        text = self.text(shop, held=held)
+        self.assertNotIn("HELD", text)
+        self.assertNotIn("held-", text)
+        self.assertIn("Shown project rule.", under(text, "Project-wide rules:"))
+        self.assertIn("Shown doubt rule.", under(text, "In doubt, still applies:"))
+        self.assertIn("releasing \u2192 .project-memory/rules/shown-task.yaml", under(text, TASKS))
+        self.assertIn("HELD project rule.", self.text(shop))
+
+        # Nor is a held record named in the line that points to the rules left out under the cap.
+        for number in range(12):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 1000))
+        text = self.text(shop, held=held + [".project-memory/rules/rule-11.yaml"])
+        self.assertIn("read these records in .project-memory/rules/:", text)
+        self.assertIn("rule-10.yaml", text)
+        self.assertNotIn("rule-11", text)
+        self.assertNotIn("held-", text)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "as root, a read-only folder can still be written")
+    def test_start_check_never_shows_a_record_it_could_not_clean(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        shop = Shop(self)
+        shop.keep("a", rule("a", instruction="Send the header Authorization: token %s to staging." % token))
+        shop.keep("b", rule("b", instruction="Use pnpm."))
+        rules = shop.dir / ".project-memory" / "rules"
+        rules.chmod(0o555)
+        self.addCleanup(rules.chmod, 0o755)
+        done = subprocess.run([sys.executable, str(SCRIPT), "start", str(shop.dir), "--check", "--today", "2026-12-05"],
+                              env=ENV, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn("Send the header", done.stdout)
+        self.assertIn("- .project-memory/rules/a.yaml could not be checked and is not shown: could not be saved",
+                      under(done.stdout, "Since the last session:"))
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
 
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]
@@ -633,6 +723,20 @@ class SpeedTest(unittest.TestCase):
 class RecallCommandTest(unittest.TestCase):
     def run_recall(self, shop, *args):
         return subprocess.run([sys.executable, str(SCRIPT)] + list(args), env=shop.env, capture_output=True, text=True)
+
+    def test_start_with_check_leaves_a_record_the_sweep_could_not_check_alone(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        shop = Shop(self)
+        path = shop.keep("huge", huge_retired(token))
+        shop.keep("b", rule("b", instruction="Use pnpm."))
+        before = path.read_bytes()
+        done = self.run_recall(shop, "start", str(shop.dir), "--check", "--today", "2026-12-05")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn("Retired huge", done.stdout)
+        self.assertIn("- %s could not be checked and is not shown" % HUGE, done.stdout)
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
+        self.assertEqual(path.read_bytes(), before)
 
     def test_start_with_check_retires_before_it_loads(self):
         shop = Shop(self)
