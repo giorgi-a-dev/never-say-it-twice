@@ -144,9 +144,20 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(sorted(store(shop)), ["retired/package-manager.yaml"])
         self.assertFalse((other / ".project-memory").exists())
 
-        # Not a folder: the project is found as without it. Four words are still wrong.
-        self.answer(run(["keep", "deploy-freeze", str(other / "not-there")], record("deploy-freeze"), cwd=shop.dir))
-        self.assertIn("rules/deploy-freeze.yaml", store(shop))
+        # Not a folder: refused, and nothing is written. Four words are still wrong.
+        before = store(shop)
+        missing = str(other / "not-there")
+        line = self.answer(run(["keep", "deploy-freeze", missing], record("deploy-freeze"), cwd=shop.dir), 1)
+        self.assertEqual(line, "Not kept: the project folder given after the name is no such folder.")
+        for verb, text in (("retire", "Done."), ("review", "Check it."), ("activate", "")):
+            with self.subTest(verb=verb):
+                line = self.answer(run([verb, "package-manager", missing], text, cwd=shop.dir), 1)
+                self.assertEqual(line, "Not changed: the project folder given after the name is no such folder.")
+        line = self.answer(run(["keep", "deploy-freeze", str(shop.dir / "README.md")], record("deploy-freeze"),
+                               cwd=shop.dir), 1)
+        self.assertEqual(line, "Not kept: the project folder given after the name is no such folder.")
+        self.assertEqual(store(shop), before)
+        self.assertFalse((other / ".project-memory").exists())
         line = self.answer(run(["keep", "deploy-freeze", folder, "more"], record("deploy-freeze"), cwd=shop.dir), 1)
         self.assertTrue(line.startswith("Not kept: call it as"), line)
 

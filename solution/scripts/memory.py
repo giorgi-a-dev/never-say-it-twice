@@ -19,8 +19,9 @@ is on disk, and a refusal changes nothing.
 A name is one file name, the record's file name without .yaml (Checkout_Freeze for a record a
 person named so). A new record kept with keep has a name of lower-case letters, digits and -,
 and its id line says the same. The project folder is found by find_project, from the folder
-given to list or sweep, or given after the name to the four verbs when it names a folder, else
-from CLAUDE_PROJECT_DIR when that names a folder, else from the working folder. (Claude Code
+given to list or sweep, or given after the name to the four verbs (a word there that names no
+folder is refused), else from CLAUDE_PROJECT_DIR when that names a folder, else from the working
+folder. (Claude Code
 does not set CLAUDE_PROJECT_DIR for the shell commands Claude runs, only for hooks.)
 
 The four verbs print one line and exit 0 when the change was made, and print one line and exit 1
@@ -542,7 +543,9 @@ def main(arguments):
         if len(arguments) not in (2, 3) or verb not in ("keep", "retire", "review", "activate"):
             raise Refused(USAGE)
         name = arguments[1]
-        folder = arguments[2] if len(arguments) == 3 and os.path.isdir(arguments[2]) else None
+        folder = arguments[2] if len(arguments) == 3 else None
+        if folder is not None and not os.path.isdir(folder):
+            raise Refused("the project folder given after the name is no such folder.")
         text = ""
         if verb != "activate":
             try:
