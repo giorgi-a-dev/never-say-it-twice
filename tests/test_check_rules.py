@@ -745,7 +745,7 @@ class CheckRulesTest(unittest.TestCase):
         problems = section(report, "Problems")
         self.assertIn("- payments-freeze (.project-memory/rules/payments-freeze.yaml)", problems)
         self.assertIn("  why: line 2 holds what looks like a key, a token or an address with a password. "
-                      "Name where the value lives instead", problems)
+                      "Keep it without the value and say where the value already lives", problems)
         self.assertNotIn("Refused", report)
         self.assertNotIn(TOKEN, report)
         self.assertEqual(section(report, "Retired"), "")

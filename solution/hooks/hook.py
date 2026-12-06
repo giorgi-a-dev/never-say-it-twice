@@ -66,8 +66,7 @@ REFUSE_DIRECT = "Project memory is changed only through the remember and recheck
 REFUSE_SHELL = ("Project memory is changed only through the remember and recheck skills, so this command was not "
                 "run. To read a record, use the Read tool; to commit project memory, use plain git add and git "
                 "commit commands.")
-REFUSE_FOUND = ("Not done: %s. Name where the value lives instead, for example "
-                "\"the STAGING_TOKEN environment variable\".")
+REFUSE_FOUND = "Not done: %s. %s"  # % (what was found, memory.INSTEAD: the writer's own advice)
 REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
 REFUSE_READ = ("Not done: this read of project memory could not be checked first. To read a record, use the Read "
                "tool with its path.")
@@ -414,7 +413,7 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
     else:  # "instruction-shell": the command's text
         found = first_finding(verdict.detail, known, said)
     if found:
-        return decision("deny", REFUSE_FOUND % found), ""
+        return decision("deny", REFUSE_FOUND % (found, memory.INSTEAD)), ""
     if verdict.kind == "writer":
         import gate
         if this_project(gate.writer_folder(verdict.detail), root):

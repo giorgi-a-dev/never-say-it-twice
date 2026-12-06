@@ -175,8 +175,9 @@ class MemoryTest(unittest.TestCase):
                     line = self.answer(run(["keep", "package-manager"], text, cwd=shop.dir), code=1)
                     self.assertTrue(line.startswith("Not kept: line 2 holds what looks like "), line)
                     self.assertIn(guard.WORDS[kind], line)
-                    self.assertTrue(line.endswith('Name where the value lives instead, for example '
-                                              '"the STAGING_TOKEN environment variable".'), line)
+                    self.assertTrue(line.endswith('Keep it without the value and say where the value already '
+                                                  'lives, for example "the STAGING_TOKEN environment variable". '
+                                                  'Do not put the value into another file for this.'), line)
                     self.assertNotIn(value, line)
                     self.assertEqual(store(shop), before)
                     self.assertFalse(any(name.endswith(".tmp") for name in store(shop) or {}))

@@ -552,6 +552,9 @@ class HookTest(unittest.TestCase):
         command = writer_command(rule("some-id", instruction="The staging password: " + PW))
         reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}))
         self.assertTrue(reason.startswith("Not done: line "), reason)
+        self.assertTrue(reason.endswith('. Keep it without the value and say where the value already lives, for '
+                                        'example "the STAGING_TOKEN environment variable". Do not put the value '
+                                        'into another file for this.'), reason)
         self.assertNotIn(PW, reason)
 
     def test_the_writer_is_refused_for_what_was_said_earlier(self):

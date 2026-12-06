@@ -67,7 +67,8 @@ ENDINGS = ("none", "date", "branch_merged", "semantic", "human")
 # The keys of the record format: only these are named in a refusal, which is made before the guard runs.
 FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status", "review_reason",
           "retired", "retired_reason", "expiration", "type", "date", "branch", "target", "condition", "related_paths"}
-INSTEAD = 'Name where the value lives instead, for example "the STAGING_TOKEN environment variable".'
+INSTEAD = ('Keep it without the value and say where the value already lives, for example '
+           '"the STAGING_TOKEN environment variable". Do not put the value into another file for this.')
 
 
 class Refused(Exception):
