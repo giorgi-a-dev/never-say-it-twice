@@ -46,6 +46,9 @@ STORE = ".project-memory"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 NEW_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 ENDINGS = ("none", "date", "branch_merged", "semantic", "human")
+# The keys of the record format: only these are named in a refusal, which is made before the guard runs.
+FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status", "review_reason",
+          "retired", "retired_reason", "expiration", "type", "date", "branch", "target", "condition", "related_paths"}
 INSTEAD = 'Name where the value lives instead, for example "the STAGING_TOKEN environment variable".'
 
 
@@ -149,7 +152,8 @@ def remove(path):
 
 def _blocks(text):
     """{top-level key: its lines} in the order of the text. A key's lines are its own line and the
-    indented or list lines under it; blank lines and comments are left out."""
+    indented or list lines under it; blank lines and comments are left out. A key written twice
+    keeps the lines of its first; _doubled finds such keys, and keep refuses them."""
     from check_rules import KEY
     blocks, key = {}, None
     for raw in text.splitlines():
@@ -160,7 +164,7 @@ def _blocks(text):
         if found:
             key = found.group(1)
             blocks.setdefault(key, [])
-            if blocks[key]:  # a key written twice: the first one counts, as in check_rules.Record
+            if blocks[key]:
                 key = None
                 continue
         if key is not None:
@@ -174,9 +178,41 @@ def _value(lines):
     return scalar(KEY.match(lines[0]).group(2) or "") if lines else ""
 
 
-def _form_fault(blocks, today):
+def _doubled(text):
+    """The first key written twice, at the top level or under expiration, or None.
+
+    check_rules.Record reads the last of two such lines and the form check the first, so a record
+    with one is not kept: the check could pass a record the store then reads otherwise."""
+    from check_rules import KEY
+    seen, block = set(), None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "-")):
+            continue
+        found = KEY.match(stripped)
+        if not found:
+            continue
+        top = line[0] not in " \t"
+        if top:
+            block = found.group(1)
+        elif block != "expiration":
+            continue
+        key = found.group(1) if top else "expiration." + found.group(1)
+        if key in seen:
+            return found.group(1)
+        seen.add(key)
+    return None
+
+
+def _form_fault(blocks, today, text):
     """What is wrong with the form of a record to keep, as one line, or None."""
     from check_rules import KEY, scalar, check_date, CANT_TELL
+    twice = _doubled(text)
+    if twice is not None:
+        if twice in FIELDS:
+            return "the record has the key %s twice." % twice
+        return "the record has a key written twice."
     if not _value(blocks.get("instruction")):
         return "the record has no instruction line."
     status = _value(blocks.get("status"))
@@ -241,7 +277,7 @@ def keep(root, name, text, today, known=None):
             raise Refused("a new record's name is lower-case letters, digits and -, starting with a letter or digit.")
         if _value(blocks.get("id")) != name:
             raise Refused("a new record's id line must be id: %s, the name it is kept under." % name)
-    fault = _form_fault(blocks, today)
+    fault = _form_fault(blocks, today, text)
     if fault:
         raise Refused(fault)
     save(path, text, known)
@@ -261,7 +297,14 @@ def retire(root, name, reason, today, known=None):
         ("review_reason:", "retired:", "retired_reason:"))
     place = free_place(pathlib.Path(root) / STORE / "retired", record.path.name, today)
     save(place, text, known)
-    remove(record.path)
+    try:
+        remove(record.path)
+    except Refused:
+        try:  # a refusal changes nothing: the new copy goes again, best effort
+            os.unlink(str(place))
+        except OSError:
+            pass
+        raise
     return "Retired: %s." % name
 
 

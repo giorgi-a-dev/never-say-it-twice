@@ -156,7 +156,7 @@ class MemoryTest(unittest.TestCase):
                                               '"the STAGING_TOKEN environment variable".'), line)
                     self.assertNotIn(value, line)
                     self.assertEqual(store(shop), before)
-                    self.assertFalse(any(name.endswith(".tmp") for name in before or {}))
+                    self.assertFalse(any(name.endswith(".tmp") for name in store(shop) or {}))
 
     def test_keep_refuses_a_bad_form(self):
         shop = Shop(self)
@@ -180,6 +180,16 @@ class MemoryTest(unittest.TestCase):
             ("npm-rule", record(), "Not kept: a new record's id line must be id: npm-rule, the name it is kept under."),
             ("Package-Manager", record(),
              "Not kept: a new record's name is lower-case letters, digits and -, starting with a letter or digit."),
+        ]
+        twice = record() + "status: retired\n"
+        cases += [
+            ("package-manager", twice, "Not kept: the record has the key status twice."),
+            ("package-manager", record().replace("reason: not given\n", "reason: not given\ninstruction:\n"),
+             "Not kept: the record has the key instruction twice."),
+            ("package-manager", record(expiration="type: none\ntype: someday"),
+             "Not kept: the record has the key type twice."),
+            ("package-manager", record() + "Mystery_Field: a\nMystery_Field: b\n",
+             "Not kept: the record has a key written twice."),
         ]
         bad_name = ("Not kept: a name is one file name: letters, digits, '.', '_' or '-', "
                     "starting with a letter or digit.")
@@ -255,6 +265,22 @@ class MemoryTest(unittest.TestCase):
             memory.keep(shop.dir, "package-manager", record(instruction="Send %s." % STAGING), TODAY, known={STAGING})
         self.assertNotIn(STAGING, str(refused.exception))
         self.assertFalse(shop.rules.exists() and any(shop.rules.iterdir()))
+
+    def test_retire_takes_the_new_copy_away_when_the_old_file_stays(self):
+        shop = Shop(self)
+        shop.keep("checkout-freeze", FREEZE)
+        before = store(shop)
+
+        def stuck(path):
+            raise memory.Refused("the file could not be removed (Permission denied).")
+        original = memory.remove
+        memory.remove = stuck
+        try:
+            with self.assertRaises(memory.Refused):
+                memory.retire(shop.dir, "checkout-freeze", "Over.", TODAY, known=())
+        finally:
+            memory.remove = original
+        self.assertEqual(store(shop), before)
 
     def test_library_refuses_outside_the_store_and_fails_closed(self):
         shop = Shop(self)
