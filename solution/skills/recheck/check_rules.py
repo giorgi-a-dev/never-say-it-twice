@@ -295,9 +295,12 @@ def yaml_text(text):
     return text if safe else '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def write(path, text):
-    """Writes text to path through memory.save; raises memory.Refused when it holds a secret."""
-    writer().save(path, text)
+def write(path, text, known=None):
+    """Writes text to path through memory.save; raises memory.Refused when it holds a secret.
+
+    known: the values guard.known_values gave, when the caller has them already; None makes the
+    writer gather them, which walks the project's .env files again."""
+    writer().save(path, text, known)
 
 
 def with_status(record, new_lines, dropped):
@@ -321,12 +324,12 @@ def free_place(folder, name, today):
     return place
 
 
-def retire(record, retired_folder, today, why):
+def retire(record, retired_folder, today, why, known=None):
     text = with_status(
         record, ["status: retired", "retired: %s" % today.isoformat(), "retired_reason: %s" % yaml_text(why)],
         ("review_reason:", "retired:", "retired_reason:"))
     place = free_place(retired_folder, record.path.name, today)
-    write(place, text)
+    write(place, text, known)
     memory = writer()
     try:
         memory.remove(record.path)
@@ -339,15 +342,17 @@ def retire(record, retired_folder, today, why):
     return place
 
 
-def flag(record, why):
+def flag(record, why, known=None):
     write(record.path, with_status(
-        record, ["status: needs-review", "review_reason: %s" % yaml_text(why)], ("review_reason:",)))
+        record, ["status: needs-review", "review_reason: %s" % yaml_text(why)], ("review_reason:",)), known)
 
 
 # --- One rule, then all of them ---------------------------------------------------------------
 
-def check_rule(path, root, git, today, dry_run):
-    """Checks one record, applies what is conclusive, and returns what it did as an Outcome."""
+def check_rule(path, root, git, today, dry_run, known=None):
+    """Checks one record, applies what is conclusive, and returns what it did as an Outcome.
+
+    known is handed to every write (see write)."""
     record = Record(path)
     shown = path.relative_to(root).as_posix()
     lines = ["- %s (%s)" % (record.id, shown)]
@@ -391,7 +396,7 @@ def check_rule(path, root, git, today, dry_run):
         if not dry_run:
             memory = writer()
             try:
-                place = retire(record, retired_folder, today, detail)
+                place = retire(record, retired_folder, today, detail, known)
             except memory.Refused as refused:
                 return problem(str(refused))
             lines.append("  now in: %s" % place.relative_to(root).as_posix())
@@ -420,7 +425,7 @@ def check_rule(path, root, git, today, dry_run):
         if not dry_run:
             memory = writer()
             try:
-                flag(record, " ".join(doubts))
+                flag(record, " ".join(doubts), known)
             except memory.Refused as refused:
                 return problem(str(refused))
         return outcome("flagged", " ".join(doubts), ["  why: %s" % " ".join(doubts)] + facts)
@@ -439,13 +444,15 @@ def unchecked(path, root):
     return Outcome("unchecked", rule_id, instruction, "", ["- %s (%s)" % (rule_id, path.relative_to(root).as_posix())])
 
 
-def check_all(root, today, dry_run=False, deadline=None):
+def check_all(root, today, dry_run=False, deadline=None, known=None):
     """Checks every rule kept under root, in file-name order, and returns an Outcome for each.
 
     Gives [] when there is no rules/ folder or it is empty. One record that cannot be read or
     changed becomes a "problems" outcome and does not stop the others. deadline, a time.monotonic()
     value, is looked at before each rule: from then on each rule is left as it is and comes back
     as "unchecked". Without one (the command line), every rule is checked however long it takes.
+    known, the values guard.known_values gave, is handed to every write so that none walks the
+    .env files again; None lets each write gather them itself.
     """
     rules = root / ".project-memory" / "rules"
     paths = sorted(rules.glob("*.yaml")) if rules.is_dir() else []
@@ -456,7 +463,7 @@ def check_all(root, today, dry_run=False, deadline=None):
             outcomes.append(unchecked(path, root))
             continue
         try:
-            outcomes.append(check_rule(path, root, git, today, dry_run))
+            outcomes.append(check_rule(path, root, git, today, dry_run, known))
         except Exception as problem:  # one record that cannot be read or changed must not stop the others
             why = "%s: %s" % (type(problem).__name__, problem)
             outcomes.append(Outcome("problems", path.stem, "", why, [
@@ -517,7 +524,7 @@ def main():
     # The values the project's environment and .env files hold, gathered once, and only when there is a store.
     known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
     cleaned = memory.sweep(root, today, known=known, dry_run=args.dry_run)
-    outcomes = check_all(root, today, args.dry_run)
+    outcomes = check_all(root, today, args.dry_run, known=known)
     report = ["Project folder: %s" % root, "Today: %s" % today.isoformat()]
     report += report_lines(outcomes, cleaned, args.dry_run)
     # Every line passes through the guard: in a dry run the records were not cleaned on disk, and

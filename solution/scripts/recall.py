@@ -199,9 +199,16 @@ def changes_text(outcomes, resumed=False, cleaned=()):
     return text[:CAP]  # not reached: the heading and the last lines alone are short
 
 
-def start_text(root, changes="", helper=False):
-    """The session-start text, never longer than CAP."""
+def start_text(root, changes="", helper=False, held=()):
+    """The session-start text, never longer than CAP.
+
+    held: files, relative to the project folder (as memory.Cleaned gives them), that must not be
+    shown because they could not be checked. Their rules are left out of every part of the text;
+    the line the changes already hold for each is the only mention of it."""
     rules, unreadable = load(root)
+    held = set(held)
+    rules = [rule for rule in rules if rule.file not in held]
+    unreadable = [name for name in unreadable if "%s/%s" % (RULES, name) not in held]
     shown = [rule for rule in rules if rule.tier in ("project", "doubt")]
     tasks = [rule for rule in rules if rule.tier == "task"]
     note = any(rule.expiration.get("type") in ("semantic", "human") or rule.status == "needs-review"
@@ -536,12 +543,19 @@ def main():
         if text:
             print(text)
         return 0
-    changes = ""
-    if args.check:
-        today = args.today or datetime.date.today()
-        cleaned = writer().sweep(root, today)
-        changes = changes_text(check_all(root, today), cleaned=cleaned)
-    print(start_text(root, changes, args.helper))
+    if not args.check:
+        print(start_text(root, "", args.helper))
+        return 0
+    today = args.today or datetime.date.today()
+    memory = writer()
+    import guard
+    # The values the project's environment and .env files hold, gathered once, and only when there is a store.
+    known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
+    cleaned = memory.sweep(root, today, known=known)
+    changes = changes_text(check_all(root, today, known=known), cleaned=cleaned)
+    text = start_text(root, changes, args.helper, held=[one.file for one in cleaned if one.problem])
+    # A last net: the guard is loaded here anyway, and nothing it would find may reach Claude.
+    print(guard.clean(text, known=known)[0])
     return 0
 
 

@@ -7,6 +7,7 @@ Each test builds the throwaway shop project from make-fixture.sh, keeps records 
 .project-memory/ and reads what the loader would print. No model is involved.
 """
 import base64
+import os
 import pathlib
 import subprocess
 import sys
@@ -288,6 +289,51 @@ class RecallTest(unittest.TestCase):
         self.assertNotIn(token, (shop.dir / ".project-memory" / "rules" / "a.yaml").read_text())
         self.assertIn(lines["a"], under(done.stdout, "Since the last session:"))
         self.assertIn(tell, under(done.stdout, "Since the last session:"))
+
+    def test_start_text_leaves_held_records_out(self):
+        shop = Shop(self)
+        shop.keep("held-project", rule("held-project", instruction="HELD project rule."))
+        shop.keep("held-task", rule("held-task", applies_when="HELD deploying", instruction="HELD task rule."))
+        shop.keep("held-doubt", rule("held-doubt", scope="\n  - src/ui/gone.js", instruction="HELD doubt rule."))
+        shop.keep("shown-project", rule("shown-project", instruction="Shown project rule."))
+        shop.keep("shown-task", rule("shown-task", applies_when="releasing", instruction="Shown task rule."))
+        shop.keep("shown-doubt", rule("shown-doubt", scope="\n  - src/ui/lost.js", instruction="Shown doubt rule."))
+        held = [".project-memory/rules/held-%s.yaml" % kind for kind in ("project", "task", "doubt")]
+        text = self.text(shop, held=held)
+        self.assertNotIn("HELD", text)
+        self.assertNotIn("held-", text)
+        self.assertIn("Shown project rule.", under(text, "Project-wide rules:"))
+        self.assertIn("Shown doubt rule.", under(text, "In doubt, still applies:"))
+        self.assertIn("releasing \u2192 .project-memory/rules/shown-task.yaml", under(text, TASKS))
+        self.assertIn("HELD project rule.", self.text(shop))
+
+        # Nor is a held record named in the line that points to the rules left out under the cap.
+        for number in range(12):
+            name = "rule-%02d" % number
+            shop.keep(name, rule(name, instruction="Instruction %s " % name + "y" * 1000))
+        text = self.text(shop, held=held + [".project-memory/rules/rule-11.yaml"])
+        self.assertIn("read these records in .project-memory/rules/:", text)
+        self.assertIn("rule-10.yaml", text)
+        self.assertNotIn("rule-11", text)
+        self.assertNotIn("held-", text)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "as root, a read-only folder can still be written")
+    def test_start_check_never_shows_a_record_it_could_not_clean(self):
+        token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole
+        shop = Shop(self)
+        shop.keep("a", rule("a", instruction="Send the header Authorization: token %s to staging." % token))
+        shop.keep("b", rule("b", instruction="Use pnpm."))
+        rules = shop.dir / ".project-memory" / "rules"
+        rules.chmod(0o555)
+        self.addCleanup(rules.chmod, 0o755)
+        done = subprocess.run([sys.executable, str(SCRIPT), "start", str(shop.dir), "--check", "--today", "2026-12-05"],
+                              env=ENV, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertNotIn(token, done.stdout)
+        self.assertNotIn("Send the header", done.stdout)
+        self.assertIn("- .project-memory/rules/a.yaml could not be checked and is not shown: could not be saved",
+                      under(done.stdout, "Since the last session:"))
+        self.assertIn("Use pnpm.", under(done.stdout, "Project-wide rules:"))
 
     def test_changes_text_is_empty_when_nothing_changed(self):
         outcomes = [Outcome("fine", "a", "A.", "", []), Outcome("judge", "b", "B.", "", [])]

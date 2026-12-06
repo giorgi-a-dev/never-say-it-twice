@@ -720,8 +720,8 @@ class CheckRulesTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("check_rules", SCRIPT)
         check_rules = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(check_rules)
-        sys.path.insert(0, str(REPO / "solution" / "scripts"))
-        import memory
+        with unittest.mock.patch.object(sys, "path", [str(REPO / "solution" / "scripts")] + sys.path):
+            import memory
         out = io.StringIO()
         arguments = ["check_rules.py", str(shop.dir), "--today", TODAY]
         with unittest.mock.patch.object(memory, "sweep", lambda *args, **kwargs: []), \
@@ -857,6 +857,20 @@ class CheckAllTest(unittest.TestCase):
             ("unchecked", "package-manager"), ("unchecked", "payments-freeze"), ("unchecked", "pricing-freeze")])
         self.assertEqual(out[1].instruction, "Do not modify anything under src/checkout.")
         self.assertEqual(self.everything_under_memory(shop), before)
+
+    def test_check_all_hands_the_known_values_to_every_write(self):
+        # Gathering the known values walks the .env files: a check given them must not walk again for each change.
+        shop = self.three_rules()
+        with unittest.mock.patch.object(sys, "path", [str(REPO / "solution" / "scripts")] + sys.path):
+            import guard
+        calls = []
+        real = guard.known_values
+        with unittest.mock.patch.object(guard, "known_values", lambda *a, **k: calls.append(a) or real(*a, **k)):
+            out = {o.id: o.group for o in self.check_rules.check_all(shop.dir, self.TODAY, known=frozenset())}
+            self.assertEqual((out["payments-freeze"], out["pricing-freeze"]), ("retired", "flagged"))
+            self.assertEqual(calls, [])
+            self.check_rules.flag(self.check_rules.Record(shop.rules / "package-manager.yaml"), "A doubt.")
+            self.assertEqual(len(calls), 1)  # without known, the writer gathers them itself, as before
 
     def test_check_all_checks_until_its_deadline(self):
         shop = self.three_rules()
