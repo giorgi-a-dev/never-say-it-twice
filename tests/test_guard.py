@@ -79,6 +79,9 @@ MUST_FIND = [
     ("apiKey: " + "abc12345", "label", "abc12345"),
     # An address with an empty user name.
     ("redis" + "://:" + REDISPW + "@localhost:6379", "shape", REDISPW),
+    # A random-looking run stops at "=", but takes base64 padding at its end.
+    ("STAGING_BLOB=" + BLOB, "shape", BLOB),
+    ("the blob " + BLOB + "==", "shape", BLOB + "=="),
 ]
 
 # Lines whose value is a reference or a placeholder, or whose name only looks like a label.
@@ -91,6 +94,8 @@ MUST_PASS_LABELLED = [
     "authorName: Dana12345",
     "tokenizer: bert2x99",
     "monkey: abc12345",
+    # "=" is not part of a random-looking run, and neither side is random-looking by itself.
+    "LONG_SETTING_NAME_FOR_BUILDS=" + "release_candidate_2026_v3",
 ]
 
 # Texts whose value clean replaces with MARK, which must never be found again.
@@ -153,6 +158,7 @@ class GuardTest(unittest.TestCase):
         self.assertNotIn(PW, cleaned)
         self.assertNotIn(TOKEN, cleaned)
         self.assertEqual(clean(cleaned)[1], [])
+        self.assertEqual(clean("STAGING_BLOB=" + BLOB)[0], "STAGING_BLOB=" + MARK)
 
     def test_the_marker_is_never_a_finding(self):
         for text in [row[0] for row in MUST_FIND] + MARKED:

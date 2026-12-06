@@ -61,7 +61,8 @@ SHAPES = [re.compile(source) for source in (
     _EDGE + r"[Bb]earer [A-Za-z0-9._~+/-]{20,}",
 )]
 
-_RANDOM_RUN = re.compile(r"(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_+=-])")
+# "=" is only base64 padding at the end of a run, so in NAME=value the run is the value alone.
+_RANDOM_RUN = re.compile(r"(?<![A-Za-z0-9_+-])[A-Za-z0-9_+-]{24,}={0,2}(?![A-Za-z0-9_+=-])")
 _HEX_RUN = re.compile(r"(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])")
 _AFTER_COMMIT = re.compile(r"(?i)(?<![A-Za-z])commit[\s:]*$")
 
