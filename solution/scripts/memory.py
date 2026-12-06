@@ -37,8 +37,9 @@ As a library (the other scripts of the plugin change the store only through thes
   sweep(root, today, known=None, dry_run=False)
                                  cleans the whole store; a list of Cleaned(file, lines, problem)
   checked(path, today, known=None)
-                                 cleans one file of the store; its Cleaned, or None when clean;
-                                 Refused for a path outside .project-memory/
+                                 cleans one file of the store; its Cleaned, or None when clean (a
+                                 link out of the store is a problem); Refused for a path outside
+                                 .project-memory/
   listing(root, today, known=None)
                                  the text list prints
   find_project(start=None)       the project folder
@@ -448,14 +449,18 @@ def sweep(root, today, known=None, dry_run=False):
 
 def checked(path, today, known=None):
     """Checks one file of the store and cleans it as sweep does. Returns its Cleaned, or None when
-    it was clean, does not exist, or leads outside the store (a link there is not followed). A
-    link that stays inside the store is checked as the file it leads to, under that file's name.
-    Something that is not a regular file comes back with a problem, and is never opened."""
+    it was clean or does not exist. A link that leads outside the store is not followed: it comes
+    back with a problem, so that what it leads to is never handed over unchecked. A link that
+    stays inside the store is checked as the file it leads to, under that file's name. Something
+    that is not a regular file comes back with a problem, and is never opened."""
     root = _inside(path, "the file to check")
     real_store = os.path.realpath(str(pathlib.Path(root) / STORE))
     target = os.path.realpath(os.path.abspath(str(path)))
-    if not target.startswith(real_store + os.sep) or not os.path.exists(target):
+    if not os.path.exists(target):
         return None
+    if not target.startswith(real_store + os.sep):
+        given = pathlib.Path(os.path.abspath(str(path))).relative_to(pathlib.Path(os.path.abspath(str(root))))
+        return Cleaned(given.as_posix(), (), "a link out of the store")
     relative = pathlib.Path(target).relative_to(real_store)
     shown = (pathlib.PurePosixPath(STORE) / relative.as_posix()).as_posix()
     if not os.path.isfile(target):

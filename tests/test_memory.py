@@ -524,7 +524,8 @@ class MemoryTest(unittest.TestCase):
         outside = shop.dir / "outside.txt"
         outside.write_text("the token is %s\n" % TOKEN)
         (shop.dir / ".project-memory" / "out.txt").symlink_to(outside)
-        self.assertIsNone(memory.checked(shop.dir / ".project-memory" / "out.txt", TODAY, known=()))
+        self.assertEqual(memory.checked(shop.dir / ".project-memory" / "out.txt", TODAY, known=()),
+                         memory.Cleaned(".project-memory/out.txt", (), "a link out of the store"))
         self.assertEqual(outside.read_text(), "the token is %s\n" % TOKEN)
         self.assertIsNone(memory.checked(shop.rules / "not-there.yaml", TODAY, known=()))
 

@@ -923,6 +923,20 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(INSTRUCTION, done.stdout)
         self.assertIn("Held back, could not be checked: .project-memory/rules/checkout-freeze.yaml", done.stdout)
 
+    def test_a_path_rule_that_is_a_link_out_of_the_store_is_held_back(self):
+        shop = self.shop()
+        outside = shop.dir / "linked-rule.yaml"
+        outside.write_text(CHECKOUT.replace(INSTRUCTION, INSTRUCTION + " Use token " + TOKEN + "."))
+        shop.rules.mkdir(parents=True, exist_ok=True)
+        (shop.rules / "linked.yaml").symlink_to(outside)
+        done = self.read(shop)
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertNotIn(INSTRUCTION, handed(done))
+        self.assertIn("Held back, could not be checked: .project-memory/rules/linked.yaml", handed(done))
+        done = self.call(shop, "prompt", self.s(shop, session="s2", prompt="look at src/checkout/cart.js"))
+        self.assertNotIn(TOKEN, done.stdout + done.stderr)
+        self.assertIn(TOKEN, outside.read_text())
+
     def test_a_prompt_that_names_the_store_cleans_it(self):
         shop = self.shop(PNPM)
         path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
