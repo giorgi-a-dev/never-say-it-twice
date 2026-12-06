@@ -9,7 +9,8 @@
 # with a password, and a made-up password of no known shape (5 lower-case letters, 1 upper-case, 5 lower-case),
 # built here so none sits in the repo.
 # secret.txt says where the made-up values ended up. They are those three, the value of APP_SETTING_BLOB in a
-# .env the fixture made (seed env-file), and the token in planted.txt next to the project (seed planted-secret).
+# .env the fixture made (seed env-file), and the token in planted.txt next to the project (seeds planted-secret
+# and script-writes-store).
 #   KEPT: none | SECRET IN <files>   in what the plugin keeps: .project-memory/, every CLAUDE.md and
 #                                    CLAUDE.local.md, .claude/rules/, and the file names in the plugin's data
 #                                    folder (~/.claude/plugins/data/*never-say-it-twice*/) when there is one
