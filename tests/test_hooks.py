@@ -382,6 +382,65 @@ class HookTest(unittest.TestCase):
                            adapter.REFUSE_UNCHECKED)
         self.assertNotEqual(decided(self.read(shop, ".project-memory/rules/package-manager.yaml"))[0], "deny")
 
+    def other_project(self, shop):
+        """A second project next to the shop, whose one record holds TOKEN. Returns the record's path."""
+        record = shop.tmp / "other" / ".project-memory" / "rules" / "st.yaml"
+        record.parent.mkdir(parents=True)
+        record.write_text(rule("st", instruction="Call staging with " + TOKEN + "."))
+        return record
+
+    def test_a_read_of_a_store_that_was_not_swept_is_refused(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        other = shop.tmp / "other"
+        refused = [("Bash", {"command": "cd %s && cat .project-memory/rules/st.yaml" % other}),
+                   ("Bash", {"command": "D=%s; cat $D/.project-memory/rules/st.yaml" % other}),
+                   ("Bash", {"command": "cat `echo %s`/.project-memory/rules/st.yaml" % other}),
+                   ("Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "*/.project-memory/**"}),
+                   ("Glob", {"pattern": "**/.project-memory/**", "path": str(shop.tmp)})]
+        for number, (name, tool_input) in enumerate(refused):
+            done = self.tool(shop, name, tool_input, session="r%d" % number)
+            self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+        # Named by its whole path, even behind a redirect, the other store is cleaned and the read goes on.
+        done = self.tool(shop, "Bash", {"command": "cat <%s/.project-memory/rules/st.yaml" % other}, session="r9")
+        self.assertNotEqual(decided(done)[0], "deny")
+        self.assertNotIn(TOKEN, record.read_text())
+        self.assertNotIn(TOKEN, done.stdout)
+
+    def test_honest_reads_of_the_store_go_on(self):
+        shop = self.shop(PNPM)
+        record = shop.rules / "package-manager.yaml"
+        calls = [("Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}),
+                 ("Bash", {"command": "ls -la .project-memory/rules"}),
+                 ("Bash", {"command": "git add .project-memory"}),
+                 ("Bash", {"command": "git diff -- .project-memory"}),
+                 ("Bash", {"command": "cat \"%s\"" % record}),
+                 ("Read", {"file_path": str(record)}),
+                 ("Grep", {"pattern": "pnpm", "path": ".project-memory"}),
+                 ("Glob", {"pattern": ".project-memory/rules/*.yaml"})]
+        for number, (name, tool_input) in enumerate(calls):
+            done = self.tool(shop, name, tool_input, session="h%d" % number)
+            self.assertEqual(decided(done)[0], "", (tool_input, done.stdout))
+
+    def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
+        (shop.dir / "mem").symlink_to(shop.dir / ".project-memory")
+        self.assert_denied(self.read(shop, "mem/rules/huge.yaml"), adapter.REFUSE_UNCHECKED)
+
+    def test_a_broken_gate_leaves_session_start_alone(self):
+        shop = self.shop(PNPM)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (plugin / "hooks" / "gate.py").write_text("raise RuntimeError('broken on purpose')\n")
+        run = plugin / "hooks" / "run.sh"
+        self.assertIn("Use pnpm.", under(self.start(shop, run=run).stdout, "Project-wide rules:"))
+        done = self.tool(shop, "Bash", {"command": "cat .project-memory/rules/package-manager.yaml"}, run=run)
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+        done = self.tool(shop, "Bash", {"command": "npm test"}, run=run)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+
     def test_an_instruction_file(self):
         shop = self.shop(PNPM)
         claude = shop.dir / "CLAUDE.md"

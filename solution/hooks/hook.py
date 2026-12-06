@@ -27,7 +27,8 @@ For every other call it only adds context; for project memory and the instructio
   - a change of the store other than through the writer is refused;
   - the writer's own call is checked by all four detectors of guard.py, and approved (so it
     runs without asking) when nothing is found;
-  - a read of the store cleans the store first; a file that could not be checked is not read;
+  - a read of the store cleans the store first; a file that could not be checked is not read,
+    and neither is a store the call could reach that the hook cannot tell from its text;
   - a change of an instruction file is refused when it adds a secret value.
 
 guard.py and memory.py are loaded only for those calls and for a rule about to be handed over.
@@ -200,17 +201,71 @@ def store_root(path):
     return None
 
 
-def read_roots(verdict, tool_name, cwd, root, find_project):
-    """The project folders whose stores a "read" verdict reads: for a path, the store it is in, else
-    the project found from it; for a shell command, the project and the store of each word that names one."""
-    if tool_name != "Bash":
-        return [store_root(verdict.detail) or project_root(verdict.detail, find_project)]
-    roots = [root]
-    for word in verdict.detail.split():
-        found = store_root(os.path.join(cwd, word.strip("'\"")))
-        if found is not None and os.path.realpath(str(found)) not in [os.path.realpath(str(one)) for one in roots]:
-            roots.append(found)
-    return roots
+# In a shell command, with quotes and backslashes taken off: a token that holds the store's name,
+# and a cd or pushd anywhere in it.
+STORE_TOKEN = re.compile(r"[^\s<>;|&()]*(?<![\w.-])\.project-memory(?![\w.-])[^\s<>;|&()]*", re.IGNORECASE)
+CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")
+
+
+def existing_store(path):
+    """The project folder of the .project-memory the path leads to by its text, when that folder
+    exists; else None."""
+    parts = pathlib.PurePath(os.path.normpath(path)).parts
+    for at in range(len(parts) - 1, 0, -1):
+        if parts[at].casefold() == ".project-memory":
+            if os.path.isdir(os.path.join(*parts[:at + 1])):
+                return pathlib.Path(*parts[:at])
+            return None
+    return None
+
+
+def read_roots(verdict, tool_name, tool_input, cwd, recall):
+    """The project folders whose stores a "read" verdict can reach, or None when one of them cannot
+    be told, so that it could not be swept: then the call is refused.
+
+    Read: the store the file is in. Grep and Glob: the store the search folder is in, else the one
+    the literal start of the pattern leads to. A shell command: the store of every token that names
+    one, by an absolute path, or by a relative one taken from cwd when the command has no cd or
+    pushd; a token with $ or ` in it cannot be told. Also the store cwd is in."""
+    if tool_name == "Read":
+        found = store_root(verdict.detail)
+        return [found] if found is not None else None
+    if tool_name in ("Grep", "Glob"):
+        found = store_root(verdict.detail)
+        if found is not None:
+            return [found]
+        pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
+        found = existing_store(os.path.join(verdict.detail, recall.fixed_start(pattern))) \
+            if isinstance(pattern, str) else None
+        return [found] if found is not None else None
+
+    import gate
+    text = gate.unquoted(verdict.detail)
+    moves = bool(CHANGES_FOLDER.search(text))
+    roots = [store_root(cwd)] if cwd and store_root(cwd) else []
+    for token in STORE_TOKEN.findall(text):
+        if "$" in token or "`" in token or (moves and not os.path.isabs(token)):
+            return None
+        token = token[:gate.STORE_WORD.search(token).end()]  # the store folder itself
+        found = existing_store(os.path.join(cwd, token))
+        if found is None:
+            return None
+        roots.append(found)
+    if moves or not roots:  # a cd may lead into a store by a name not seen here
+        return None
+    unique = []
+    for one in roots:
+        if os.path.realpath(str(one)) not in [os.path.realpath(str(other)) for other in unique]:
+            unique.append(one)
+    return unique
+
+
+def same_file(path, others):
+    """Whether the path is the same file as one of the others; True when that cannot be told."""
+    try:
+        return any(os.path.samefile(path, other) for other in others)
+    except (OSError, ValueError):
+        return True
 
 
 def first_finding(text, known, said, before=None):
@@ -224,7 +279,7 @@ def first_finding(text, known, said, before=None):
     return guard.describe(found[0]) if found else ""
 
 
-def guarded(verdict, tool_name, tool_input, data, cwd, root, find_project):
+def guarded(verdict, tool_name, tool_input, data, cwd, root):
     """What the gate's verdict makes of the call: (the answer to print instead of the usual one, or
     "", and the lines to add to the context). Raises when the guard cannot finish; the caller then
     refuses the call."""
@@ -235,18 +290,21 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root, find_project):
     import memory
     deadline = STARTED + GUARD_SECONDS
     if verdict.kind == "read":
+        import recall
+        roots = read_roots(verdict, tool_name, tool_input, cwd, recall)
+        if roots is None:  # a store it can reach could not be swept
+            return decision("deny", REFUSE_UNCHECKED), ""
         cleaned = []
-        for one_root in read_roots(verdict, tool_name, cwd, root, find_project):
+        for one_root in roots:
             swept = memory.sweep(one_root, datetime.date.today(), guard.known_values(one_root, cwd, walk=False))
             cleaned += swept
-            problems = {os.path.realpath(str(one_root / one.file)) for one in swept if one.problem}
+            problems = [str(one_root / one.file) for one in swept if one.problem]
             if tool_name == "Read":
-                refused = os.path.realpath(verdict.detail) in problems
+                refused = bool(problems) and same_file(verdict.detail, problems)
             else:  # a search or a shell command may read any file of the store
                 refused = bool(problems)
             if refused:
                 return decision("deny", REFUSE_UNCHECKED), ""
-        import recall
         return "", recall.changes_text([], cleaned=cleaned) if cleaned else ""
 
     known = guard.known_values(root, cwd, deadline=deadline)
@@ -344,7 +402,6 @@ def answer(event, data):
     sys.path.insert(0, str(here / "hooks"))  # python3 -I leaves the script's own folder off the import path
     import recall  # also puts the recheck skill's folder on the path, for check_rules
     from check_rules import check_all, find_project
-    import gate
 
     cwd = text_of(data, "cwd") or os.getcwd()
     root = project_root(cwd, find_project)
@@ -385,11 +442,12 @@ def answer(event, data):
     if event == "tool":
         name = text_of(data, "tool_name")
         given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        import gate  # only here: a broken gate.py must not stop the other events
         verdict = gate.judge(name, given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here))
         swept = ""
         if verdict.kind:
             try:
-                decided, swept = guarded(verdict, name, given, data, cwd, root, find_project)
+                decided, swept = guarded(verdict, name, given, data, cwd, root)
             except Exception:  # fail closed: what concerns memory and could not be checked is refused
                 return decision("deny", REFUSE_UNCHECKED)
             if decided:
