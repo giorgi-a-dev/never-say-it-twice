@@ -468,22 +468,24 @@ def git_read(part, words):
 EXPANSION = re.compile(r"\$[A-Za-z_{(0-9@*#?!$-]|`")
 
 
+MESSAGE_OPTION = re.compile(r"-[A-Za-z]*m")  # -m, or a bundle of short options ending in m: -am, -asm
+QUOTED_WORD = re.compile(r'"[^"]*"')  # one double-quoted string, nothing glued before or after it
+
+
 def expands(part, message=False):
     """Whether a word of the part holds what the shell would expand (a $ that starts a variable or a
     substitution, or a backtick) outside single quotes: what such a word means, an option perhaps,
-    cannot be told from the text. "foo$" and '$p' expand nothing. With message (git commit), a double-quoted
-    word right after -m, or a --message="…" word, is a commit message whatever it expands to: the
-    git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a part of its own.
-    A word that names the store is left to the hook, which refuses a read whose store it cannot
-    resolve from the text."""
-    # A simple substitution counts as one word with the text around it, so `echo /x`/.project-memory
-    # is one word that names the store.
+    cannot be told from the text, whether or not it names the store. "foo$" and '$p' expand nothing.
+
+    With message (git commit), the commit message is let be: a word that is one double-quoted string
+    from its first character to its last, right after -m (or -am, -asm …), or --message="…" as one
+    word. That is the git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a
+    part of its own."""
+    # A simple substitution counts as one word with the text around it.
     raw = re.sub(r"`[^`]*`|\$\([^()]*\)", "$(x)", part).split()
     for number, word in enumerate(raw):
-        if message and ((number > 0 and raw[number - 1] == "-m" and word.startswith('"'))
-                        or word.startswith('--message="')):
-            continue
-        if names_store(word):  # a store path built with $: the hook refuses a read it cannot resolve
+        if message and ((number > 0 and MESSAGE_OPTION.fullmatch(raw[number - 1]) and QUOTED_WORD.fullmatch(word))
+                        or (word.startswith("--message=") and QUOTED_WORD.fullmatch(word[len("--message="):]))):
             continue
         if EXPANSION.search(re.sub(r"'[^']*'", "", word)):
             return True

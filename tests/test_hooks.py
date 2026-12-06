@@ -615,18 +615,40 @@ class HookTest(unittest.TestCase):
         record = self.other_project(shop)
         other = shop.tmp / "other"
         refused = [("Bash", {"command": "cd %s && cat .project-memory/rules/st.yaml" % other}),
-                   ("Bash", {"command": "D=%s; cat $D/.project-memory/rules/st.yaml" % other}),
-                   ("Bash", {"command": "cat `echo %s`/.project-memory/rules/st.yaml" % other}),
                    ("Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "*/.project-memory/**"}),
                    ("Glob", {"pattern": "**/.project-memory/**", "path": str(shop.tmp)})]
         for number, (name, tool_input) in enumerate(refused):
             done = self.tool(shop, name, tool_input, session="r%d" % number)
             self.assert_denied(done, adapter.REFUSE_READ)
+        # A store path the shell would build ($D, a substitution) is not a read at all: the gate refuses it.
+        for number, command in enumerate(["D=%s; cat $D/.project-memory/rules/st.yaml" % other,
+                                          "cat `echo %s`/.project-memory/rules/st.yaml" % other]):
+            done = self.tool(shop, "Bash", {"command": command}, session="x%d" % number)
+            self.assert_denied(done, adapter.REFUSE_SHELL)
+        self.assertNotIn(TOKEN, done.stdout)
         # Named by its whole path, even behind a redirect, the other store is cleaned and the read goes on.
         done = self.tool(shop, "Bash", {"command": "cat <%s/.project-memory/rules/st.yaml" % other}, session="r9")
         self.assertNotEqual(decided(done)[0], "deny")
         self.assertNotIn(TOKEN, record.read_text())
         self.assertNotIn(TOKEN, done.stdout)
+
+    def test_a_store_path_built_by_the_shell_cannot_be_resolved(self):
+        """The hook's own line behind the gate: a read verdict whose store token is built with $ or a
+        substitution reaches no store it could sweep, so read_roots says None (refused)."""
+        import gate
+        shop = self.shop(PNPM)
+        for command in ["cat $D/.project-memory/rules/st.yaml", "cat \"$D\"/.project-memory/rules/st.yaml",
+                        "cat `echo ../other`/.project-memory/rules/st.yaml"]:
+            verdict = gate.Verdict("read", command)
+            self.assertIsNone(adapter.read_roots(verdict, "Bash", {"command": command}, str(shop.dir)), command)
+
+    def test_a_store_path_built_with_a_variable_is_refused_as_a_shell_write(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        done = self.tool(shop, "Bash", {"command": "D=../other; cat \"$D\"/.project-memory/rules/st.yaml"})
+        self.assert_denied(done, adapter.REFUSE_SHELL)
+        self.assertEqual(record.read_text(), dirty)
 
     def test_honest_reads_of_the_store_go_on(self):
         shop = self.shop(PNPM)
@@ -709,7 +731,6 @@ class HookTest(unittest.TestCase):
                     "cat .project-memory/.project-memory/x",
                     "cat x/.project-memory/a/../b",
                     "cat +(shop)/.project-memory/x",
-                    "D=../other; cat \"$D\"/.project-memory/rules/st.yaml",
                     "cat \\.project-memory/x"]
         for number, command in enumerate(commands):
             done = self.tool(shop, "Bash", {"command": command}, session="w%d" % number)
