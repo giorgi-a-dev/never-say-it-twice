@@ -80,6 +80,11 @@ class GateTest(unittest.TestCase):
             ("Edit", {"file_path": "docs/CLAUDE.md", "old_string": "a", "new_string": "b"}, None, "instruction"),
             ("Write", {"file_path": ".claude/rules/x.md", "content": "x"}, None, "instruction"),
             ("Write", {"file_path": "CLAUDE.local.md", "content": "x"}, None, "instruction"),
+            # Review round 1: names in another case are the same file on some file systems
+            ("Write", {"file_path": ".Project-Memory/x", "content": "x"}, None, "direct"),
+            ("Write", {"file_path": "claude.md", "content": "x"}, None, "instruction"),
+            ("Write", {"file_path": "Claude.local.md", "content": "x"}, None, "instruction"),
+            ("Write", {"file_path": ".Claude/Rules/x.md", "content": "x"}, None, "instruction"),
             # Reads and git in the shell
             ("Bash", {"command": "cat .project-memory/rules/a.yaml"}, None, "read"),
             ("Bash", {"command": "ls .project-memory/rules"}, None, "read"),
@@ -193,6 +198,37 @@ class GateTest(unittest.TestCase):
             ("tee -a .claude/rules/x.md < note.txt", "instruction-shell"),
             ("git log --output=.project-memory/x -- .project-memory", "direct"),
             ("echo .project-memory.bak", ""),
+            # Review round 1: a # after ) is not a comment
+            ("ls .project-memory $(true)#; rm -rf .project-memory", "direct"),
+            ("ls .project-memory <(true)#; rm -rf .project-memory", "direct"),
+            # Review round 1: arithmetic that is not, and << inside ((
+            ("ls $((cat x); rm -rf .project-memory)", "direct"),
+            ("((1<<'EOF')); cat x\nrm -rf .project-memory\nEOF", "direct"),
+            # Review round 1: git that reads, and git that writes
+            ("git commit -m \"Project memory\" .project-memory", "read"),
+            ("git status .project-memory", "read"),
+            ("git log -p -- .project-memory/rules/a.yaml", "read"),
+            ("git mv a.yaml .project-memory/rules/x.yaml", "direct"),
+            ("git checkout HEAD~3 -- .project-memory", "direct"),
+            ("git restore --source=HEAD~3 .project-memory", "direct"),
+            ("git archive -o .project-memory/x.tar HEAD", "direct"),
+            ("git format-patch -o .project-memory HEAD~1", "direct"),
+            ("git worktree add .project-memory/wt", "direct"),
+            ("git rm -r .project-memory", "direct"),
+            ("git clean -fdx .project-memory", "direct"),
+            ("git -C .project-memory apply /tmp/p", "direct"),
+            ("git -C .project-memory status", "direct"),
+            ("git diff --ext-diff -- .project-memory", "direct"),
+            ("git grep -O x -- .project-memory", "direct"),
+            # Review round 1: case, and quoted or escaped spellings of the store
+            ("echo x > .PROJECT-MEMORY/a", "direct"),
+            ("echo x > .project-\\\nmemory/a", "direct"),
+            ("echo x > .project-me''mory/a", "direct"),
+            ("echo x > .project\\-memory/a", "direct"),
+            ("echo x > .project-memor\"y\"/a", "direct"),
+            ("echo x >> claude.md", "instruction-shell"),
+            # Review round 1: an option before cd's folder
+            ("cd -P mem && touch a", "direct"),
         ]
         for command, want in cases:
             with self.subTest(command=command):
@@ -231,6 +267,8 @@ class GateTest(unittest.TestCase):
         for raw in ('{"tool_input":{"file_path":"/p/.project-memory/rules/a.yaml"}}',
                     '{"tool_input":{"file_path":"CLAUDE.md"}}',
                     '{"tool_input":{"file_path":"CLAUDE.local.md"}}',
+                    '{"tool_input":{"file_path":"/p/.PROJECT-MEMORY/a"}}',
+                    '{"tool_input":{"file_path":"claude.md"}}',
                     '{"tool_input":{"file_path":"/p/.claude/rules/x.md"}}',
                     '{"tool_input":{"file_path":"\\/p\\/.claude\\/rules\\/x.md"}}',
                     '{"tool_input":{"command":"sh \\"/p/skills/remember/memory.sh\\" activate a"}}'):

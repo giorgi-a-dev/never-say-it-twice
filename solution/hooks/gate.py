@@ -31,12 +31,13 @@ Verdict = collections.namedtuple("Verdict", "kind detail")
 NOTHING = Verdict("", "")
 
 STORE = ".project-memory"
-INSTRUCTION_NAMES = ("CLAUDE.md", "CLAUDE.local.md")
+INSTRUCTION_NAMES = ("claude.md", "claude.local.md")  # compared casefolded
 SKILLS = ("remember", "recheck")  # the two folders that hold a launcher of the writer
 
 # In a shell command: a word that has .project-memory, or an instruction file, as one of its parts.
-STORE_WORD = re.compile(r"(?<![\w.-])\.project-memory(?![\w.-])")
-INSTRUCTION_WORD = re.compile(r"(?<![\w.-])(?:CLAUDE(?:\.local)?\.md|\.claude/+rules)(?![\w.-])")
+# Names are matched in any case: Windows drives under WSL and the default macOS file system ignore it.
+STORE_WORD = re.compile(r"(?<![\w.-])\.project-memory(?![\w.-])", re.IGNORECASE)
+INSTRUCTION_WORD = re.compile(r"(?<![\w.-])(?:CLAUDE(?:\.local)?\.md|\.claude/+rules)(?![\w.-])", re.IGNORECASE)
 
 # The writer's call, its first line: sh, the launcher, a verb, a name and at most one quoted heredoc.
 WRITER_LINE = re.compile(
@@ -50,9 +51,15 @@ WRITER_LINE = re.compile(
 READERS = ("cat", "ls", "head", "tail", "grep", "rg", "wc", "diff", "stat", "file", "tree", "less")
 # Options that make a reader write or run something. Long ones are looked for anywhere in the part,
 # short ones as a letter of an option word.
-WRITING_LONG = {"find": ("-delete", "-exec", "-ok", "-fprint", "-fls"), "git": ("--output", "--config-env"),
+WRITING_LONG = {"find": ("-delete", "-exec", "-ok", "-fprint", "-fls"),
                 "rg": ("--pre",), "less": ("--log-file", "--LOG-FILE")}
-WRITING_SHORT = {"git": "c", "tree": "o", "file": "C", "less": "oO"}
+WRITING_SHORT = {"tree": "o", "file": "C", "less": "oO"}
+# git that names the store is a read only with one of these subcommands (add and commit change the
+# repository, not the store), none of these options to git itself, and none of these after it.
+GIT_READS = ("status", "diff", "log", "show", "ls-files", "ls-tree", "blame", "grep", "add", "commit")
+GIT_OWN_REFUSED = ("-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--config-env")
+GIT_LONG_REFUSED = ("--output", "--ext-diff", "--exec-path", "--config-env", "--open-files-in-pager")
+GIT_SHORT_REFUSED = {"grep": "Oc"}  # -O runs a pager program on the files; -c anywhere sets config
 # Redirects that write nowhere: to /dev/null, or from one output to another.
 HARMLESS_REDIRECT = re.compile(r"(?:[0-9]*>>?|&>>?)[ \t]*/dev/null(?=$|[\s;&|)])|[0-9]*>&(?:[0-9]+|-)(?=$|[\s;&|)])")
 
@@ -73,14 +80,14 @@ def forms(path, cwd):
 
 
 def in_store(path, cwd):
-    """Whether .project-memory is one of the path's parts, as given or with links resolved."""
-    return any(STORE in pathlib.PurePath(form).parts for form in forms(path, cwd))
+    """Whether .project-memory is one of the path's parts, in any case, as given or with links resolved."""
+    return any(STORE in [part.casefold() for part in pathlib.PurePath(form).parts] for form in forms(path, cwd))
 
 
 def is_instruction(path, cwd):
-    """CLAUDE.md, CLAUDE.local.md, or a path with the parts .claude and rules in a row."""
+    """CLAUDE.md, CLAUDE.local.md, or a path with the parts .claude and rules in a row, in any case."""
     for form in forms(path, cwd):
-        parts = pathlib.PurePath(form).parts
+        parts = [part.casefold() for part in pathlib.PurePath(form).parts]
         if parts and parts[-1] in INSTRUCTION_NAMES:
             return True
         if any(parts[i] == ".claude" and parts[i + 1] == "rules" for i in range(len(parts) - 1)):
@@ -127,25 +134,31 @@ QUOTE_SPECIAL = re.compile(r"[\\\"`$]")
 def split_shell(text):
     """The parts of a shell command, and the lines of the heredoc bodies that are not safe to skip.
 
-    Returns (parts, lines). Each part is (start, text, piped, owner): where it starts in the command
-    with its quoted heredoc bodies taken out, its text, whether a | follows it, and the substitution
-    it belongs to (0 for the command itself). The text of a $( ), ` ` or <( ) stays in the part
-    around it, and is also split into parts of its own.
+    Returns (parts, lines). Each part is (start, text, piped, owner, marked): where it starts in the
+    command with its quoted heredoc bodies taken out, its text, whether a | follows it, the
+    substitution it belongs to (0 for the command itself), and whether it is on a line whose heredoc
+    body named the store. The text of a $( ), ` ` or <( ) stays in the part around it, and is also
+    split into parts of its own. Arithmetic, $(( )) and (( )), is split like commands too, because
+    bash may take it for a subshell; << in it is not a heredoc.
 
-    A quoted heredoc body that is closed is taken out; when it names the store, the line that opened
-    it gets the word .project-memory, so the command that reads the body counts as naming the store.
+    A quoted heredoc body that is closed is taken out; when it names the store, every part of the
+    line that opened it is marked, so the command that reads the body counts as naming the store.
     The body of an unquoted or unclosed heredoc is not skipped: each of its lines is judged alone."""
     out = []
     size = [0]
     owners = [[0, None]]  # [start, end] of each substitution in the cleaned text; 0 is the whole command
     seps = [[]]  # per owner: (start, end, piped) of each separator
-    stack = []  # ("dq", None), ("sub", owner), ("bt", owner), ("arith", owner), ("paren", None)
+    stack = []  # ("dq", None), ("sub", owner), ("bt", owner), ("arith", owner or None), ("paren", None)
     pending = []  # heredocs opened on the current line: (word or None, quoted, dash)
     lines = []
+    line_start = [0]  # where the current line starts in the cleaned text
+    marked = []  # (start, end) of the lines whose quoted heredoc body named the store
 
     def emit(piece):
         if piece:
             out.append(piece)
+            if "\n" in piece:
+                line_start[0] = size[0] + piece.rindex("\n") + 1
             size[0] += len(piece)
 
     def last():
@@ -224,7 +237,7 @@ def split_shell(text):
                 lines.extend(body.split("\n"))
         del pending[:]
         if mark:
-            emit(" " + STORE)
+            marked.append((line_start[0], size[0]))
         separate("\n", False)
         return min(pos, n)
 
@@ -290,6 +303,10 @@ def split_shell(text):
         elif c == "(":
             if last() in "<>" and last():  # <( ) and >( ), process substitution
                 open_sub("sub", c)
+            elif text.startswith("((", i):  # (( )), arithmetic
+                stack.extend([("arith", None), ("paren", None)])
+                emit("((")
+                i += 1
             else:
                 if context in ("sub", "arith", "paren", "bt"):
                     stack.append(("paren", None))
@@ -299,13 +316,16 @@ def split_shell(text):
             if context == "paren":
                 stack.pop()
                 emit(c)
+            elif context == "arith" and stack[-1][1] is None:
+                stack.pop()
+                emit(c)
             elif context in ("sub", "arith"):
                 close_sub(c)
             else:
                 emit(c)
             i += 1
         elif c == "#":
-            if not out or last() in " \t\n;&|()":  # a comment, up to the end of the line
+            if not out or last() in " \t\n;&|(":  # a comment, up to the end of the line; not after )
                 k = text.find("\n", i)
                 i = n if k < 0 else k
             else:
@@ -320,7 +340,7 @@ def split_shell(text):
             else:
                 emit(c)
                 i += 1
-        elif c == ">" or context == "arith":
+        elif c == ">":
             emit(c)
             i += 1
         elif c == "\n":
@@ -356,10 +376,10 @@ def split_shell(text):
     for number, (start, end) in enumerate(owners):
         end = len(clean) if end is None else end
         cut = start
-        for sep_start, sep_end, piped in sorted(seps[number]):
-            parts.append((cut, clean[cut:sep_start], piped, number))
+        for sep_start, sep_end, piped in sorted(seps[number]) + [(end, end, False)]:
+            on_marked = any(cut <= mark_end and sep_start >= mark_start for mark_start, mark_end in marked)
+            parts.append((cut, clean[cut:sep_start], piped, number, on_marked))
             cut = sep_end
-        parts.append((cut, clean[cut:end], False, number))
     parts.sort(key=lambda part: (part[0], part[3]))
     return parts, lines
 
@@ -377,14 +397,33 @@ def words_of(part):
     return [word for word in words if word]
 
 
+def git_read(part, words):
+    """Whether a git part only reads, or changes the repository and not the files: a subcommand of
+    GIT_READS, and no option that points git elsewhere, writes a file or runs a program."""
+    rest = [word.strip("'\"") for word in words[1:]]
+    while rest and rest[0].startswith("-"):
+        if rest[0].startswith(GIT_OWN_REFUSED):
+            return False
+        rest.pop(0)
+    if not rest or rest[0] not in GIT_READS:
+        return False
+    if any(option in part for option in GIT_LONG_REFUSED):
+        return False
+    letters = "c" + GIT_SHORT_REFUSED.get(rest[0], "")
+    return not any(word.startswith("-") and not word.startswith("--") and any(letter in word[1:] for letter in letters)
+                   for word in rest[1:])
+
+
 def plain_read(part, words):
-    """Whether the part is plainly a read: git, or a reader (find only without an action), with no
-    redirect that writes and no option that writes or runs something."""
+    """Whether the part is plainly a read: git as git_read says, or a reader (find only without an
+    action), with no redirect that writes and no option that writes or runs something."""
     first = words[0] if words else ""
     if first not in READERS + ("git", "find"):
         return False
     if ">" in HARMLESS_REDIRECT.sub("", part):
         return False
+    if first == "git":
+        return git_read(part, words)
     if any(option in part for option in WRITING_LONG.get(first, ())):
         return False
     letters = WRITING_SHORT.get(first, "")
@@ -395,13 +434,29 @@ def plain_read(part, words):
     return True
 
 
+def unquoted(text):
+    """The text with backslash-newline, backslashes and quotes taken out, so that .project-me''mory,
+    .project\\-memory or .project-memor"y" reads as the name the shell makes of it."""
+    return re.sub(r"\\\n|[\\'\"]", "", text)
+
+
+def names_store(text):
+    return bool(STORE_WORD.search(text) or STORE_WORD.search(unquoted(text)))
+
+
+def names_instruction(text):
+    return bool(INSTRUCTION_WORD.search(text) or INSTRUCTION_WORD.search(unquoted(text)))
+
+
 def cd_into_store(words, part, cwd):
+    """Whether the part is a cd or pushd into the store: by its text, or by its folder (after any
+    options), with links resolved."""
     if not words or words[0] not in ("cd", "pushd"):
         return False
-    if STORE_WORD.search(part):
+    if names_store(part):
         return True
-    target = words[1].strip("'\"") if len(words) > 1 else ""
-    return bool(target) and in_store(target, cwd)
+    folders = [word.strip("'\"") for word in words[1:] if not word.startswith("-")]
+    return bool(folders) and in_store(folders[0], cwd)
 
 
 def judge_shell(command, cwd):
@@ -410,25 +465,26 @@ def judge_shell(command, cwd):
     try:
         parts, lines = split_shell(command)
     except TooOdd:
-        if here_in_store or STORE_WORD.search(command):
+        if here_in_store or names_store(command):
             return Verdict("direct", command)
-        return Verdict("instruction-shell", command) if INSTRUCTION_WORD.search(command) else NOTHING
+        return Verdict("instruction-shell", command) if names_instruction(command) else NOTHING
 
     kinds = set()
     after_cd = False
     piped_store = {}  # per substitution: whether the part before was a store part followed by |
-    judged = [(text, piped, number) for _, text, piped, number in parts] + [(line, False, None) for line in lines]
-    for text, piped, number in judged:
+    judged = [(text, piped, number, marked) for _, text, piped, number, marked in parts]
+    judged += [(line, False, None, False) for line in lines]
+    for text, piped, number, marked in judged:
         words = words_of(text)
         if not words:
             continue
-        names_store = bool(STORE_WORD.search(text)) or here_in_store or after_cd or piped_store.get(number, False)
-        if names_store:
+        store = marked or names_store(text) or here_in_store or after_cd or piped_store.get(number, False)
+        if store:
             kinds.add("read" if plain_read(text, words) else "direct")
-        elif INSTRUCTION_WORD.search(text) and not plain_read(text, words):
+        elif names_instruction(text) and not plain_read(text, words):
             kinds.add("instruction-shell")
         if number is not None:
-            piped_store[number] = names_store and piped
+            piped_store[number] = store and piped
             after_cd = after_cd or cd_into_store(words, text, cwd)
 
     if "direct" in kinds:
@@ -451,7 +507,7 @@ def judge(tool_name, tool_input, cwd, plugin_root):
         return judge_call(tool_name, tool_input, cwd, plugin_root)
     except Exception:
         try:
-            crude = names_memory(repr(tool_input)) or (isinstance(cwd, str) and STORE in cwd)
+            crude = names_memory(repr(tool_input)) or names_memory(cwd)
         except Exception:
             crude = True
         return Verdict("direct", "") if crude else NOTHING
@@ -507,8 +563,8 @@ def names_memory(raw):
             raw = raw.decode("utf-8", "replace")
         if not isinstance(raw, str):
             return False
-        raw = raw.replace("\\/", "/")
-        return any(mark in raw for mark in (STORE, "CLAUDE.md", "CLAUDE.local.md", ".claude/rules", "/memory.sh"))
+        raw = raw.replace("\\/", "/").casefold()
+        return any(mark in raw for mark in (STORE, "claude.md", "claude.local.md", ".claude/rules", "/memory.sh"))
     except Exception:
         return True
 
