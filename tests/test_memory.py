@@ -413,6 +413,57 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(outside.read_text(), "the token is %s\n" % TOKEN)
         self.assertTrue((shop.dir / ".project-memory" / "link.txt").is_symlink())
 
+    def test_sweep_skips_links_inside_the_store(self):
+        def build():
+            shop = Shop(self)
+            folder = shop.dir / ".project-memory"
+            shop.retired.mkdir(parents=True)
+            old = FREEZE.replace("status: active", "status: retired\nretired: 2026-12-02\nretired_reason: done") \
+                .replace("Lena is rewriting", "Lena (token %s) is rewriting" % TOKEN)
+            (shop.retired / "old.yaml").write_text(old)
+            shop.rules.mkdir(parents=True)
+            (shop.rules / "old.yaml").symlink_to(shop.retired / "old.yaml")
+            (folder / "b.txt").write_text("the token is %s\n" % TOKEN)
+            (folder / "a.txt").symlink_to(folder / "b.txt")
+            return shop, old
+        expected = [memory.Cleaned(".project-memory/b.txt", (1,), ""),
+                    memory.Cleaned(".project-memory/retired/old.yaml", (3,), "")]
+        shop, old = build()
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=(), dry_run=True), expected)
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), expected)
+        # The retired record is cleaned, not marked needs-review; the links stay links.
+        self.assertEqual((shop.retired / "old.yaml").read_text(), old.replace(TOKEN, "(secret removed)"))
+        self.assertTrue((shop.rules / "old.yaml").is_symlink())
+        self.assertTrue((shop.dir / ".project-memory" / "a.txt").is_symlink())
+        self.assertEqual(memory.listing(shop.dir, TODAY, known=()), "(none)\n")
+
+        # checked through a link inside the store checks the file it leads to, under that file's own name.
+        shop, old = build()
+        self.assertEqual(memory.checked(shop.rules / "old.yaml", TODAY, known=()),
+                         memory.Cleaned(".project-memory/retired/old.yaml", (3,), ""))
+        self.assertEqual((shop.retired / "old.yaml").read_text(), old.replace(TOKEN, "(secret removed)"))
+        self.assertEqual(memory.checked(shop.dir / ".project-memory" / "a.txt", TODAY, known=()),
+                         memory.Cleaned(".project-memory/b.txt", (1,), ""))
+        outside = shop.dir / "outside.txt"
+        outside.write_text("the token is %s\n" % TOKEN)
+        (shop.dir / ".project-memory" / "out.txt").symlink_to(outside)
+        self.assertIsNone(memory.checked(shop.dir / ".project-memory" / "out.txt", TODAY, known=()))
+        self.assertEqual(outside.read_text(), "the token is %s\n" % TOKEN)
+        self.assertIsNone(memory.checked(shop.rules / "not-there.yaml", TODAY, known=()))
+
+    def test_checked_on_what_is_not_a_regular_file(self):
+        shop = Shop(self)
+        shop.rules.mkdir(parents=True)
+        self.assertEqual(memory.checked(shop.rules, TODAY, known=()),
+                         memory.Cleaned(".project-memory/rules", (), "not a text file"))
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no mkfifo here")
+        pipe = shop.dir / ".project-memory" / "pipe"
+        os.mkfifo(str(pipe))
+        self.assertEqual(memory.checked(pipe, TODAY, known=()),
+                         memory.Cleaned(".project-memory/pipe", (), "not a text file"))
+        self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
+
     def test_sweep_leaves_what_it_cannot_read(self):
         shop = Shop(self)
         shop.keep("checkout-freeze", FREEZE)

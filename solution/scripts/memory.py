@@ -407,31 +407,22 @@ def _check_file(path, shown, rule, today, known, dry_run):
 
 
 def _files(root):
-    """(the path to read, the path shown, whether it is a record in rules/) for every file under
-    .project-memory/, in the order of the path shown. A link is followed only when it leads to a
-    file inside the store; the file it leads to is then the one read."""
+    """(the path, the path shown, whether it is a record in rules/) for every regular file under
+    .project-memory/, in the order of the path shown. Links are skipped, whatever they lead to: a
+    file a link leads to inside the store is swept as itself."""
     root = pathlib.Path(root)
     folder = root / STORE
     if not folder.is_dir():
         return []
-    real = os.path.realpath(str(folder))
     found = []
     for top, folders, names in os.walk(str(folder)):
-        folders.sort()
         for name in names:
             path = pathlib.Path(top) / name
-            if path.is_symlink():
-                target = os.path.realpath(str(path))
-                if not (target.startswith(real + os.sep) and os.path.isfile(target)):
-                    continue
-                read = pathlib.Path(target)
-            elif path.is_file():
-                read = path
-            else:
+            if path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(folder)
             rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"
-            found.append((read, path.relative_to(root).as_posix(), rule))
+            found.append((path, path.relative_to(root).as_posix(), rule))
     return sorted(found, key=lambda one: one[1])
 
 
@@ -454,20 +445,22 @@ def sweep(root, today, known=None, dry_run=False):
 
 def checked(path, today, known=None):
     """Checks one file of the store and cleans it as sweep does. Returns its Cleaned, or None when
-    it was clean (or is a link leading outside the store, which is not followed)."""
+    it was clean, does not exist, or leads outside the store (a link there is not followed). A
+    link that stays inside the store is checked as the file it leads to, under that file's name.
+    Something that is not a regular file comes back with a problem, and is never opened."""
     root = _inside(path, "the file to check")
-    path = pathlib.Path(os.path.abspath(str(path)))
-    read = path
-    if path.is_symlink():
-        real, target = os.path.realpath(str(root / STORE)), os.path.realpath(str(path))
-        if not target.startswith(real + os.sep):
-            return None
-        read = pathlib.Path(target)
-    relative = path.relative_to(root)
-    rule = relative.parent.as_posix() == STORE + "/rules" and relative.suffix == ".yaml"
+    real_store = os.path.realpath(str(pathlib.Path(root) / STORE))
+    target = os.path.realpath(os.path.abspath(str(path)))
+    if not target.startswith(real_store + os.sep) or not os.path.exists(target):
+        return None
+    relative = pathlib.Path(target).relative_to(real_store)
+    shown = (pathlib.PurePosixPath(STORE) / relative.as_posix()).as_posix()
+    if not os.path.isfile(target):
+        return Cleaned(shown, (), "not a text file")
+    rule = relative.parent.as_posix() == "rules" and relative.suffix == ".yaml"
     if known is None:
         known = guard.known_values(root)
-    return _check_file(read, relative.as_posix(), rule, today, known, False)[0]
+    return _check_file(pathlib.Path(target), shown, rule, today, known, False)[0]
 
 
 def listing(root, today, known=None):
