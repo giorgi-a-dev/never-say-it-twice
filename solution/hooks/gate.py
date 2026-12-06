@@ -437,9 +437,10 @@ def split_shell(text):
 # --- Judging a shell command ------------------------------------------------------------------
 
 def words_of(part):
-    """The part's words, crudely: split at white space, with ( { ! taken off the front and ) } off
-    the end of the first word."""
-    words = part.split()
+    """The part's words as the shell sees them, crudely: split at white space, each with every quote
+    and backslash taken out wherever it stands (so -de"lete" is -delete), with ( { ! taken off the
+    front and ) } off the end of the first word. Every check of a word's meaning goes through here."""
+    words = [unquoted(word) for word in part.split()]
     while words and words[0] in ("(", "{", "!"):
         words.pop(0)
     if words:
@@ -450,35 +451,54 @@ def words_of(part):
 def git_read(part, words):
     """Whether a git part only reads, or changes the repository and not the files: a subcommand of
     GIT_READS, and no option that points git elsewhere, writes a file or runs a program."""
-    rest = [word.strip("'\"") for word in words[1:]]
+    rest = words[1:]
     while rest and rest[0].startswith("-"):
         if rest[0].startswith(GIT_OWN_REFUSED):
             return False
         rest.pop(0)
     if not rest or rest[0] not in GIT_READS:
         return False
-    if any(option in part for option in GIT_LONG_REFUSED):
+    if any(option in unquoted(part) for option in GIT_LONG_REFUSED):
         return False
     letters = "c" + GIT_SHORT_REFUSED.get(rest[0], "")
     return not any(word.startswith("-") and not word.startswith("--") and any(letter in word[1:] for letter in letters)
                    for word in rest[1:])
 
 
+EXPANSION = re.compile(r"\$[A-Za-z_{(0-9@*#?!$-]|`")
+
+
+def expands(part, message=False):
+    """Whether a word of the part holds what the shell would expand (a $ that starts a variable or a
+    substitution, or a backtick) outside single quotes: what such a word means, an option perhaps,
+    cannot be told from the text. "foo$" and '$p' expand nothing. With message (git commit), a double-quoted
+    word right after -m, or a --message="…" word, is a commit message whatever it expands to: the
+    git commit -m "$(cat <<'EOF' … EOF)" form, whose substitution is judged as a part of its own."""
+    raw = part.split()
+    for number, word in enumerate(raw):
+        if message and ((number > 0 and raw[number - 1] == "-m" and word.startswith('"'))
+                        or word.startswith('--message="')):
+            continue
+        if EXPANSION.search(re.sub(r"'[^']*'", "", word)):
+            return True
+    return False
+
+
 def plain_read(part, words):
     """Whether the part is plainly a read: git as git_read says, or a reader (find only without an
     action), with no redirect that writes and no option that writes or runs something."""
     first = words[0] if words else ""
-    if first not in READERS + ("git", "find"):
+    subcommand = next((word for word in words[1:] if not word.startswith("-")), "")
+    if first not in READERS + ("git", "find") or expands(part, message=(first, subcommand) == ("git", "commit")):
         return False
     if ">" in HARMLESS_REDIRECT.sub("", part):
         return False
     if first == "git":
         return git_read(part, words)
-    if any(option in part for option in WRITING_LONG.get(first, ())):
+    if any(option in unquoted(part) for option in WRITING_LONG.get(first, ())):
         return False
     letters = WRITING_SHORT.get(first, "")
     for word in words[1:]:
-        word = word.strip("'\"")
         if word.startswith("-") and not word.startswith("--") and any(letter in word[1:] for letter in letters):
             return False
     return True
@@ -504,9 +524,9 @@ def plain_filter(part, words):
     start of them); uniq with options only (a second operand would be its output file); sed only as
     sed -n with one script of SED_PRINT."""
     first = words[0] if words else ""
-    if first not in FILTERS or ">" in HARMLESS_REDIRECT.sub("", part):
+    if first not in FILTERS or expands(part) or ">" in HARMLESS_REDIRECT.sub("", part):
         return False
-    rest = [word.strip("'\"") for word in words[1:]]
+    rest = words[1:]
     if first == "sort":
         for word in rest:
             stem = word.split("=", 1)[0]
@@ -531,7 +551,7 @@ def cd_into_store(words, part, cwd):
         return False
     if names_store(part):
         return True
-    folders = [word.strip("'\"") for word in words[1:] if not word.startswith("-")]
+    folders = [word for word in words[1:] if not word.startswith("-")]
     return bool(folders) and in_store(folders[0], cwd)
 
 
