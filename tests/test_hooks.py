@@ -664,6 +664,40 @@ class HookTest(unittest.TestCase):
         self.assertNotIn(TOKEN, path.read_text())
         self.assertNotIn(TOKEN, done.stdout)
 
+    def test_a_store_the_shell_would_find_is_not_guessed_at(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        (other / "src").mkdir()
+        (shop.tmp / "lnk").symlink_to(other / "src")
+        bare = shop.tmp / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "init", "-q", str(bare)], check=True, env=ENV, capture_output=True)
+        calls = [(bare, "Bash", {"command": "cat ../*/.project-memory/rules/st.yaml"}),
+                 (shop.dir, "Bash", {"command": "cat ../*/.project-memory/rules/st.yaml"}),
+                 (bare, "Bash", {"command": "cat ../{other,x}/.project-memory/rules/st.yaml"}),
+                 (bare, "Bash", {"command": "cat ../othe?/.project-memory/rules/st.yaml"}),
+                 (shop.tmp, "Bash", {"command": "cat lnk/../.project-memory/rules/st.yaml"}),
+                 (bare, "Grep", {"pattern": "staging", "path": str(shop.tmp), "glob": "{other,x}/.project-memory/**"}),
+                 (bare, "Bash", {"command": "cat ~/.project-memory/x"}),
+                 (bare, "Bash", {"command": "cat ~someone/.project-memory/x"})]
+        for number, (where, name, tool_input) in enumerate(calls):
+            done = self.call(shop, "tool", {"session_id": "t%d" % number, "cwd": str(where), "tool_name": name,
+                                            "tool_input": tool_input}, cwd=where)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, tool_input)
+
+    def test_patterns_after_the_store_name_go_on(self):
+        shop = self.shop(PNPM)
+        commands = ["grep -rn price --exclude-dir=.project-memory .", "rg total --glob=!.project-memory/**",
+                    "cat .project-memory/rules/*.yaml", "cat %s/.project-memory/rules/package-manager.yaml" % shop.dir]
+        for number, command in enumerate(commands):
+            done = self.tool(shop, "Bash", {"command": command}, session="p%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+        bare = self.shop()
+        self.assertEqual(decided(self.tool(bare, "Bash", {"command": "ls .project-memory"}))[0], "")
+
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")

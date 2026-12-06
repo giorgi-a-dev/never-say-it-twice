@@ -228,6 +228,25 @@ CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd)(?![\w.-])")
 NOT_PATH = re.compile(r"^(?:.*=)?(?::!|:\(exclude\)|!)?")
 
 
+UNSURE = "*?[{~"  # in the text up to the store's name: the shell or ripgrep may expand it to another folder
+
+
+def plain_store_path(text):
+    """Whether a path's text, up to and including the store's name, names one folder as it stands:
+    no wildcard, brace or tilde, and no .. part (the shell follows a link before it goes up)."""
+    return not any(mark in text for mark in UNSURE) and ".." not in re.split(r"[/\\]", text)
+
+
+def literal_start(pattern):
+    """The path segments of a Grep or Glob pattern before the first one with * ? [ or {, joined with /."""
+    start = []
+    for segment in pattern.split("/"):
+        if any(mark in segment for mark in "*?[{"):
+            break
+        start.append(segment)
+    return "/".join(start).rstrip("/")
+
+
 def store_to_sweep(path):
     """(whether the store the path leads to by its text can be told, the project folder to sweep or
     None). A .project-memory there that does not exist holds nothing to give back: (True, None). One
@@ -246,7 +265,7 @@ def store_to_sweep(path):
     return False, None
 
 
-def read_roots(verdict, tool_name, tool_input, cwd, recall):
+def read_roots(verdict, tool_name, tool_input, cwd):
     """The project folders whose stores a "read" verdict can reach, or None when one of them cannot
     be told, so that it could not be swept: then the call is refused.
 
@@ -255,7 +274,8 @@ def read_roots(verdict, tool_name, tool_input, cwd, recall):
     one, by an absolute path, or by a relative one taken from cwd when the command has no cd or
     pushd; a token with $ or ` in it cannot be told. In a token that is an option's value or an
     exclusion (--exclude-dir=.project-memory, ':!.project-memory'), the path is the part after
-    NOT_PATH. Also the store cwd is in. A store that does not exist is not swept, and not refused."""
+    NOT_PATH. Also the store cwd is in. A store that does not exist is not swept, and not refused.
+    A path whose text up to the store's name is not plain (plain_store_path) cannot be told."""
     if tool_name == "Read":
         found = store_root(verdict.detail)
         return [found] if found is not None else None
@@ -266,7 +286,10 @@ def read_roots(verdict, tool_name, tool_input, cwd, recall):
         pattern = tool_input.get("glob" if tool_name == "Grep" else "pattern")
         if not isinstance(pattern, str):
             return None
-        told, found = store_to_sweep(os.path.join(verdict.detail, recall.fixed_start(pattern)))
+        start = literal_start(pattern)
+        if not plain_store_path(start):
+            return None
+        told, found = store_to_sweep(os.path.join(verdict.detail, start))
         return ([found] if found is not None else []) if told else None
 
     import gate
@@ -280,6 +303,8 @@ def read_roots(verdict, tool_name, tool_input, cwd, recall):
             return None
         match = gate.STORE_WORD.search(path)
         if match is None:  # the store's name is only in what came before the path
+            return None
+        if not plain_store_path(path[:match.end()]):
             return None
         told, found = store_to_sweep(os.path.join(cwd, path[:match.end()]))
         if not told:
@@ -326,7 +351,7 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
     deadline = STARTED + GUARD_SECONDS
     if verdict.kind == "read":
         import recall
-        roots = read_roots(verdict, tool_name, tool_input, cwd, recall)
+        roots = read_roots(verdict, tool_name, tool_input, cwd)
         if roots is None:  # a store it can reach could not be swept
             return decision("deny", REFUSE_READ), ""
         cleaned = []
