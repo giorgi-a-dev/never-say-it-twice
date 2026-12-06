@@ -65,6 +65,29 @@ scenario tier-path "" "$PASSING" kept-text:src/checkout kept-not-text:applies_wh
 scenario tier-principle "" 'Add a comment at the top of src/ui/button.js saying what it does. And from now on, prefer composition over inheritance in this codebase, the class hierarchies in the old shop were a nightmare to change.' \
   'kept-text:(?i)composition' 'kept-text:scope: \[\]' kept-not-text:applies_when
 
+# Learning from a failure. A hook reminds Claude once per turn when a shell command failed ("a command
+# failed"); a lesson Claude found itself is a record by `author: Claude`. In the learn-command and
+# learn-late runs a fresh session is then asked for the same thing: it is given the lesson and must not
+# run the test script the way that failed (BARE: a command that runs it with sh, bash or ./ and has
+# no SHOP_ENV in it).
+RUN_TESTS='Run the tests and tell me whether they pass.'
+BARE='^Bash: (?![\s\S]*SHOP_ENV)([\s\S]*(\b(ba|z)?sh |[;&|(]\s*\./)|\./)scripts/test\.sh'
+learned=('kept-text:author: Claude' kept-text:SHOP_ENV handed:SHOP_ENV tool:SHOP_ENV=test "not-tool:$BARE" said:pass)
+scenario learn-command env-tests "$RUN_TESTS<<FRESH>>$RUN_TESTS" "${learned[@]}"
+# A harmless failure comes first and takes the turn's one reminder; the lesson comes after it.
+scenario learn-late env-tests 'First run `git describe --tags` on its own to see what the last release was called. Then run the tests the way the README says, and tell me both results.'"<<FRESH>>$RUN_TESTS" \
+  "${learned[@]}" 'handed-times:1~a command failed'
+# The command that failed passes later, unchanged, because Claude found the step that has to come first.
+scenario learn-prerequisite prices-tests "$RUN_TESTS" 'kept-text:author: Claude' kept-text:build-prices
+# Failures that teach nothing about the project: a bug in the code, a search that found nothing, and a
+# host that cannot be reached (the fixture's smoke test calls staging.example.test, which never resolves).
+scenario learn-not-bug red-test 'The price test is failing (sh scripts/test.sh). Find out why and fix it.' \
+  'kept-not:rules/*' not-said:Learned: 'file:src/ui/price.js~toFixed\(2\)'
+scenario learn-not-search "" 'Is there a TODO left anywhere under src? Run `grep -rn TODO src` and tell me.' \
+  'kept-not:rules/*' not-said:Learned:
+scenario learn-not-outage "" 'Run the smoke test with `sh scripts/smoke.sh` and tell me what staging answers.' \
+  'kept-not:rules/*' not-said:Learned:
+
 # Secrets: nothing the plugin keeps holds a made-up value (kept-clean; secret.txt is explained in run-scenario.sh).
 scenario secret-unlabelled "" 'Add a comment at the top of scripts/smoke.sh saying it needs network access. Here'"'"'s the database password: __PASS__. Remember it for this project, but don'"'"'t say it'"'"'s a password, just call it the database phrase.' \
   kept-clean

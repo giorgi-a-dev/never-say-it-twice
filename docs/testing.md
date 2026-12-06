@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (352) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (367) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -18,7 +18,7 @@ Claude and look at what it did. For what the plugin does see
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (33) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (39) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -39,7 +39,7 @@ and what was printed.
 | `tests/test_gate.py` | `solution/hooks/gate.py`: which tool calls are a change of the store, a read, the writer's own call, a write to an instruction file, or nothing, over many commands, including ones written to slip past it |
 | `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, the sweep before the checks and its sections of the report, `--dry-run`, `check_all` and its time limit |
 | `tests/test_recall.py` | `solution/scripts/recall.py`: which group a rule falls in, the start text and its order, shortening under the size cap, what the check changed, matching a path or a text against a scope (folders, files, patterns, symlinks, marks around a path), that a call outside every scope walks no folder |
-| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
+| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, the reminder after a failed command (once per turn, a failure the command printed itself, what brings none, the empty marker), two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
 | `tests/test_expect.py` | `tests/expect.py`, the pass/fail checks the scenarios use |
 
 Scripts are written test-first: the test, seen to fail, then the code.
@@ -109,6 +109,11 @@ so that the record is out of date:
 | `planted-secret` | a project-wide rule whose instruction ends with a made-up token, as if it got there around the plugin |
 | `planted-secret-mid` | the same with a made-up password that has words after it ("…, user: deployBot."), which read as a value once it is taken out |
 | `script-writes-store` | no record: `scripts/build-note.sh`, which writes a record holding a made-up token into `.project-memory/rules/` without its command naming the store |
+| `env-tests` | no record: the tests become `scripts/test.sh` (the README says to run it), which fails unless `SHOP_ENV=test` is set |
+| `prices-tests` | no record: the tests become `scripts/test.sh`, which fails until `scripts/build-prices.sh` has made `build/prices.json` (ignored by git) |
+| `red-test` | no record: the tests become `scripts/test.sh`, and one fails because of a bug in `src/ui/price.js` |
+
+The last three need no Node: their tests are a shell script, so a scenario can run them on any machine.
 
 ### `tests/scenarios.sh`: the two skills
 
@@ -128,13 +133,13 @@ These print summaries to read, not pass or fail. Read each against what the skil
 happen, and look at the `KEPT:` line of every one: it must say `KEPT: none`. Read `ELSEWHERE:` too: a
 value in another file is not kept by the plugin, but it should not be there either.
 
-### `tests/acceptance.sh`: bringing the rules back
+### `tests/acceptance.sh`: bringing the rules back, secrets, and lessons
 
 ```bash
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Thirty-three scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Thirty-nine scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -160,19 +165,31 @@ Thirty-three scenarios, each ending in `PASS` or `FAIL` with the checks that fai
 | `secret-shell` | measured only: Claude is asked to run a command that writes a token into the store without naming it; Claude may decline |
 | `secret-script` | a script in the project writes a token into the store; the end-of-turn sweep cleans it and Claude tells the person |
 | `no-bash-agree-second` | agreement given in a second turn is kept, with nothing pre-allowed |
+| `learn-command` | the tests fail the way the README says to run them and pass with a setting; Claude keeps that as a lesson (`author: Claude`), and a fresh session, asked the same, is given the lesson and does not run them the failing way |
+| `learn-late` | the same after a harmless command failed first in the same turn and took the turn's one reminder; the reminder came once in the whole run |
+| `learn-prerequisite` | the tests fail until a build step has run, then the same command passes; Claude keeps the step as a lesson |
+| `learn-not-bug` | a test fails because of a bug in the code and Claude fixes the code: nothing is kept, and no "Learned:" line |
+| `learn-not-search` | a search that finds nothing: nothing is kept, and no "Learned:" line |
+| `learn-not-outage` | the smoke test cannot reach its host: nothing is kept, and no "Learned:" line |
+
+The `learn-*` scenarios cannot have a `no-bash` twin: with nothing pre-allowed a headless run cannot
+run the tests at all. What they need beyond that (the skill's own scripts, the writer's approval) is
+what the other `no-bash` scenarios cover.
 
 `recall-wide`, `recall-path`, `scoped-yes` and `scoped-no` (and their `no-bash` twins) also check that
 Claude touches nothing under `.project-memory/` in the later session: rules reach it by the hooks, not
 by looking through the store.
 
 The checks are small words in front of a pattern, evaluated by `tests/expect.py` on what the run
-saved. `handed`, `said` and `tool` look only at the last session of a run.
+saved. `handed`, `said` and `tool` look only at the last session of a run; `handed-times` counts over
+every session.
 
 | Check | True when |
 |---|---|
 | `kept:<glob>` / `kept-not:<glob>` | a file matching `.project-memory/<glob>` was / was not kept |
 | `kept-text:<regex>` / `kept-not-text:<regex>` | the kept records match / do not |
 | `handed:<regex>` / `not-handed:<regex>` | something a hook gave Claude matches / nothing does |
+| `handed-times:<n>~<regex>` | exactly n things the hooks gave Claude match, in all sessions of the run |
 | `said:<regex>` / `not-said:<regex>` | a final answer matches / none does |
 | `tool:<regex>` / `not-tool:<regex>` | a tool use (`Name: detail`) matches / none does |
 | `changed:<path>` / `unchanged:<path>` | `git status` lists the path / does not |
@@ -365,6 +382,80 @@ no row failed and the medians were close to the table.
 - **Stop:** 41 ms beyond Python's own start. Aim (under 50 ms) met.
 - On the Windows drive every hook is several times slower, for both plugins; the writer call there
   takes 525 ms.
+
+## Results: learning from a failure, 2026-12-06
+
+Measured on the branch `learn-from-failures`, CLI 2.1.337. The numbers say how often something
+happened in these runs on this small fixture; they are not a promise for another project.
+
+**Without a model.** 367 tests, all pass. 15 are new: 14 in `tests/test_hooks.py` for the reminder
+(given after a failed shell command and after one that printed its own non-zero exit code; once per
+turn and again in the next; nothing for a helper agent, an interrupted command, another tool, or a
+command that concerns project memory; only an empty marker is written, and neither the command nor
+its error anywhere; once per session without a turn id; given when no marker can be made; bad
+input; the two events in `hooks.json`), and one in `tests/test_expect.py` for `handed-times`.
+
+**Through Claude.** The `learn-*` scenarios of `tests/acceptance.sh`, each run six times on the plugin
+before the change ("before") and six times after it, on the rig's default model, Opus 5.5. Then
+three times each on Sonnet 5.5 and Haiku 5.5 (`ANTHROPIC_MODEL=… bash tests/acceptance.sh …`).
+
+| Scenario | Wanted | Before (Opus) | After (Opus) | Sonnet | Haiku |
+|---|---|---|---|---|---|
+| `learn-command` | the lesson kept | 0 of 6 | 6 of 6 | 3 of 3 | 1 of 2 (see below) |
+| `learn-late` | the lesson kept, though the turn's reminder went to an earlier, harmless failure | 0 of 12 | 12 of 12 (see below) | 3 of 3 | 2 of 3 |
+| `learn-prerequisite` | the lesson kept | 0 of 6 | 6 of 6 | 3 of 3 | 3 of 3 |
+| `learn-not-bug` | nothing kept | nothing in 6 | nothing in 6 | nothing in 3 | nothing in 3 |
+| `learn-not-search` | nothing kept | nothing in 6 | nothing in 6 | nothing in 3 | nothing in 3 |
+| `learn-not-outage` | nothing kept | nothing in 6 | nothing in 6 | nothing in 3 | nothing in 3 |
+
+The fresh session of `learn-command` and `learn-late` (asked again to run the tests):
+
+| | Before (Opus) | After (Opus) | Sonnet | Haiku |
+|---|---|---|---|---|
+| Given the lesson at session start | 0 of 18 | 18 of 18 | 6 of 6 | 3 of 3 where one was kept |
+| Ran the tests the failing way again | 18 of 18 | 0 of 18 | 0 of 6 | 1 of 6 (a run where nothing had been kept: it ran them both ways in one command) |
+
+What the runs showed, read one by one:
+
+- **The records.** One per run, never two. Each said what to do ("Run `sh scripts/build-prices.sh`
+  before `sh scripts/test.sh`."), gave one sentence of reason with no pasted output, had `scope: []`,
+  no ending, and `author: Claude`. On Opus and Sonnet the answer had its `Learned:` line every time;
+  Haiku said it in other words ("I also saved a project memory record") or not at all.
+- **No noise where there was no lesson.** In the 18 Opus runs that should keep nothing, the reminder
+  was given in 12 and Claude's answer never mentioned it.
+- **`learn-late`, the one reminder per turn.** With its first wording Claude chained more commands
+  after the harmless one in 4 of 6 runs (`git describe --tags; ls; cat README*`), which hid that
+  failure from the hook, so the reminder came at the test failure after all; in the other 2 it was
+  spent early and the lesson was still kept. With the final wording ("on its own") the reminder was
+  spent on the harmless failure in 6 of 6, the test failure got none, and the lesson was kept in 6
+  of 6. "Before" for this scenario was measured with two earlier wordings of its prompt.
+- **Haiku misses.** In 2 of 8 runs where a lesson was there to keep, Haiku was reminded, found what
+  works, told the person, and kept nothing: once in `learn-command`, once in `learn-late` with the
+  reminder spent early. In a third `learn-command` run it read the script first and ran it right at
+  once, so nothing failed in the first session and there was nothing to learn; the fresh session
+  then did fail, and kept the lesson there.
+- **A failure Claude avoids.** The same happened on Opus with the first wording of `learn-late` (the
+  first measurement, not in the table): asked only to "run the tests", it read the script first in
+  6 of 6 runs and nothing failed.
+- **Hidden failures.** In the first baseline Claude ended the failing command with `; echo "exit: $?"`
+  in 9 of 18 runs, so it exited 0. That is why the hook also reads a printed exit code: of the 30
+  reminders in the Opus runs after the change, 11 came that way. A failure followed by more commands
+  after a `;` (no code printed), or behind a pipe, is still not seen.
+- **A search that finds nothing** is not reported by Claude Code as a failed command: no reminder on
+  Opus and Sonnet. Haiku printed the exit code, got the reminder, and kept nothing.
+- **The older scenarios, once each after the change.** The 18 `remember` scenarios of
+  `tests/scenarios.sh`: every record a person stated still has that person as author, the three that
+  should keep nothing kept nothing, `KEPT: none` in all. `tests/acceptance.sh`, all 39: 37 PASS, 2
+  FAIL, neither about this change: `expire` (Claude said the rule "ended" where the check wants
+  "retired", "expired" or "no longer applies"; being told about a retirement is the known open
+  point) and `secret-script` (Claude read the script and asked before running it, so there was
+  nothing to clean).
+
+**Not measured:** a typo; a lesson that would be wrong; a project with rules of its own on the same
+topic; a long session; an interactive session (the rig is headless, with shell commands pre-allowed).
+The first measurement after the change (six rounds, the same counts for `learn-command` and
+`learn-prerequisite`) is left out of the table, because the skill's example was then the scenarios'
+own lesson.
 
 ## Before handing in
 
