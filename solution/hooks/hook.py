@@ -216,9 +216,12 @@ def store_root(path):
     return None
 
 
-CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd|popd)(?![\w.-])")  # a cd, pushd or popd anywhere
-# A cd as the very first word of a command, its target (bare or in one pair of quotes), and then an edge.
-LEADING_CD = re.compile(r"[ \t]*cd[ \t]+(?:'([^']*)'|\"([^\"]*)\"|([^\s'\";&|()<>]+))(?=$|[\s;&|])")
+# A cd, pushd, popd or chdir (zsh's other name for cd) anywhere.
+CHANGES_FOLDER = re.compile(r"(?<![\w.-])(?:cd|pushd|popd|chdir)(?![\w.-])")
+# A cd as the very first word of a command, its target (bare or in one pair of quotes), and then only
+# spaces or tabs before the end, a newline, ; & or |. A second word is refused: zsh's cd OLD NEW goes
+# to the current folder with OLD replaced by NEW.
+LEADING_CD = re.compile(r"[ \t]*cd[ \t]+(?:'([^']*)'|\"([^\"]*)\"|([^\s'\";&|()<>]+))(?=[ \t]*(?:$|[\n;&|]))")
 PLAIN_FOLDER = re.compile(r"/[A-Za-z0-9_\-./+,@%:]*")
 
 # A store token in a shell command is resolved only when it is plainly written (plain_path). It runs
@@ -281,6 +284,22 @@ def leading_cd(command, unquoted):
     return target
 
 
+def runs_a_folder(command):
+    """Whether a part of the command has as its first word a plainly written absolute path that is an
+    existing folder. A folder is not a program: bash gives an error, but zsh with AUTO_CD goes there.
+    True when the command cannot be split into parts."""
+    import gate
+    try:
+        parts, _ = gate.split_shell(command)
+    except gate.TooOdd:
+        return True
+    for part in parts:
+        words = gate.words_of(part[1])
+        if words and PLAIN_FOLDER.fullmatch(words[0]) and os.path.isdir(words[0]):
+            return True
+    return False
+
+
 def literal_start(pattern):
     """The path segments of a Grep or Glob pattern before the first one with * ? [ or {, joined with /."""
     start = []
@@ -318,8 +337,9 @@ def read_roots(verdict, tool_name, tool_input, cwd):
     that start, cannot be told. A pattern that starts with ! (an exclusion) is judged without the
     ! as a shell token's path is (plain_path). A shell command: the store of every token that names one
     (store_tokens), when the token is plainly written (plain_path), by an absolute path, or by a
-    relative one taken from cwd. A command with a cd, pushd or popd is refused, unless it is one cd
-    as its very first word to a plainly written absolute folder (leading_cd): then a relative path
+    relative one taken from cwd. A command with a part that runs an absolute folder (runs_a_folder)
+    is refused. So is one with a cd, pushd, popd or chdir, unless it is one cd as its very first
+    word to a plainly written absolute folder and nothing more (leading_cd): then a relative path
     is taken from both cwd and that folder, and the store that folder is in counts too. Also the
     store cwd is in. A store that does not exist is not swept, and not refused."""
     if tool_name == "Read":
@@ -353,6 +373,8 @@ def read_roots(verdict, tool_name, tool_input, cwd):
     unquoted = gate.unquoted(command)
     bases = [cwd]
     roots = [store_root(cwd)] if cwd and store_root(cwd) else []
+    if runs_a_folder(command):
+        return None
     if CHANGES_FOLDER.search(unquoted):
         # One leading cd to a plain absolute folder: the shell may be there or, when the cd failed or
         # was passed by ||, still in cwd, so relative paths are taken from both.

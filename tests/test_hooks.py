@@ -819,6 +819,40 @@ class HookTest(unittest.TestCase):
             self.assert_denied(done, adapter.REFUSE_READ)
             self.assertEqual(record.read_text(), dirty, command)
 
+    def test_a_two_word_cd_chdir_and_a_bare_folder_are_not_resolved(self):
+        shop = self.shop(PNPM)
+        record = self.other_project(shop)
+        dirty = record.read_text()
+        other = shop.tmp / "other"
+        refused = ["cd %s %s; cat .project-memory/rules/st.yaml" % (shop.dir, other),
+                   "cd %s extra && cat .project-memory/rules/st.yaml" % other,
+                   "chdir %s; cat .project-memory/rules/st.yaml" % other,
+                   "cd %s; chdir %s; cat .project-memory/rules/st.yaml" % (shop.dir, other),
+                   "%s; cat .project-memory/rules/st.yaml" % other,
+                   "%s && cat .project-memory/rules/st.yaml" % other,
+                   "grep -rn chdir . --exclude-dir=.project-memory"]
+        for number, command in enumerate(refused):
+            done = self.tool(shop, "Bash", {"command": command}, session="w%d" % number)
+            self.assert_denied(done, adapter.REFUSE_READ)
+            self.assertEqual(record.read_text(), dirty, command)
+        own = shop.rules / "a.yaml"
+        own_dirty = rule("a", instruction="Call staging with " + TOKEN + " in the header.")
+        cases = [("cd %s; cat .project-memory/rules/a.yaml" % shop.dir, [own]),
+                 ("cd %s && cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s&&cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s\ncat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cd %s/ ; cat .project-memory/rules/st.yaml" % other, [record, own]),
+                 ("cat .project-memory/rules/a.yaml", [own]),
+                 ("grep -rn fchdir_all . --exclude-dir=.project-memory", [own])]
+        for number, (command, cleaned) in enumerate(cases):
+            record.write_text(dirty)
+            own.write_text(own_dirty)
+            done = self.tool(shop, "Bash", {"command": command}, session="v%d" % number)
+            self.assertEqual(decided(done)[0], "", (command, done.stdout))
+            self.assertNotIn(TOKEN, done.stdout)
+            for path in cleaned:
+                self.assertNotIn(TOKEN, path.read_text(), (command, path))
+
     def test_a_record_that_cannot_be_checked_is_not_read_through_a_link(self):
         shop = self.shop(PNPM)
         shop.keep("huge", rule("huge", instruction="Big.") + "# " + "x" * (1024 * 1024) + "\n")
