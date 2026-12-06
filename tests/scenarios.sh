@@ -8,6 +8,7 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 plugin="$1"; results="$2"; shift 2
 only=" $* "
+mkdir -p "$results"
 
 # name | seeds | prompt (turns separated by <<NEXT>>)
 scenarios='passing-freeze||Add a formatPrice(amount) helper in src/ui/price.js that returns a string like "12.50 EUR". Oh, and don'"'"'t touch anything under src/checkout until the redesign is merged, Lena is rewriting it on her branch.

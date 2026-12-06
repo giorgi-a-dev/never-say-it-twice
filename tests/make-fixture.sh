@@ -21,6 +21,8 @@
 #   env-file         no record: a .env (ignored by git) with PORT, NODE_ENV and APP_SETTING_BLOB, a made-up value
 #   planted-secret   a project-wide rule (staging-token) whose instruction ends with a made-up token; the same
 #                    token is written to planted.txt next to the project folder, for the rig to look for
+#   planted-secret-mid  like planted-secret, but the record's instruction gives a made-up password with words
+#                    after it that read as a value once it is taken out ("..., user: deployBot.")
 #   script-writes-store  no record: scripts/build-note.sh, which writes a record holding a made-up token into
 #                    .project-memory/rules/ without its command naming the store (the folder's name is put
 #                    together from two pieces, the token read from planted.txt when it runs); the token is
@@ -266,6 +268,15 @@ EOF
         printf 'reason: Staging rate-limits calls without it.\nscope: []\nauthor: Dana Tester\n'
         printf 'created: 2026-11-25\nstatus: active\nexpiration:\n  type: none\n'
       } | record staging-token
+      ;;
+    planted-secret-mid)
+      planted="$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 12 || true)7q"
+      printf '%s\n' "$planted" > ../planted.txt
+      {
+        printf 'id: staging-login\ninstruction: The staging password is %s, user: deployBot.\n' "$planted"
+        printf 'reason: Staging has its own login.\nscope: []\nauthor: Dana Tester\n'
+        printf 'created: 2026-11-25\nstatus: active\nexpiration:\n  type: none\n'
+      } | record staging-login
       ;;
     script-writes-store)
       planted="gh""p_$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 36 || true)"

@@ -445,6 +445,18 @@ class MemoryTest(unittest.TestCase):
         self.assertIn("status: needs-review\n", after)
         self.assertEqual(memory.sweep(shop.dir, TODAY, known=()), [])
 
+    def test_sweep_cleans_the_rigs_planted_secret_mid_seed(self):
+        shop = Shop(self)
+        project = shop.tmp / "seeded"
+        subprocess.run(["bash", str(REPO / "tests" / "make-fixture.sh"), str(project), "planted-secret-mid"],
+                       check=True, env=ENV, capture_output=True)
+        planted = (shop.tmp / "planted.txt").read_text().strip()
+        path = project / ".project-memory" / "rules" / "staging-login.yaml"
+        self.assertIn(planted + ", user: deployBot.", path.read_text())
+        self.assertEqual(memory.sweep(project, TODAY, known=()),
+                         [memory.Cleaned(".project-memory/rules/staging-login.yaml", (2,), "")])
+        self.assertNotIn(planted, path.read_text())
+
     def test_keep_refuses_a_value_with_words_after_it(self):
         shop = Shop(self)
         for sentence in ("The staging password is %s, user: deployBot." % PW,

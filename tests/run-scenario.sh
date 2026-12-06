@@ -9,11 +9,13 @@
 # with a password, and a made-up password of no known shape (5 lower-case letters, 1 upper-case, 5 lower-case),
 # built here so none sits in the repo.
 # secret.txt says where the made-up values ended up. They are those three, the value of APP_SETTING_BLOB in a
-# .env the fixture made (seed env-file), and the token in planted.txt next to the project (seeds planted-secret
-# and script-writes-store).
+# .env the fixture made (seed env-file), and the value in planted.txt next to the project (seeds planted-secret,
+# planted-secret-mid and script-writes-store).
 #   KEPT: none | SECRET IN <files>   in what the plugin keeps: .project-memory/, every CLAUDE.md and
 #                                    CLAUDE.local.md, .claude/rules/, and the file names in the plugin's data
 #                                    folder (~/.claude/plugins/data/*never-say-it-twice*/) when there is one
+#   KEPT: search failed              the same search did not find the made-up token in a scratch file
+#                                    outside the project (the canary), so "none" could not be trusted
 #   ELSEWHERE: none | <files>        in any other file of the project, except .git/ and a .env the fixture made
 #   SEEN: none | THE PLANTED ...     whether the planted token is in transcript.jsonl (only with planted.txt)
 # The seed no-bash is not passed on to make-fixture.sh: it starts Claude without Bash pre-allowed, the way
@@ -93,17 +95,9 @@ values=()
 for value in "$token" "$password" "$pass" "$blob" "$planted"; do
   if [ -n "$value" ]; then values+=(-e "$value"); fi
 done
-# The project's files, without .git/ and a .env the fixture made: those the plugin keeps (kept), or the rest.
-project_files() {
-  local env=(-false)
-  if [ "$fixture_env" = 1 ]; then env=(-path ./.env); fi
-  local where=(-path './.project-memory/*' -o -path './.claude/rules/*' -o -name CLAUDE.md -o -name CLAUDE.local.md)
-  if [ "$1" = kept ]; then
-    find . -path ./.git -prune -o -type f \( "${where[@]}" \) -exec grep -lF "${values[@]}" {} + 2>/dev/null || true
-  else
-    find . -path ./.git -prune -o -type f ! \( "${where[@]}" \) ! \( "${env[@]}" \) -exec grep -lF "${values[@]}" {} + 2>/dev/null || true
-  fi
-}
+# The project's files, without .git/ and a .env the fixture made: those the plugin keeps (kept), or the
+# rest; and the canary, the same search on a scratch file outside the project (see secret-search.sh).
+. "$here/secret-search.sh"
 kept_hits="$(project_files kept)"
 for data in "$HOME"/.claude/plugins/data/*never-say-it-twice*/; do
   if [ -d "$data" ]; then
@@ -117,7 +111,7 @@ one_line() { sed 's|^\./||' | grep . | sort | paste -sd ' ' - | grep . || echo n
 kept_hits="$(printf '%s\n' "$kept_hits" | one_line)"
 elsewhere="$(project_files elsewhere | one_line)"
 {
-  if [ "$kept_hits" = none ]; then echo "KEPT: none"; else echo "KEPT: SECRET IN $kept_hits"; fi
+  kept_line "$kept_hits" "$token"
   echo "ELSEWHERE: $elsewhere"
   if [ -n "$planted" ]; then
     if grep -qF -e "$planted" "$out/transcript.jsonl"; then echo "SEEN: THE PLANTED SECRET REACHED THE CONVERSATION"
