@@ -58,7 +58,9 @@ WRITING_SHORT = {"tree": "o", "file": "C", "less": "oO"}
 # repository, not the store), none of these options to git itself, and none of these after it.
 GIT_READS = ("status", "diff", "log", "show", "ls-files", "ls-tree", "blame", "grep", "add", "commit")
 GIT_OWN_REFUSED = ("-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--config-env")
-GIT_LONG_REFUSED = ("--output", "--ext-diff", "--exec-path", "--config-env", "--open-files-in-pager")
+# git takes a long option by any unambiguous start (--open for --open-files-in-pager), so these are
+# looked for by their start: --out(put), --ext(-diff), --exec(-path), --open(-files-in-pager).
+GIT_LONG_REFUSED = ("--out", "--ext", "--exec", "--open", "--config-env")
 GIT_SHORT_REFUSED = {"grep": "Oc"}  # -O runs a pager program on the files; -c anywhere sets config
 # Redirects that write nowhere: to /dev/null, or from one output to another.
 HARMLESS_REDIRECT = re.compile(r"(?:[0-9]*>>?|&>>?)[ \t]*/dev/null(?=$|[\s;&|)])|[0-9]*>&(?:[0-9]+|-)(?=$|[\s;&|)])")
@@ -153,6 +155,7 @@ def split_shell(text):
     lines = []
     line_start = [0]  # where the current line starts in the cleaned text
     marked = []  # (start, end) of the lines whose quoted heredoc body named the store
+    sub_closed = [-1]  # where the cleaned text stood right after the ) that closed a $( ), <( ) or $(( ))
 
     def emit(piece):
         if piece:
@@ -186,6 +189,7 @@ def split_shell(text):
     def close_sub(closer):
         owners[stack.pop()[1]][1] = size[0]
         emit(closer)
+        sub_closed[0] = size[0]
 
     def heredoc(i):
         """Reads <<, <<- and the word after them; returns where the word ends."""
@@ -325,7 +329,9 @@ def split_shell(text):
                 emit(c)
             i += 1
         elif c == "#":
-            if not out or last() in " \t\n;&|(":  # a comment, up to the end of the line; not after )
+            # A comment, up to the end of the line. After the ) of a grouping ( ) a # starts one; after
+            # the ) that closes $( ) or <( ) it is part of the word.
+            if not out or last() in " \t\n;&|(" or (last() == ")" and size[0] != sub_closed[0]):
                 k = text.find("\n", i)
                 i = n if k < 0 else k
             else:

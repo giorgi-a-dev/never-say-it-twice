@@ -227,6 +227,18 @@ class GateTest(unittest.TestCase):
             ("echo x > .project\\-memory/a", "direct"),
             ("echo x > .project-memor\"y\"/a", "direct"),
             ("echo x >> claude.md", "instruction-shell"),
+            # Review round 2: a # after the ) of a grouping starts a comment; after $( ) or <( ) it does not
+            ("(ls .project-memory)# it's\nrm -rf .project-memory", "direct"),
+            ("(cat .project-memory/a)#'\nrm -rf .project-memory\n#'", "direct"),
+            ("ls .project-memory && (ls .project-memory)#'\nrm -rf .project-memory\n'", "direct"),
+            # Review round 2: git options may be abbreviated
+            ("git grep --open=rm x -- .project-memory", "direct"),
+            ("git grep --open-f=rm x -- .project-memory", "direct"),
+            ("git diff --ext -- .project-memory", "direct"),
+            ("git log --out=.project-memory/x", "direct"),
+            ("git grep -n token -- .project-memory", "read"),
+            ("git diff --stat -- .project-memory", "read"),
+            ("git --no-pager log -- .project-memory", "read"),
             # Review round 1: an option before cd's folder
             ("cd -P mem && touch a", "direct"),
         ]
