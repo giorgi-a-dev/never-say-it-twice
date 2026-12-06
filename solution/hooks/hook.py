@@ -34,15 +34,17 @@ For every other call it only adds context; for project memory and the instructio
   - the writer's own call is checked by all four detectors of guard.py, and approved (so it
     runs without asking) when nothing is found and it names no project folder or this session's
     own; clean but aimed at another folder, it gets no answer, and Claude Code's rules decide;
-  - a read of the store cleans the store first; a file that could not be checked is not read,
-    and neither is a store the call could reach that the hook cannot tell from its text;
+  - a read of the store cleans the store first; a file that could not be checked is not read
+    (the refusal names it), and neither is a store the call could reach that the hook cannot
+    tell from its text;
   - a change of an instruction file is refused when it adds a secret value.
 
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
 message names the store.
-Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file is then
-refused as "could not be checked", and any other call gets nothing. At session start it then
+Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file (by the
+gate's verdict; by its raw text only when gate.py cannot be reached) is then refused as "could not
+be checked", and any other call gets nothing. At session start it then
 prints one line saying the project memory could not be loaded, and otherwise nothing more; when
 it is the sweep that cannot run, session start and helper-start say so and load no rule. A stop
 that goes wrong prints nothing: it must never hold the person's session.
