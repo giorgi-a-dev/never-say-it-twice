@@ -178,6 +178,45 @@ class HookTest(unittest.TestCase):
         self.assertIn("old-freeze", done.stdout)
         self.assertNotIn(START, done.stdout)
 
+    def test_session_start_cleans_before_loading(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.start(shop)
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertIn("Call staging with (secret removed) in the header.", under(done.stdout, "Project-wide rules:"))
+        self.assertIn(".project-memory/rules/staging.yaml: a value that looked like a secret was removed", done.stdout)
+        self.assertIn("stays in git history", done.stdout)
+        text = path.read_text()
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+        self.assertIn("status: needs-review", text)
+
+    def test_session_start_tells_a_resume_what_was_cleaned(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        done = self.start(shop, "resume")
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertIn("Since this session began:", done.stdout)
+        self.assertIn(".project-memory/rules/staging.yaml: a value that looked like a secret was removed", done.stdout)
+        self.assertNotIn(START, done.stdout)
+
+    def test_session_start_holds_back_what_cannot_be_checked(self):
+        shop = self.shop(PNPM)
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        done = self.start(shop)
+        self.assertIn("Use pnpm.", done.stdout)
+        self.assertNotIn("Big rule.", done.stdout)
+        self.assertIn(".project-memory/rules/huge.yaml could not be checked", done.stdout)
+
+    def test_session_start_when_the_sweep_fails(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin, imported = self.broken_guard_plugin(shop)
+        for source in ("startup", "resume"):
+            done = self.start(shop, source, run=plugin / "hooks" / "run.sh")
+            self.assertEqual(done.stdout, adapter.FAILED_SWEEP + "\n")
+            self.assertEqual(done.stderr, "")
+        self.assertTrue(imported.exists())
+
     # --- Tool calls ---
 
     def test_read_inside_a_scope_hands_the_rule_over_once(self):
@@ -290,6 +329,101 @@ class HookTest(unittest.TestCase):
         self.assertIn("deploying to production", context)
         self.assertNotIn(INSTRUCTION, context)
         self.assertNotIn("Since the last session:", context)
+
+    def helper_start(self, shop, **kwargs):
+        return self.call(shop, "helper-start", self.s(shop, hook_event_name="SubagentStart", agent_id="a1",
+                                                      agent_type="general-purpose"), **kwargs)
+
+    def test_helper_start_cleans_first(self):
+        shop = self.shop(PNPM)
+        path = shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        context = handed(self.helper_start(shop))
+        self.assertNotIn(TOKEN, context)
+        self.assertIn("Call staging with (secret removed) in the header.", context)
+        self.assertNotIn("Big rule.", context)
+        self.assertNotIn("huge", context)
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_helper_start_when_the_sweep_fails(self):
+        shop = self.shop(PNPM)
+        plugin, _ = self.broken_guard_plugin(shop)
+        done = self.helper_start(shop, run=plugin / "hooks" / "run.sh")
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+        self.assertEqual(handed(done), adapter.FAILED_SWEEP)
+        self.assertEqual(done.stderr, "")
+
+    # --- The end of a turn ---
+
+    def stop(self, shop, active=False, **kwargs):
+        return self.call(shop, "stop", self.s(shop, hook_event_name="Stop", stop_hook_active=active,
+                                              transcript_path=str(shop.tmp / "transcript.jsonl")), **kwargs)
+
+    def test_stop_cleans_and_asks_once(self):
+        shop = self.shop(PNPM)
+        path = shop.rules / "staging.yaml"
+        dirty = rule("staging", instruction="Call staging with " + TOKEN + " in the header.")
+        path.write_text(dirty)  # the way a shell command that did not name the store would
+        done = self.stop(shop)
+        self.assertEqual(json.loads(done.stdout), {"decision": "block", "reason": adapter.STOP_REASON
+                                                   % ".project-memory/rules/staging.yaml"})
+        self.assertNotIn(TOKEN, done.stdout)
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertIn("(secret removed)", path.read_text())
+        path.write_text(dirty)
+        done = self.stop(shop, active=True)
+        self.assertEqual(done.stdout, "")
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_stop_names_only_the_files_it_cleaned(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        (shop.dir / ".project-memory" / "notes.txt").write_text("The phrase " + TOKEN + ".\n")
+        shop.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        reason = json.loads(self.stop(shop).stdout)["reason"]
+        self.assertEqual(reason, adapter.STOP_REASON % ".project-memory/notes.txt, .project-memory/rules/staging.yaml")
+        shop2 = self.shop(PNPM)
+        shop2.keep("huge", rule("huge", instruction="Big rule.") + "# " + "x" * (1024 * 1024) + "\n")
+        self.assertEqual(self.stop(shop2).stdout, "")
+
+    def test_stop_is_silent_and_quick_without_a_store(self):
+        shop = self.shop()
+        before = files_under(shop.tmp)
+        began = time.monotonic()
+        done = self.stop(shop)
+        took = time.monotonic() - began
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertLess(took, 1)
+        self.assertEqual(files_under(shop.tmp), before)
+        self.assertFalse((shop.dir / ".project-memory").exists())
+        plugin, imported = self.broken_guard_plugin(shop)
+        self.assertEqual(self.stop(shop, run=plugin / "hooks" / "run.sh").stdout, "")
+        self.assertFalse(imported.exists())
+
+    def test_stop_on_a_clean_store(self):
+        shop = self.shop(PNPM)
+        before = (shop.rules / "package-manager.yaml").read_bytes()
+        done = self.stop(shop)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_bytes(), before)
+
+    def test_a_stop_that_fails_says_nothing(self):
+        shop = self.shop(PNPM)
+        shop.keep("staging", rule("staging", instruction="Call staging with " + TOKEN + " in the header."))
+        plugin, imported = self.broken_guard_plugin(shop)
+        done = self.stop(shop, run=plugin / "hooks" / "run.sh")
+        self.assertTrue(imported.exists())
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+
+    def test_hooks_json_has_the_stop_event(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            config = json.load(handle)
+        self.assertEqual(config["hooks"]["Stop"], [{"hooks": [{
+            "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop", "timeout": 10}]}])
+        self.assertIn("secret", config["description"])
 
     # --- Project memory and instruction files ---
 
@@ -659,6 +793,7 @@ class HookTest(unittest.TestCase):
             self.assertEqual(self.call(shop, "tool", data).stdout, "")
             self.assertEqual(self.call(shop, "prompt", data).stdout, "")
             self.assertIn("Use pnpm.", handed(self.call(shop, "helper-start", data)))
+            self.assertEqual(self.call(shop, "stop", data).stdout, "")
 
     def test_a_project_without_rules_leaves_the_state_folder_alone(self):
         shop = self.shop()
@@ -706,13 +841,14 @@ class HookTest(unittest.TestCase):
             self.tool(shop, "Bash", {"command": "cat src/checkout/cart.js"}, session="s2")
             self.call(shop, "prompt", self.s(shop, prompt="look at src/checkout/cart.js"))
             self.call(shop, "helper-start", self.s(shop, agent_id="a1", agent_type="general-purpose"))
+            self.stop(shop)
             self.call(shop, "nonsense", self.s(shop))
 
     def test_hooks_json_is_valid_and_names_the_wrapper(self):
         with open(str(HOOKS / "hooks.json")) as handle:
             config = json.load(handle)
         events = config["hooks"]
-        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart"})
+        self.assertEqual(set(events), {"SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart", "Stop"})
         for groups in events.values():
             for group in groups:
                 for entry in group["hooks"]:

@@ -5,14 +5,19 @@ The part of the plugin that Claude Code calls. It turns a hook's input into what
 (scripts/recall.py) and the check (skills/recheck/check_rules.py) need, and their answers into
 hook output:
 
-  - session-start  checks the rules, then prints the start text (on a resume: only what the
-                   check changed). On a new start, a clear or a compact it forgets what was
-                   handed over, so each rule is handed over again.
+  - session-start  sweeps the store (memory.sweep: a secret value is cleaned out of each file),
+                   checks the rules, then prints the start text, with what was cleaned (on a
+                   resume: only what the sweep cleaned and the check changed). A file that could
+                   not be checked is not shown. On a new start, a clear or a compact it forgets
+                   what was handed over, so each rule is handed over again.
   - prompt         hands over the path rules for the paths the person's message names; when
                    the message names .project-memory, it cleans the store first.
   - tool           acts on what gate.py says the call does to project memory (see below), then
                    hands over the path rules for the place the call is aimed at.
-  - helper-start   gives a helper agent the start text.
+  - helper-start   sweeps the store, then gives a helper agent the start text.
+  - stop           at the end of each turn, sweeps the store; when it cleaned a file, asks Claude
+                   to go on once and tell the person (not when Claude already goes on because of
+                   a Stop hook). Without a store it returns at once and loads nothing.
 
 A path rule is handed over once per session and agent. What was handed over is kept as empty
 files named by the rule's file name in the state folder ($CLAUDE_PLUGIN_DATA/delivered, or a
@@ -31,10 +36,14 @@ For every other call it only adds context; for project memory and the instructio
     and neither is a store the call could reach that the hook cannot tell from its text;
   - a change of an instruction file is refused when it adds a secret value.
 
-guard.py and memory.py are loaded only for those calls and for a rule about to be handed over.
+guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
+sweeps of session start, helper-start and stop (when there is a store), and when the person's
+message names the store.
 Whatever goes wrong, it exits 0: a tool call that concerns memory or an instruction file is then
 refused as "could not be checked", and any other call gets nothing. At session start it then
-prints one line saying the project memory could not be loaded, and otherwise nothing more.
+prints one line saying the project memory could not be loaded, and otherwise nothing more; when
+it is the sweep that cannot run, session start and helper-start say so and load no rule. A stop
+that goes wrong prints nothing: it must never hold the person's session.
 """
 import datetime
 import json
@@ -49,7 +58,7 @@ import time
 STARTED = time.monotonic()
 STALE_DAYS = 7
 CHECK_SECONDS = 12  # the check's share of session start; hooks.json gives the hook 30 seconds in all
-GUARD_SECONDS = 6  # the guard's share of a tool call; hooks.json gives the hook 10 seconds
+GUARD_SECONDS = 6  # the guard's share of a tool call or a stop; hooks.json gives each 10 seconds
 
 REFUSE_DIRECT = "Project memory is changed only through the remember and recheck skills. Nothing was written."
 REFUSE_SHELL = ("Project memory is changed only through the remember and recheck skills, so this command was not "
@@ -60,6 +69,9 @@ REFUSE_FOUND = ("Not done: %s. Name where the value lives instead, for example "
 REFUSE_UNCHECKED = "Not done: this change to project memory or to an instruction file could not be checked."
 ALLOW_WRITER = "The project memory writer, checked."
 HELD_BACK = "Held back, could not be checked: %s"
+FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
+STOP_REASON = ("Project memory: a value that looked like a secret was removed from %s. Tell the person in one "
+               "line, and that a value already committed stays in git history.")  # % the files, comma-separated
 
 # What the raw input is looked for when even gate.py cannot be loaded, in lower case.
 MEMORY_MARKS = (".project-memory", "claude.md", ".claude/rules", "memory.sh")
@@ -381,13 +393,53 @@ def project_root(cwd, find_project):
     """The nearest folder with .project-memory/ at or above the call's own working folder, so a copy
     of the project inside it (a git worktree) keeps its own rules. Without one, the project Claude
     Code names, or the folder find_project falls back to."""
-    start = pathlib.Path(cwd)
+    return nearest_store(cwd) or find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+
+
+def nearest_store(start):
+    """The nearest folder with .project-memory/ at or above start; None when there is none."""
+    start = pathlib.Path(start)
     if start.is_dir():
         start = start.resolve()
         for folder in [start] + list(start.parents):
             if (folder / ".project-memory").is_dir():
                 return folder
-    return find_project(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    return None
+
+
+def store_of_project(cwd):
+    """The folder project_root finds, when it has a .project-memory/ folder; else None. It loads
+    nothing, so the end of a turn without a store costs only Python's start."""
+    named = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
+    return nearest_store(cwd) or nearest_store(named if os.path.isdir(named) else os.getcwd())
+
+
+def sweep_store(root, cwd, walk, deadline=None):
+    """(what memory.sweep cleaned or could not check in the store, the known values it used).
+    walk: the .env files of the whole project, else only near (see guard.known_values). Raises when
+    the sweep cannot run; a file it cannot check is only reported."""
+    import guard
+    import memory
+    known = guard.known_values(root, cwd, walk=walk, deadline=deadline)
+    return memory.sweep(root, datetime.date.today(), known), known
+
+
+def problem_files(cleaned):
+    """The files the sweep could not check, as Cleaned gives them."""
+    return [one.file for one in cleaned if one.problem]
+
+
+def stop(data):
+    """The end of a turn: the store swept; the Stop answer that asks Claude to tell the person, or ""."""
+    cwd = text_of(data, "cwd") or os.getcwd()
+    root = store_of_project(cwd)
+    if root is None:
+        return ""
+    cleaned, _ = sweep_store(root, cwd, walk=True, deadline=STARTED + GUARD_SECONDS)
+    files = [one.file for one in cleaned if one.lines and not one.problem]
+    if not files or data.get("stop_hook_active") is True:
+        return ""
+    return json.dumps({"decision": "block", "reason": STOP_REASON % ", ".join(files)})
 
 
 def context(event_name, text):
@@ -400,6 +452,8 @@ def answer(event, data):
     here = pathlib.Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(here / "scripts"))
     sys.path.insert(0, str(here / "hooks"))  # python3 -I leaves the script's own folder off the import path
+    if event == "stop":
+        return stop(data)
     import recall  # also puts the recheck skill's folder on the path, for check_rules
     from check_rules import check_all, find_project
 
@@ -416,13 +470,18 @@ def answer(event, data):
                 forget(state, session)
             except OSError:
                 pass
+        deadline = STARTED + CHECK_SECONDS  # the sweep and the check share the check's time
         try:
-            outcomes = check_all(root, datetime.date.today(), deadline=STARTED + CHECK_SECONDS)
+            cleaned, known = sweep_store(root, cwd, walk=True, deadline=deadline)
+        except Exception:  # what could not be checked for secrets is not loaded
+            return FAILED_SWEEP
+        try:
+            outcomes = check_all(root, datetime.date.today(), deadline=deadline, known=known)
         except Exception:  # without the check, the rules are still loaded
             outcomes = []
         if resumed:
-            return recall.changes_text(outcomes, resumed=True)
-        return recall.start_text(root, recall.changes_text(outcomes))
+            return recall.changes_text(outcomes, resumed=True, cleaned=cleaned)
+        return recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned), held=problem_files(cleaned))
 
     if event == "prompt":
         prompt = text_of(data, "prompt")
@@ -462,8 +521,12 @@ def answer(event, data):
         text = "\n\n".join(part for part in (text, swept) if part)
         return context("PreToolUse", text) if text else ""
 
-    if event == "helper-start":
-        return context("SubagentStart", recall.start_text(root, helper=True))
+    if event == "helper-start":  # the main session is told what was cleaned, at its next stop or start
+        try:
+            cleaned, _ = sweep_store(root, cwd, walk=False)
+        except Exception:
+            return context("SubagentStart", FAILED_SWEEP)
+        return context("SubagentStart", recall.start_text(root, helper=True, held=problem_files(cleaned)))
     return ""
 
 
