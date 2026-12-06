@@ -815,6 +815,20 @@ class LoaderTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("- payments-freeze", section(done.stdout, "Retired"))
 
+    def test_it_runs_python_isolated_and_writes_no_bytecode(self):
+        shop = Shop(self)
+        shop.keep("payments-freeze", freeze("payments-freeze", "type: date\ndate: 2020-01-01"))
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        stray = shop.tmp / "stray"
+        stray.mkdir()
+        (stray / "argparse.py").write_text("raise RuntimeError('a stray module was imported')\n")
+        done = subprocess.run([shutil.which("sh"), str(plugin / "skills" / "recheck" / "check.sh"), str(shop.dir)],
+                              env=dict(ENV, PYTHONPATH=str(stray)), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("- payments-freeze", section(done.stdout, "Retired"))
+        self.assertEqual(list(plugin.rglob("__pycache__")), [])
+
     def test_without_python_it_says_so_and_still_succeeds(self):
         shop = Shop(self)
         text = freeze("payments-freeze", "type: date\ndate: 2020-01-01")

@@ -748,6 +748,9 @@ class MemoryTest(unittest.TestCase):
                                  "Not kept: Python 3 (python3) was not found, and without it the plugin keeps nothing.")
         self.assertIsNone(store(shop))
 
+    def test_both_launchers_are_the_same(self):
+        self.assertEqual(LAUNCHERS[0].read_bytes(), LAUNCHERS[1].read_bytes())
+
     def test_both_launchers_run_the_writer(self):
         shop = Shop(self)
         self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir, launcher=LAUNCHERS[1]))

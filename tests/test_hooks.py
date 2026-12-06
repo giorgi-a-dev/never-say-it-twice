@@ -520,6 +520,17 @@ class HookTest(unittest.TestCase):
         done = self.tool(shop, "Bash", {"command": command}, session="l1")
         self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
 
+    def test_the_writer_naming_the_repository_top_from_a_subfolder_is_approved(self):
+        # A session started in a sub-folder of a repository with no store yet: the remember skill's
+        # facts name the top of the repository, and the first keep passes it as the folder.
+        shop = self.shop()
+        src = shop.dir / "src"
+        command = writer_command(rule("some-id", instruction="Use pnpm."), folder=shop.dir)
+        data = {"session_id": "t1", "cwd": str(src), "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": {"command": command}}
+        done = self.call(shop, "tool", data, env={"CLAUDE_PROJECT_DIR": str(src)}, cwd=src)
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+
     def test_the_writer_naming_another_folder_gets_no_answer(self):
         shop = self.shop(PNPM)
         other = shop.tmp / "other-project"
@@ -562,7 +573,24 @@ class HookTest(unittest.TestCase):
     def test_a_token_given_as_the_name_is_refused(self):
         shop = self.shop(PNPM)
         command = writer_command(rule("some-id", instruction="Use pnpm."), name=TOKEN)
-        self.assertNotIn(TOKEN, self.assert_denied(self.tool(shop, "Bash", {"command": command})))
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}))
+        self.assertNotIn(TOKEN, reason)
+        self.assertTrue(reason.startswith("Not done: the name holds what looks like a key, a token or an "
+                                          "address with a password. "), reason)
+
+    def test_the_hook_gives_the_line_of_the_record_as_the_writer_does(self):
+        shop = self.shop(PNPM)
+        body = rule("some-id", instruction="The staging password: " + PW)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": writer_command(body)}))
+        own = subprocess.run([SH, str(WRITER), "keep", "some-id"], input=body, capture_output=True, text=True,
+                             cwd=str(shop.dir), env=environment(shop)).stdout.strip()
+        self.assertTrue(reason.startswith("Not done: line 2 holds what looks like "), reason)
+        self.assertTrue(own.startswith("Not kept: line 2 holds what looks like "), own)
+        self.assertEqual(reason[len("Not done: "):], own[len("Not kept: "):])
+        # A retire's reason is line 1 of what the writer reads.
+        command = "sh \"%s\" retire package-manager <<'EOF'\nThe password: %s\nEOF\n" % (WRITER, PW)
+        reason = self.assert_denied(self.tool(shop, "Bash", {"command": command}, session="r1"))
+        self.assertTrue(reason.startswith("Not done: line 1 holds what looks like "), reason)
 
     def test_the_writer_is_refused_for_a_secret(self):
         shop = self.shop(PNPM)
@@ -1131,6 +1159,21 @@ class HookTest(unittest.TestCase):
         self.assertEqual(done.stderr, "")
         self.assertEqual(self.read(shop, run=run).stdout, "")
 
+    def test_a_broken_loader_lets_calls_that_only_mention_memory_go_on(self):
+        shop = self.shop(PNPM, CHECKOUT)
+        plugin = shop.tmp / "plugin"
+        shutil.copytree(str(REPO / "solution"), str(plugin), ignore=shutil.ignore_patterns("__pycache__"))
+        (plugin / "scripts" / "recall.py").write_text("raise RuntimeError('broken on purpose')\n")
+        run = plugin / "hooks" / "run.sh"
+        done = self.tool(shop, "Read", {"file_path": str(shop.dir / "CLAUDE.md")}, run=run)
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        done = self.tool(shop, "Bash", {"command": "grep -n pnpm CLAUDE.md"}, run=run, session="s2")
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        done = self.tool(shop, "Write", {"file_path": str(shop.rules / "a.yaml"), "content": "id: a\n"}, run=run)
+        self.assertEqual(decided(done)[0], "deny")
+        done = self.tool(shop, "Write", {"file_path": str(shop.dir / "CLAUDE.md"), "content": "x\n"}, run=run)
+        self.assert_denied(done, adapter.REFUSE_UNCHECKED)
+
     def test_the_fallback_state_folder_is_the_users_own(self):
         shop = self.shop(CHECKOUT)
         temp = shop.tmp / "temp"
@@ -1221,6 +1264,18 @@ class HookTest(unittest.TestCase):
             self.call(shop, "helper-start", self.s(shop, agent_id="a1", agent_type="general-purpose"))
             self.stop(shop)
             self.call(shop, "nonsense", self.s(shop))
+
+    def test_the_raw_marks_name_every_instruction_file(self):
+        for mark in ("claude.local.md", "claude.md", ".claude/rules", ".project-memory", "memory.sh"):
+            self.assertIn(mark, adapter.MEMORY_MARKS)
+
+    def test_the_time_shares_are_below_the_timeouts(self):
+        with open(str(HOOKS / "hooks.json")) as handle:
+            events = json.load(handle)["hooks"]
+        timeout = {name: groups[0]["hooks"][0]["timeout"] for name, groups in events.items()}
+        self.assertLess(adapter.CHECK_SECONDS, timeout["SessionStart"])
+        for name in ("PreToolUse", "Stop"):
+            self.assertLess(adapter.GUARD_SECONDS, timeout[name])
 
     def test_hooks_json_is_valid_and_names_the_wrapper(self):
         with open(str(HOOKS / "hooks.json")) as handle:

@@ -82,7 +82,7 @@ STOP_REASON = ("Project memory: a value that looked like a secret was removed fr
                "line, and that a value already committed stays in git history.")  # % the files, comma-separated
 
 # What the raw input is looked for when even gate.py cannot be loaded, in lower case.
-MEMORY_MARKS = (".project-memory", "claude.md", ".claude/rules", "memory.sh")
+MEMORY_MARKS = (".project-memory", "claude.md", "claude.local.md", ".claude/rules", "memory.sh")
 
 
 def read_input(raw):
@@ -429,6 +429,19 @@ def first_finding(text, known, said, before=None):
     return guard.describe(found[0]) if found else ""
 
 
+def writer_finding(text, known, said):
+    """first_finding for a writer call's text: "verb name" on its first line, then what the writer
+    reads on standard input. The line named is the line of what the writer reads, the number its
+    own refusal gives; a finding on the first line is in the name, and is said so."""
+    import guard
+    found = guard.findings(text, known, said)
+    if not found:
+        return ""
+    if found[0].line == 1:
+        return "the name holds what looks like %s" % guard.WORDS[found[0].kind]
+    return guard.describe(found[0]._replace(line=found[0].line - 1))
+
+
 def guarded(verdict, tool_name, tool_input, data, cwd, root):
     """What the gate's verdict makes of the call: (the answer to print instead of the usual one, or
     "", and the lines to add to the context). Raises when the guard cannot finish; the caller then
@@ -468,14 +481,15 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
         found = first_finding(after, known, said, before)
     elif verdict.kind == "writer":  # the verb, the name and the record; not the launcher's or the folder's path
         import gate
-        found = first_finding(gate.writer_text(verdict.detail) or verdict.detail, known, said)  # never nothing
+        text = gate.writer_text(verdict.detail)
+        found = writer_finding(text, known, said) if text else first_finding(verdict.detail, known, said)
     else:  # "instruction-shell": the command's text
         found = first_finding(verdict.detail, known, said)
     if found:
         return decision("deny", REFUSE_FOUND % (found, memory.INSTEAD)), ""
     if verdict.kind == "writer":
         import gate
-        if this_project(gate.writer_folder(verdict.detail), root):
+        if this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
             return decision("allow", ALLOW_WRITER), ""
         return NO_ANSWER, ""
     return "", ""
@@ -501,12 +515,15 @@ def refuse_problem(unchecked, store_root, root, guard, known):
 NO_ANSWER = object()  # guarded's answer for a clean writer call aimed at another project: print nothing
 
 
-def this_project(folder, root):
+def this_project(folder, root, found=None):
     """Whether a writer call's folder is this session's project: no folder, or, links resolved, the
-    project root the hook works with or CLAUDE_PROJECT_DIR."""
+    project root the hook works with, CLAUDE_PROJECT_DIR, or found: the folder memory.find_project
+    gives for the working folder (the top of the git repository when there is no store yet, as the
+    remember skill's facts say)."""
     if not folder:
         return True
     ours = [str(root)] + [os.environ[key] for key in ("CLAUDE_PROJECT_DIR",) if os.environ.get(key)]
+    ours += [str(found)] if found else []
     return os.path.realpath(folder) in [os.path.realpath(one) for one in ours]
 
 
@@ -695,6 +712,7 @@ def answer(event, data):
         given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
         import gate  # only here: a broken gate.py must not stop the other events
         verdict = gate.judge(name, given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here))
+        JUDGED.append(verdict)
         swept = ""
         if verdict.kind:
             try:
@@ -725,6 +743,27 @@ def answer(event, data):
 
 
 FAILED_START = "Project memory could not be loaded: the plugin's loader failed. Rules in .project-memory/rules/ still apply."
+
+
+JUDGED = []  # the gate's verdict on this tool call, once answer has it
+
+
+def concerns_memory(raw):
+    """After a failure on a tool call: whether the call concerns memory or an instruction file. The
+    gate's verdict when answer got one, else the gate asked now; the raw text (names_memory) only
+    when the gate cannot be reached."""
+    try:
+        if not JUDGED:
+            here = pathlib.Path(__file__).resolve().parent.parent
+            sys.path.insert(0, str(here / "hooks"))
+            import gate
+            data = read_input(raw)
+            given = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+            JUDGED.append(gate.judge(text_of(data, "tool_name"), given, text_of(data, "cwd") or os.getcwd(),
+                                     os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here)))
+        return bool(JUDGED[0].kind)
+    except BaseException:
+        return names_memory(raw)
 
 
 def names_memory(raw):
@@ -759,7 +798,7 @@ def main():
         try:
             if event == "session-start":  # but a session should not take "nothing loaded" for "no rules"
                 say(FAILED_START)
-            elif event == "tool" and names_memory(raw):  # and memory is not touched unchecked
+            elif event == "tool" and concerns_memory(raw):  # and memory is not touched unchecked
                 say(decision("deny", REFUSE_UNCHECKED))
         except BaseException:
             pass
