@@ -15,6 +15,10 @@ is on disk, and a refusal changes nothing.
                    the same id it is keep. Under another: the earlier record is filed in retired/,
                    marked retired and replaced_by the new id, and rules/<old name>.yaml goes; refused
                    when the new id is already kept
+                   Both refuse, after the form check and before the guard: a lesson (author: Claude)
+                   over a person's record, a part longer than LIMITS or a record of more than
+                   MOST_LINES lines (only what is new or changed is judged), and under a new name a
+                   record that says the same as one in rules/ (instruction, scope and applies_when)
   retire <name>    standard input: the reason. status: retired, the day and the reason; the file
                    moves to retired/ (never over a record retired earlier under the same name)
   review <name>    standard input: the reason. status: needs-review with the reason
@@ -81,6 +85,10 @@ FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "cre
           "related_paths"}
 # The parts of a record that make the rule: when keep changes one, the earlier version is filed in retired/.
 FILED = ("instruction", "scope", "applies_when", "expiration")
+# The most characters a part may have (condition is the line under expiration), and the most lines
+# of a record. A part already on disk that keep leaves as it is is not judged again.
+LIMITS = {"instruction": 400, "reason": 800, "applies_when": 200, "condition": 200}
+MOST_LINES = 60
 INSTEAD = ('Keep it without the value and say where the value already lives, for example '
            '"the STAGING_TOKEN environment variable". Do not put the value into another file for this.')
 
@@ -364,10 +372,100 @@ def _unfile(place, folder_was_there):
         pass
 
 
+def _is_lesson(blocks):
+    """Whether a record is a lesson Claude found by itself: its author is Claude. A record with no
+    author line is a person's."""
+    return _value(blocks.get("author")).strip().casefold() == "claude"
+
+
+def _condition(blocks):
+    """The lines of the condition under expiration, as a block: the condition line, stripped, and
+    the lines indented under it."""
+    lines, indent = [], None
+    for line in blocks.get("expiration", [])[1:]:
+        depth = len(line) - len(line.lstrip())
+        if indent is not None and depth <= indent:
+            break
+        if indent is None and line.strip().startswith("condition:"):
+            indent = depth
+            lines.append(line.strip())
+        elif indent is not None:
+            lines.append(line)
+    return lines
+
+
+def _part(blocks, part):
+    """A part's value as one text: the value on its key's line and the lines under it, joined by one space."""
+    lines = _condition(blocks) if part == "condition" else blocks.get(part, [])
+    return " ".join(one for one in [_value(lines)] + [line.strip() for line in lines[1:]] if one)
+
+
+def _scope_entries(blocks):
+    """The set of a record's scope entries, as check_rules.Record reads them."""
+    from check_rules import KEY, entries, scalar
+    lines = blocks.get("scope", [])
+    found = set(entries(KEY.match(lines[0]).group(2) or "")) if lines else set()
+    for line in lines[1:]:
+        text = line.strip()
+        if text == "-" or text.startswith("- "):
+            found.add(scalar(text[1:]))
+    return found
+
+
+def _repeated(root, blocks, left_out=None):
+    """The name of a record in rules/ that says the same as blocks (the instruction by its words,
+    the same set of scope entries and the same applies_when), or None. left_out is the path of a
+    record not compared; a record that cannot be read is passed over."""
+    folder = pathlib.Path(root) / STORE / "rules"
+    if not folder.is_dir():
+        return None
+    instruction, scope, when = _part(blocks, "instruction"), _scope_entries(blocks), _part(blocks, "applies_when")
+    for path in sorted(folder.glob("*.yaml")):
+        if left_out is not None and path == left_out:
+            continue
+        try:
+            with open(str(path), encoding="utf-8", newline="") as handle:
+                other = _blocks(handle.read())
+        except (OSError, ValueError):
+            continue
+        if (_same_words(_part(other, "instruction"), instruction) and _scope_entries(other) == scope
+                and _part(other, "applies_when") == when):
+            return path.stem
+    return None
+
+
+def _rule_fault(root, blocks, text, old_path, new_name):
+    """What keep or replace refuses before the guard runs, as one line, or None. old_path is the
+    record on disk being changed or replaced, or None; new_name is True when the record goes under
+    a name not kept yet. The line holds names, field names and numbers only."""
+    old, old_lines = {}, 0
+    if old_path is not None:
+        with open(str(old_path), encoding="utf-8", errors="replace", newline="") as handle:
+            old_text = handle.read()
+        old, old_lines = _blocks(old_text), len(old_text.splitlines())
+        if not _is_lesson(old) and _is_lesson(blocks):
+            return ("%s was stated by a person, and a lesson of Claude's does not replace a person's instruction. "
+                    "Leave the record as it is, tell the person what you saw, and ask." % old_path.stem)
+    for part, limit in LIMITS.items():
+        value = _part(blocks, part)
+        if len(value) > limit and (old_path is None or value != _part(old, part)):
+            return ("the %s has %d characters, and the limit is %d. Say it shorter: one sentence to act on, "
+                    "the reason without the story." % (part, len(value), limit))
+    lines = len(text.splitlines())
+    if lines > MOST_LINES and (old_path is None or lines > old_lines):
+        return "the record has %d lines, and the limit is %d." % (lines, MOST_LINES)
+    if new_name:
+        same = _repeated(root, blocks, old_path)
+        if same is not None:
+            return ("it says the same as the kept record %s. Leave that one as it is, or change it with keep %s."
+                    % (same, same))
+    return None
+
+
 def keep(root, name, text, today, known=None):
-    """Creates or replaces rules/<name>.yaml with text, after the form check and the guard. When
-    the record exists and its rule changes (a FILED part), the earlier version is filed in
-    retired/ first; a refusal after that takes the filed copy away again."""
+    """Creates or replaces rules/<name>.yaml with text, after the form check, the checks of
+    _rule_fault and the guard. When the record exists and its rule changes (a FILED part), the
+    earlier version is filed in retired/ first; a refusal after that takes the filed copy away again."""
     path = _rule_path(root, name)
     text = text.rstrip("\r\n") + "\n"
     blocks = _blocks(text)
@@ -380,7 +478,8 @@ def keep(root, name, text, today, known=None):
             raise Refused("a new record's name is lower-case letters, digits and -, starting with a letter or digit.")
         if _value(blocks.get("id")) != name:
             raise Refused("a new record's id line must be id: %s, the name it is kept under." % name)
-    fault = _form_fault(blocks, today, text)
+    fault = _form_fault(blocks, today, text) or _rule_fault(root, blocks, text, path if old is not None else None,
+                                                            old is None)
     if fault:
         raise Refused(fault)
     filed = None
@@ -424,7 +523,7 @@ def replace(root, old_name, text, today, known=None):
     if new_path.is_file():
         raise Refused("a record named %s is already kept. Change that one with keep, then end %s with retire."
                       % (new_id, old_name))
-    fault = _form_fault(blocks, today, text)
+    fault = _form_fault(blocks, today, text) or _rule_fault(root, blocks, text, old_path, True)
     if fault:
         raise Refused(fault)
     known = _checked(root, text, known)

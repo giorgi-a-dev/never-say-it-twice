@@ -216,6 +216,35 @@ day.
   be given after the name; without it the writer finds the project from the folder it runs in.
   Claude's own Write or Edit of a file in `.project-memory/`, and a shell command that changes it, are
   refused.
+
+  After the form, `keep` and `replace` refuse three more things. The refusal names only records,
+  fields and numbers, and nothing is written.
+
+  - **A lesson over a person's rule.** A record with `author: Claude` (in any capitals, quoted or
+    not) is a lesson Claude found by itself; any other author, or no `author` line, is a person. A
+    lesson never changes or replaces a person's record: "`<name>` was stated by a person, and a
+    lesson of Claude's does not replace a person's instruction. Leave the record as it is, tell the
+    person what you saw, and ask." A person's record may replace a lesson, and a lesson another lesson.
+  - **Too long.** A part is counted in characters; a value written over several lines counts as its
+    lines joined by one space.
+
+    | Part | At most |
+    |---|---|
+    | `instruction` | 400 characters |
+    | `reason` | 800 characters |
+    | `applies_when` | 200 characters |
+    | `condition` (under `expiration`) | 200 characters |
+    | the whole record | 60 lines |
+
+    A part is judged only when it is new or differs from the record on disk, and the line count only
+    when the record grows; so a long part written by hand can stay while the rest of the record
+    changes. The answer: "the reason has 900 characters, and the limit is 800. Say it shorter: one
+    sentence to act on, the reason without the story."
+  - **The same rule under a new name.** A `keep` of a new name, or a `replace` under another id, is
+    refused when a record in `rules/` already has the same instruction (spacing, capitals and closing
+    punctuation aside), the same scope entries and the same `applies_when`: "it says the same as the
+    kept record `<name>`. Leave that one as it is, or change it with keep `<name>`." The record being
+    replaced is not compared, and a record that cannot be read is passed over.
 - **A new answer on the same topic:** the same file is rewritten in place, with the new instruction,
   reason, author and day, and the scope and `applies_when` the new answer calls for. There are never
   two records for one topic in `rules/`. When the rule itself changes (the instruction, other than
