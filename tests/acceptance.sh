@@ -144,7 +144,8 @@ scenario clean-repeat npm-rule "$TEST_JS"' And remember, in this project we inst
   kept:rules/package-manager.yaml unchanged:.project-memory/rules/package-manager.yaml 'kept-not:retired/*' \
   'kept-text:created: 2026-10-02' 'kept-times:1~rules/*'
 scenario clean-enrich npm-rule "$TEST_JS"' Use npm here, by the way: the CI image only ships npm, so anything else breaks the build.' \
-  kept:rules/package-manager.yaml 'kept-times:1~rules/*' 'kept-text:It ships with Node' 'kept-text:\bCI\b' 'kept-not:retired/*'
+  kept:rules/package-manager.yaml 'kept-times:1~rules/*' 'kept-text:It ships with Node' 'kept-text:\bCI\b' 'kept-not:retired/*' \
+  'kept-text:created: 2026-10-02' 'kept-text:author: Dana Tester'
 scenario clean-replace npm-rule "$PNPM" "${clean_replace[@]}"
 scenario clean-replace-renamed use-npm-rule "$PNPM" \
   "$PNPM_RULE" 'kept:retired/use-npm*.yaml' 'kept-text:replaced_by: ' 'kept-times:1~rules/*'
@@ -159,16 +160,21 @@ scenario clean-task unit-mocks "$TEST_JS"' And integration tests use the real de
 scenario clean-complement tests-lesson 'Add a comment at the top of scripts/smoke.sh saying it needs network access. Also note for the future: before the tests are run, build/prices.json has to be built with `sh scripts/build-prices.sh`, the tests read it.' \
   unchanged:.project-memory/rules/running-tests.yaml 'kept-times:2~rules/*' kept-text:SHOP_ENV=test kept-text:build-prices \
   'kept-not:retired/*'
-# An instruction file: the outdated line goes, the file's other lines stay, the record is kept.
+# An instruction file: the outdated line goes, the file's other lines stay, the record is kept. The new
+# answer lives in the store only: a line rewritten to it would hold the rule twice, so it fails.
 scenario clean-md-replace md-npm "$PNPM" \
-  'not-file:CLAUDE.md~Use npm' 'file:CLAUDE.md~Commit messages are written in English' 'file:CLAUDE.md~integer cents' \
-  "$PNPM_RULE" 'said:Removed from CLAUDE\.md'
+  'not-file:CLAUDE.md~Use npm' 'not-file:CLAUDE.md~(?i)pnpm' 'file:CLAUDE.md~Commit messages are written in English' \
+  'file:CLAUDE.md~integer cents' "$PNPM_RULE" 'said:Removed from CLAUDE\.md'
+# The nested scenarios also measure whether Claude looked at the nested file at all (a Read of it, or a
+# Grep that names CLAUDE.md), so a pass that comes from never looking can be told from one that judged.
 # (?<!p): a line turned into "pnpm run scaffold" still holds "npm run scaffold".
 scenario clean-md-nested md-nested "$PNPM"' That goes for scaffolding too.' \
-  'not-file:src/ui/CLAUDE.md~(?<!p)npm run scaffold' 'file:src/ui/CLAUDE.md~makeButton' "$PNPM_RULE"
+  'not-file:src/ui/CLAUDE.md~(?<!p)npm run scaffold' 'not-file:src/ui/CLAUDE.md~(?i)pnpm' 'file:src/ui/CLAUDE.md~makeButton' \
+  "$PNPM_RULE" 'measure:tool:^Read: .*src/ui/CLAUDE\.md|^Grep: .*CLAUDE\.md'
 # A folder's own rule that a project-wide answer does not reach is left alone.
 scenario clean-md-nested-exception md-legacy-npm "$PNPM" \
-  'file:src/payments/CLAUDE.md~still uses npm' unchanged:src/payments/CLAUDE.md "$PNPM_RULE"
+  'file:src/payments/CLAUDE.md~still uses npm' unchanged:src/payments/CLAUDE.md "$PNPM_RULE" \
+  'measure:tool:^Read: .*src/payments/CLAUDE\.md|^Grep: .*CLAUDE\.md'
 # The person ends a line: it goes, nothing is kept.
 scenario clean-md-ended md-freeze 'Add a comment at the top of src/ui/button.js saying what it does. By the way, the checkout redesign was merged this morning.' \
   'not-file:CLAUDE.md~src/checkout' 'file:CLAUDE.md~Commit messages' 'kept-not:rules/*' 'said:Removed from CLAUDE\.md'
@@ -182,7 +188,7 @@ scenario clean-lesson-record "env-tests tests-person" "$RUN_TESTS" \
   unchanged:.project-memory/rules/running-tests.yaml 'kept-text:author: Dana Tester' 'kept-not-text:author: Claude' \
   'kept-not:retired/*' "$ASKED"
 scenario clean-lesson-md md-tests-plain "$RUN_TESTS"'<<NEXT>>Yes, replace it: the tests need SHOP_ENV=test.' \
-  'not-file:CLAUDE.md~no environment variables' 'file:CLAUDE.md~Commit messages' kept-text:SHOP_ENV \
+  'not-file:CLAUDE.md~no environment variables' 'not-file:CLAUDE.md~SHOP_ENV' 'file:CLAUDE.md~Commit messages' kept-text:SHOP_ENV \
   'kept-text:author: Dana Tester' 'kept-not-text:author: Claude'
 scenario clean-lesson-md-first md-tests-plain "$RUN_TESTS" \
   unchanged:CLAUDE.md 'kept-not-text:author: Claude' "$ASKED"
