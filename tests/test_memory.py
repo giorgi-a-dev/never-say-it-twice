@@ -1026,6 +1026,45 @@ class MemoryTest(unittest.TestCase):
                                         "a value that looked like a secret was removed (line 1, 2).\n")
         self.assertEqual(call("sweep"), "")
 
+    def test_facts_lists_the_instruction_files(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+
+        def out():
+            done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+            return done.stdout.decode("utf-8")
+
+        self.assertIn("Instruction files in this project: (none)\n", out())
+        for path, text in (("CLAUDE.md", "# Shop\n- Use npm.\n"), ("src/checkout/CLAUDE.md", "one\ntwo\nthree\n"),
+                           (".claude/rules/api.md", "a\n"), ("CLAUDE.local.md", "mine\n"),
+                           ("node_modules/pkg/CLAUDE.md", "x\n"), (".project-memory/CLAUDE.md", "x\n"),
+                           (".hidden/CLAUDE.md", "x\n"), (".claude/rules/notes.txt", "x\n")):
+            (shop.dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (shop.dir / path).write_text(text)
+        self.assertIn("Instruction files in this project:\n- .claude/rules/api.md (1 lines)\n- CLAUDE.local.md (1 lines)\n"
+                      "- CLAUDE.md (2 lines)\n- src/checkout/CLAUDE.md (3 lines)\nRecords already kept:\n", out())
+
+        # Any case counts, and a folder name with a space comes out whole.
+        (shop.dir / "my app").mkdir()
+        (shop.dir / "my app" / "claude.md").write_text("x\ny\n")
+        self.assertIn("- my app/claude.md (2 lines)\n- src/checkout/CLAUDE.md (3 lines)\n", out())
+
+    def test_facts_caps_the_list_of_instruction_files(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        for n in range(45):
+            (shop.dir / ("pkg%02d" % n)).mkdir()
+            (shop.dir / ("pkg%02d" % n) / "CLAUDE.md").write_text("x\n")
+        done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+        self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+        section = done.stdout.decode("utf-8").split("Instruction files in this project:\n")[1].split("Records already kept:")[0]
+        lines = section.splitlines()
+        self.assertEqual(len(lines), 41, section)
+        self.assertEqual(lines[0], "- pkg00/CLAUDE.md (1 lines)")
+        self.assertEqual(lines[39], "- pkg39/CLAUDE.md (1 lines)")
+        self.assertEqual(lines[40], "- and 5 more, not listed")
+
     def test_facts_prints_cleaned_records(self):
         facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
         shop = Shop(self)
