@@ -152,8 +152,10 @@ REMINDER = ("Project memory: a command failed. Carry on with the task. If you fi
 # would name to allow it once).
 BLOCKED = ("Blocked by a project rule, so this call was not run.\n%s\nWhat matched: %s.\n"
            "Do the task in a way the rule allows, or tell the person it is blocked and why. Do not reach it with "
-           "another tool or command. Only the person lifts this, in a message of their own: they can allow it once "
-           "by naming %s, say a reminder is enough, correct what the rule catches, or end the rule.")
+           "another tool or command. Only the person lifts this. If their own message already says to go against "
+           "the rule for exactly this, ask for the exception with the remember skill before you try again. "
+           "Otherwise tell them: in a message of their own they can allow it once by naming %s, say a reminder is "
+           "enough, correct what the rule catches, or end the rule.")
 UNSHOWN = "- The rule %s (it could not be checked for secrets, so it is not shown)."
 # A write, or a call a rule's form matches, made before the rule reached Claude: % the rules' lines.
 # This is about delivery, not about a rule being broken: the call is withheld once and nothing is counted.

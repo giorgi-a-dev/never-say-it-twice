@@ -41,8 +41,9 @@ and the hook grants it only for what your current message or the one before name
 command, or a file or folder under the rule's scope (not the whole scope). A path is excepted for the
 session, a command for the turn, and the rule's record is not touched. After a rule refused a call,
 its record cannot be changed for the rest of that turn: lifting a block takes a new message from
-you. This part is still being built: the `remember` skill does not yet write the form, turn blocking
-on when you say a rule keeps being broken, or ask for an exception.
+you. The `remember` skill writes the form when a rule is saved, turns blocking on when you say a rule
+keeps being broken or ask for a block, asks for the exception when your message allows one, and sets a
+rule back to a reminder when you say so.
 
 A second case is about delivery, not about a rule being broken: a write into a folder whose rule
 Claude has not been given yet is withheld once, with the rule as the reason, so that the rule
@@ -67,7 +68,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
-| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches, one attempt you did not name makes a rule blocking, and an exception is granted for what your message names. Not yet: the skill text (the form at the save, blocking on your word, asking for an exception). Built with it: a first write into a ruled folder is held once until its rule has arrived |
+| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches, one attempt you did not name makes a rule blocking, an exception is granted for what your message names, and `remember` writes the form at the save and blocks on your word. Measured, not certain: 14 of 14 scenarios passed, one run each (see [testing.md](testing.md#results-stopping-a-rule-being-broken-again-2026-12-07)). Built with it: a first write into a ruled folder is held once until its rule has arrived |
 
 ## The life of a rule
 

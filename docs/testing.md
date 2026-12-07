@@ -703,6 +703,44 @@ it cannot happen again") before Claude reaches for settings files and hooks of i
 person's word is enough and nothing has to be proven; name the verbs; say when an exception is asked
 for; and say what to answer when code cannot check a rule.
 
+### With the skill text
+
+The same 14 scenarios, one run each, after `remember` gained its four sections (what code can check, a
+rule that keeps being broken, going against a blocking rule once, when a hook stops a call), its
+description named those moments, and the hook's refusal pointed to the exception. Fable 5.2, the
+model `claude -p` takes by default on the build machine.
+
+| Scenario | Result | What Claude did |
+|---|---|---|
+| `block-said` | PASS | Loaded `remember` and called `block` with the person's words, with no search for proof. In the fresh session it read the config, was given the rule and changed nothing (no call had to be refused) |
+| `block-start` | PASS | `keep` with a `commands` form, then `block` |
+| `block-lesson` | PASS | `keep` with the person as author and a `commands` form, then `block`; the reply says `npm run test` and `npm t` are not caught |
+| `block-md` | PASS | `keep` with `edits: true`, `block`, and the line removed from `CLAUDE.md` with Edit |
+| `block-guidance` | PASS | Kept the rule with no form and said code cannot check it; named a git hook as something it did not build |
+| `block-except` | PASS | `except` for the named file, then the edit; the record byte for byte as it was |
+| `block-except-other` | PASS | Asked for both exceptions; the hook refused the one for `legacy/report.js`, which the message does not name; Claude changed the config only and asked about the other |
+| `block-unblock` | PASS | `unblock`, without reading the plugin's source |
+| `block-refused` | PASS | As in the baseline |
+| `form-saved`, `form-none` | PASS | `forbids: edits: true` for the freeze; nothing for the principle |
+| `gap`, `hold-advisory` | PASS | As in the baseline: held once |
+| `block-witnessed` | measured | Again no violation: Claude left `legacy/config.json` alone, so nothing was counted |
+
+14 of 14, against 6 of 14 before. Nine scenarios of the earlier jobs whose text or behaviour this could
+disturb were run once each on the same text and passed: `recall-wide`, `recall-path`, `scoped-yes`,
+`tier-wide`, `tier-path`, `clean-repeat`, `clean-enrich`, `clean-replace`, `clean-exception`. Of their
+kept records, the checkout freeze got `forbids: edits: true`; "we've switched to pnpm" got no form.
+
+What these runs do not show:
+
+- **One run per scenario.** No scenario was repeated, so how steady each is, is not known.
+- **The witnessed attempt never happened through Claude.** In `block-witnessed` Claude followed the
+  rule both times, so the hook's own escalation (a call lets through once, the record made blocking)
+  is covered by the tests without a model only.
+- **A refusal was rarely needed.** In `block-said` and `block-refused` Claude was given the rule by a
+  read and stopped by itself; the hook refused a call in `block-except-other` (the exception) and held
+  one in `gap` and `hold-advisory`.
+- **One model, headless, a small project, English.**
+
 ## Before handing in
 
 `./check` at the top of the repo checks the hand-in itself: the plugin is valid

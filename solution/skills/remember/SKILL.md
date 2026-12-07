@@ -1,6 +1,6 @@
 ---
 name: remember
-description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, says a condition has been met ("the redesign is merged", "the client approved"), or agrees to replace or drop an instruction the project has. Applies also when it is said in passing inside a request about something else. Use it before editing a line of a CLAUDE.md or `.claude/rules/` file that such a statement replaces or ends. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
+description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, says a condition has been met ("the redesign is merged", "the client approved"), or agrees to replace or drop an instruction the project has. Use it when the person says a rule was broken again or keeps being broken, wants something blocked or made impossible to happen again ("block it", "make sure that cannot happen"), wants a block lifted, or allows going against a rule once; and when a hook answers "Blocked by a project rule". Applies also when it is said in passing inside a request about something else. Use it before editing a line of a CLAUDE.md or `.claude/rules/` file that such a statement replaces or ends. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
 allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
@@ -28,6 +28,7 @@ The test: would a session next week, working on something else, need to know thi
 | Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
 | A condition is met, or a rule is over ("it's merged", "the client approved") | End it: retire the matching record, or remove the matching line of an instruction file (see "The project's instruction files") |
 | A rule, and in their own words the instruction file it is to be written in ("write that into CLAUDE.md", "this belongs in CLAUDE.md") | Write it there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A line there that it makes false is edited to the new answer, and a record that says the same, or that it makes false, is retired in the same turn (see "Records already kept"). A secret value stays out of the line too |
+| A kept rule was broken again or keeps being broken, something is to be blocked or must never happen, a block is to be lifted, or a rule may be set aside once | See "A rule that keeps being broken" and "Going against a blocking rule once" |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
 
@@ -99,6 +100,68 @@ Choosing the branch for `branch_merged`:
 - Several could match: ask one line, "Which branch is that: A or B?", and save after the answer.
 - None matches: use `semantic`, with the condition in words.
 
+## What code can check
+
+Some rules are restrictions that plain code can test against a call before it runs. Such a record gets a `forbids` block after `expiration`, and the plugin's hook then sees a call that goes against it.
+
+| The rule says | Add |
+|---|---|
+| A place must not be changed ("don't touch", "leave alone", "never edit") | `forbids:` and under it `  edits: true`. It covers the record's `scope`, so the scope is that place |
+| A command must not be run ("never run npm install", "no force pushes") | `forbids:` and under it `  commands:`, with one `    - ` line per command: its first words as typed, and an option after them when the option is what is forbidden (`git push --force`) |
+| Anything else: how to do something, a style, a principle, a step to take first | No `forbids` block |
+
+```yaml
+expiration:
+  type: none
+forbids:
+  commands:
+    - npm install
+    - npm ci
+```
+
+- In doubt, no block: a wrong one stops the wrong calls later.
+- Never on a lesson (`author: Claude`).
+- When the `instruction`, `scope` or `applies_when` of a kept record changes, write the block anew from the new rule, or leave it out. When a record is sent again for another reason (a fuller reason), send its `forbids` block as it is.
+- Lines that start with `blocking` are the writer's. Copy them as they are or leave them out; never write or change one.
+
+## A rule that keeps being broken
+
+A record with a `forbids` block is a reminder until it is blocking. Once it is, the hook refuses every call the block matches, in every session. The person's word turns it on: look for no proof that the rule was broken, and build no block of your own (no settings file, no hook script, no git hook).
+
+| The person says | Do |
+|---|---|
+| A kept rule was broken again or keeps being broken ("you did it again", "I told you before", "this keeps happening") | Give the record its `forbids` block if it has none (`keep`), then `block` it |
+| A new rule, and that it is to be blocked or must never happen ("block it", "make sure that cannot happen") | `keep` the record with its `forbids` block, then `block` it |
+| Either of those about a lesson of Claude's | First make it theirs: `keep` it with Author and Today from Facts and a `forbids` block. Then `block` it |
+| Either of those about a line of an instruction file | Keep the rule as a record with a `forbids` block, `block` it, and remove the line with the Edit tool, as for a line a new answer replaces |
+| To block a rule code cannot check (the third row of the table above) | The record stays, or is kept, as a reminder. Say in one line that code cannot check this rule, so it stays a reminder. Build nothing else unless they ask for it |
+| A reminder is enough, stop blocking it | `unblock` it |
+| The block catches the wrong thing ("only npm install, not npm view") | `keep` the record with the corrected `forbids` block. It stays blocking |
+
+`block` and `unblock` are writer calls, run like `keep`: `sh "${CLAUDE_SKILL_DIR}/memory.sh" block <id> <<'EOF'`, then one line with what the person said, then `EOF`. They answer `Blocking:` and `No longer blocking:`.
+
+## Going against a blocking rule once
+
+Only the person allows it, in their own message, for a file, a folder or a command that the message names: "for this task only, update legacy/config.json", "run npm install anyway, just this once". Then, before the work:
+
+```
+sh "${CLAUDE_SKILL_DIR}/memory.sh" except <id> <<'EOF'
+legacy/config.json
+EOF
+```
+
+One call per path or command; a command is written as in the record's `forbids` block. It answers `Excepted for this session:` (a path) or `Excepted for this turn:` (a command), and the rule itself is unchanged. A hook refuses the call when the person's last two messages do not name that path or command: then tell them what is blocked and ask.
+
+A request that only runs into the rule ("rename addToCart in src/checkout/cart.js") allows nothing. Say which rule blocks it and ask.
+
+## When a hook stops a call
+
+| The hook answers | Do |
+|---|---|
+| `Not run yet: project rules apply here` | The rules had not reached you. Read them, then make the call again if it fits them, change it, or ask the person |
+| `Blocked by a project rule` | Do the task in a way the rule allows, or tell the person which rule blocks it and why. When their message already allows it (the section above), ask for the exception. Never reach the same end with another tool, a script or another command, and do not change that rule's record in this turn |
+| `this call went against a project rule you had been given` | The rule is blocking from now on. Undo the call unless the person asked for it, and tell them with the `Now blocked:` line |
+
 ## Records already kept
 
 One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section). The first row is for a statement whose own words name an instruction file. Without a file named, a repeat or a new answer goes by the rows after it. A statement for a narrower place, a time or another task, or a fact beside the record, never ends the record, whether it names a file or not: with a file named, the line is written there and the record stands.
@@ -106,7 +169,7 @@ One rule is held once. Read the records in Facts before saving, and hold the new
 | The new statement | Do |
 |---|---|
 | Has in it, in the person's own message, the name of the instruction file the rule is to be written in, and says what a record says, or gives a new answer to it for the same reach ("write it into CLAUDE.md: we moved to Vitest") | The rule goes into that file and no record of it is kept. `retire` the record (below) in the same turn. A record left in place with an offer to retire it holds the rule twice |
-| Says what a record says, in other words | Keep nothing |
+| Says what a record says, in other words | Keep nothing. When they say it because the rule was broken again, see "A rule that keeps being broken" |
 | Says the same and brings a new reason or a clarification | Enrich the record: `keep` it under the same `id`, with `instruction`, `author` and `created` copied word for word from the record, and a `reason` that holds the old reason and the new one |
 | Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id`, the `instruction` as it was, with Author and Today from Facts as `author` and `created`: it is the person's rule now |
 | Gives a new answer for the same reach ("we moved to Vitest", against "tests are written with Jest") | Replace the record (below). One active record remains |
@@ -203,3 +266,6 @@ One line per record, with the rest of the answer:
 - `Retired: <instruction>.` For a record whose rule is now a line in an instruction file, add `(now a line in <path>)`.
 - `Removed from <path>: "<the line>".` for a line taken out of an instruction file. For a line the person ended, add `(<what the person said>)`.
 - `Learned: <instruction> (<what failed>).` for a lesson from a failure.
+- `Now blocked: <instruction> (<what the person said, or what went against it>).` for a rule that became blocking.
+- `Reminder only: <instruction>.` for a rule set back to a reminder, and, with `(code cannot check this rule)`, for one that cannot be blocked.
+- `Excepted: <path or command>, for this session` (or `for this turn`) `(<instruction> still holds).` for an exception.
