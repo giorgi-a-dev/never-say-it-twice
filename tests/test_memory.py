@@ -317,6 +317,15 @@ class MemoryTest(unittest.TestCase):
                     self.assertIn("retired_reason: \"Replaced by the record %s. It now says: %s holds it now.\"\n"
                                   "replaced_by: %s\n" % (name, first, name), filed)
 
+    def test_keep_of_a_file_named_otherwise_than_its_id_names_no_other_record(self):
+        shop = Shop(self)
+        shop.keep("Checkout_Freeze", FREEZE)  # a person named the file so; its id line says checkout-freeze
+        new = FREEZE.replace("Do not modify anything under src/checkout.", "Do not touch src/checkout.")
+        self.answer(run(["keep", "Checkout_Freeze"], new, cwd=shop.dir))
+        self.assertIn("retired_reason: \"Replaced by a newer version of this record. It now says: Do not touch "
+                      "src/checkout.\"\nreplaced_by: checkout-freeze\n",
+                      (shop.retired / "Checkout_Freeze.yaml").read_text())
+
     def test_an_earlier_version_that_holds_a_secret_is_not_filed(self):
         old = record("staging-token", instruction="Read it from the environment.").replace(
             "reason: not given", "reason: it was " + TOKEN)

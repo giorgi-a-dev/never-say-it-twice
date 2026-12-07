@@ -349,16 +349,17 @@ EARLIER_HOLDS = ("the earlier version of %s holds what looks like %s, so it coul
                  "changed. Tell the person which record it is.")
 
 
-def _file_earlier(root, old_path, new_id, new_instruction, today, known):
+def _file_earlier(root, old_path, new_id, new_instruction, today, known, same_file):
     """Writes the record at old_path to retired/, marked retired and replaced by new_id, never over
     a record filed there earlier; returns the place. Its status line is replaced by the four lines
     of a replaced record, and its review_reason, retired, retired_reason and replaced_by lines are
-    dropped; a text with no status line gets the four lines at its end. The new record's text has
+    dropped; a text with no status line gets the four lines at its end. same_file: the new version
+    takes the old one's file (keep), so the reason names no other record. The new record's text has
     passed the guard already, so a value the guard finds is in the earlier version: the refusal
     names the record, and no line of a text Claude did not send."""
     from check_rules import Record, free_place, with_status, yaml_text
     record = Record(old_path)
-    if new_id == pathlib.Path(old_path).stem:
+    if same_file:
         reason = "Replaced by a newer version of this record. It now says: %s" % new_instruction
     else:
         reason = "Replaced by the record %s. It now says: %s" % (new_id, new_instruction)
@@ -510,7 +511,7 @@ def keep(root, name, text, today, known=None):
         known = _checked(root, text, known)
         folder_was_there = (pathlib.Path(root) / STORE / "retired").is_dir()
         filed = _file_earlier(root, path, _value(blocks.get("id")) or name, _words(blocks["instruction"]),
-                              today, known)
+                              today, known, True)
     try:
         save(path, text, known)
     except Refused:
@@ -552,7 +553,7 @@ def replace(root, old_name, text, today, known=None):
         raise Refused(fault)
     known = _checked(root, text, known)
     folder_was_there = (pathlib.Path(root) / STORE / "retired").is_dir()
-    filed = _file_earlier(root, old_path, new_id, _words(blocks["instruction"]), today, known)
+    filed = _file_earlier(root, old_path, new_id, _words(blocks["instruction"]), today, known, False)
     try:
         save(new_path, text, known)
     except Refused:
