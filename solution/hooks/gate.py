@@ -47,7 +47,7 @@ INSTRUCTION_WORD = re.compile(r"(?<![\w.-])(?:CLAUDE(?:\.local)?\.md|\.claude/+r
 WRITER_LINE = re.compile(
     r"[ \t]*sh[ \t]+"
     r"(?:\"(?P<dq>[^\"$`\\\n]+)\"|'(?P<sq>[^'\n]+)'|(?P<bare>[A-Za-z0-9_./+-]+))"
-    r"[ \t]+(?P<verb>keep|replace|retire|review|activate)"
+    r"[ \t]+(?P<verb>keep|replace|retire|review|activate|block|unblock|except)"
     r"[ \t]+(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"(?:[ \t]+(?:\"(?P<qfolder>/[A-Za-z0-9_./+,@%= -]*)\"|(?P<folder>/[A-Za-z0-9_./+,@%=-]*)))?"
     r"(?:[ \t]+<<(?:'(?P<sqword>[A-Za-z0-9_]+)'|\"(?P<dqword>[A-Za-z0-9_]+)\"))?"

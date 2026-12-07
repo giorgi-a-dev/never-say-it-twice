@@ -145,6 +145,13 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.kind("Bash", {"command": writer_call(self.remember, verb="replace", name="use-npm")}), "writer")
         self.assertNotEqual(self.kind("Bash", {"command": writer_call(self.remember, verb="replaced", name="use-npm")}), "writer")
 
+    def test_block_unblock_and_except_are_the_writers_calls(self):
+        for verb in ("block", "unblock", "except"):
+            command = writer_call(self.remember, verb=verb, name="legacy-freeze")
+            self.assertEqual(self.kind("Bash", {"command": command}), "writer", verb)
+            self.assertTrue(gate.writer_text(command).startswith(verb + " legacy-freeze\n"), verb)
+        self.assertNotEqual(self.kind("Bash", {"command": writer_call(self.remember, verb="blocks")}), "writer")
+
     def test_writer_with_more_is_judged_as_a_command(self):
         write = "echo x > .project-memory/rules/b.yaml"
         self.assertEqual(self.bash(writer_call(self.remember, opener_tail="; " + write)), "direct")

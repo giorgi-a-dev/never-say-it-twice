@@ -106,6 +106,23 @@ and whether the rule blocks:
 `blocking:` holds the day the rule became blocking, or `off` when a person set it back to a reminder
 for good. A value written by hand that is neither `off` nor empty blocks.
 
+| The record has | The rule is |
+|---|---|
+| a `forbids` block and no `blocking` line | a reminder that code can check |
+| `blocking: <day>` and `blocking_reason:` | blocking |
+| `blocking: off` and `blocking_reason:` | a reminder for good, on a person's word |
+
+```yaml
+forbids:
+  edits: true
+blocking: 2026-12-07
+blocking_reason: Dana Tester said it keeps being broken.
+```
+
+The two lines are written only by the writer's `block` and `unblock` (see
+[Changing a record](#changing-a-record)). They are not part of the rule itself: a change of
+`forbids` or of the blocking lines alone files nothing in `retired/`.
+
 ## The three states
 
 | `status` | Meaning | Lines that come with it |
@@ -254,6 +271,9 @@ day.
   | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
   | `review <name>` | the reason | `status: needs-review` with the reason |
   | `activate <name>` | nothing | `status: active`, the review reason removed |
+  | `block <name>` | the reason | `blocking: <today>` and `blocking_reason:`, right after the `forbids` block. Refused for a record with no `forbids` block, and for a lesson of Claude's own. Answers `Blocking: <name>.` |
+  | `unblock <name>` | the reason | `blocking: off` and `blocking_reason:`. Answers `No longer blocking: <name>. It stays a reminder until the person says otherwise.` |
+  | `except <name>` | a path, or one of the record's forbidden commands | Changes nothing in the store. It says what was excepted: `Excepted for this session: <path> (<name>). The rule is unchanged.`, or `Excepted for this turn: <command> (<name>). …` |
 
   `keep` also checks the form: an `instruction`, a `status` of `active` or `needs-review` (a rule
   is ended with `retire`), an `expiration` of a known type with its fields, no key written twice, and for a new
@@ -261,6 +281,23 @@ day.
   be given after the name; without it the writer finds the project from the folder it runs in.
   Claude's own Write or Edit of a file in `.project-memory/`, and a shell command that changes it, are
   refused.
+
+  `keep` and `replace` also check a `forbids` block: `edits` only as `true` and only with a scope;
+  `commands` a list of 1 to 20 entries, each at most 200 characters and starting with a word, not an
+  option; no other key; and none on a lesson (`author: Claude`). `blocking` lines in the text are
+  refused ("the blocking lines are written by block and unblock, not by keep"), unless they are
+  exactly the ones the record already has, as when a record is sent back the way it was listed.
+
+  On a `keep` of a record that has `blocking` lines:
+
+  | The new text | The writer |
+  |---|---|
+  | Leaves instruction, scope and `applies_when` as they were, and has a `forbids` block | Keeps the two lines: a corrected `forbids` or a fuller reason leaves the rule as blocking as it was |
+  | Leaves them as they were, has no `forbids` block, and the rule blocks | Refuses: "`<name>` is blocking and the record sent has no forbids. Send it with its forbids block; to stop blocking use unblock." |
+  | Leaves them as they were, has no `forbids` block, and the rule is `blocking: off` | Saves it without the form and without the two lines |
+  | Changes one of them | Drops the two lines: a revised rule starts as a reminder. When it blocked, the answer ends "No longer blocking: the rule changed." |
+
+  A record kept by `replace` under another name starts as a reminder.
 
   After the form, `keep` and `replace` refuse three more things. The refusal names only records,
   fields and numbers, and nothing is written.

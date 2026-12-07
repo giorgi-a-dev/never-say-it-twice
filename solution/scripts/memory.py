@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""memory.py keep|replace|retire|review|activate <name> [project folder]   (text on standard input)
+"""memory.py keep|replace|retire|review|activate|block|unblock|except <name> [project folder]   (text on standard input)
 memory.py list [folder]
 memory.py sweep [folder] [--dry-run]
 
@@ -26,6 +26,18 @@ is on disk, and a refusal changes nothing.
                    moves to retired/ (never over a record retired earlier under the same name)
   review <name>    standard input: the reason. status: needs-review with the reason
   activate <name>  status: active, the review reason removed
+  block <name>     standard input: the reason. The record's rule becomes blocking: the lines
+                   blocking: <today> and blocking_reason: are put right after its forbids block.
+                   Refused for a record with no forbids block, and for a lesson (author: Claude)
+  unblock <name>   standard input: the reason. blocking: off and the reason: a reminder again,
+                   until a person says otherwise (the hook does not make it blocking again)
+  except <name>    standard input: a path or one of the record's forbidden commands. Changes
+                   nothing: the exception is the hook's to grant and to keep, for the session (see
+                   hooks/hook.py); this only says what was excepted, or that the record has no form
+                   keep also checks a forbids block (see _forbids_fault), refuses blocking lines
+                   other than the ones the record has, carries a record's blocking lines over when
+                   its instruction, scope and applies_when stay as they were, and drops them when
+                   one of those changed
   list [folder]    sweeps the store, then prints the records in rules/ (see listing)
   sweep [folder]   cleans every file of the store that holds a secret value (see sweep) and
                    prints one line for each file cleaned or not checked; with --dry-run it only
@@ -34,12 +46,12 @@ is on disk, and a refusal changes nothing.
 A name is one file name, the record's file name without .yaml (Checkout_Freeze for a record a
 person named so). A new record kept with keep has a name of lower-case letters, digits and -,
 and its id line says the same. The project folder is found by find_project, from the folder
-given to list or sweep, or given after the name to the five verbs (a word there that names no
+given to list or sweep, or given after the name to the other verbs (a word there that names no
 folder is refused), else from CLAUDE_PROJECT_DIR when that names a folder, else from the working
 folder. (Claude Code
 does not set CLAUDE_PROJECT_DIR for the shell commands Claude runs, only for hooks.)
 
-The five verbs print one line and exit 0 when the change was made, and print one line and exit 1
+The other verbs print one line and exit 0 when the change was made, and print one line and exit 1
 when it was refused or called wrongly; list and sweep exit 0 (1 only when called wrongly). Never
 2, never a traceback. A refusal or a printed line names the line and the kind of value found,
 never the value.
@@ -49,7 +61,7 @@ As a library (the other scripts of the plugin change the store only through thes
   save(path, text, known=None)   the guard first, then a scratch file and a rename; raises Refused
   move(source, target)           both inside .project-memory/, else Refused
   remove(path)                   inside .project-memory/, else Refused
-  keep, replace, retire, review, activate
+  keep, replace, retire, review, activate, block, unblock, excepted
                                  the verbs above; each returns the line to print
   sweep(root, today, known=None, dry_run=False)
                                  cleans the whole store; a list of Cleaned(file, lines, problem)
@@ -85,7 +97,10 @@ ENDINGS = ("none", "date", "branch_merged", "semantic", "human")
 # The keys of the record format: only these are named in a refusal, which is made before the guard runs.
 FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status", "review_reason",
           "retired", "retired_reason", "replaced_by", "expiration", "type", "date", "branch", "target", "condition",
-          "related_paths"}
+          "related_paths", "forbids", "edits", "commands", "blocking", "blocking_reason"}
+# The lines that say whether a rule with a forbids block blocks: written by block and unblock only.
+BLOCKING = ("blocking", "blocking_reason")
+NO_FORM = "%s has no forbids block, so code cannot check it. Keep it with one first."
 # The parts of a record that make the rule: when keep changes one, the earlier version is filed in retired/.
 FILED = ("instruction", "scope", "applies_when", "expiration")
 # The most characters a part may have (condition is the line under expiration), and the most lines
@@ -285,7 +300,69 @@ def _form_fault(blocks, today, text):
         return "an expiration of type branch_merged needs a branch and a target line."
     if kind in ("semantic", "human") and not ending.get("condition"):
         return "an expiration of type %s needs a condition line." % kind
+    return _forbids_fault(blocks)
+
+
+def _forbids_fault(blocks):
+    """What is wrong with the forbids block of a record to keep, or with blocking lines in it, as one
+    line, or None. Only a key of the record format is named."""
+    from check_rules import KEY, entries, scalar
+    if any(key in blocks for key in BLOCKING):
+        return "the blocking lines are written by block and unblock, not by keep."
+    lines = blocks.get("forbids")
+    if lines is None:
+        return None
+    if _is_lesson(blocks):
+        return "a lesson of Claude's carries no forbids block: it cannot block."
+    edits, commands, inner = False, None, None
+    for line in lines[1:]:
+        text = line.strip()
+        if text == "-" or text.startswith("- "):
+            if inner == "commands":
+                commands.append(scalar(text[1:]))
+            continue
+        found = KEY.match(text)
+        if not found:
+            continue
+        inner, value = found.group(1), found.group(2) or ""
+        if inner == "edits":
+            if scalar(value) != "true":
+                return "forbids: edits is only written as true."
+            edits = True
+        elif inner == "commands":
+            commands = entries(value)
+        elif inner in FIELDS:
+            return "forbids has a key it does not know: %s." % inner
+        else:
+            return "forbids has a key it does not know."
+    if not edits and commands is None:
+        return "forbids has no edits or commands line."
+    if edits and not _scope_entries(blocks):
+        return "forbids: edits needs a scope."
+    if commands is not None:
+        if not 1 <= len(commands) <= 20:
+            return "forbids: commands is a list of 1 to 20 entries."
+        if any(len(entry) > 200 or not entry.split() or entry.startswith("-") for entry in commands):
+            return "forbids: a commands entry is at most 200 characters and starts with a word, not an option."
     return None
+
+
+def _set_blocking(text, new_lines):
+    """text without its blocking lines, and with new_lines (no line endings) put right after the
+    last line of its forbids block, or at the end when it has none. Line endings stay as they are."""
+    lines = [line for line in text.splitlines(keepends=True) if not line.startswith(tuple(key + ":" for key in BLOCKING))]
+    ending = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    at, inside = len(lines), False
+    for number, line in enumerate(lines):
+        if line.startswith("forbids:"):
+            at, inside = number + 1, True
+        elif inside and line[:1] in (" ", "\t") and line.strip():
+            at = number + 1
+        elif inside and line.strip():
+            break
+    if lines and at == len(lines) and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] += ending
+    return "".join(lines[:at] + [line + ending for line in new_lines] + lines[at:])
 
 
 # --- The verbs --------------------------------------------------------------------------------
@@ -497,6 +574,9 @@ def keep(root, name, text, today, known=None):
     if path.is_file():
         with open(str(path), encoding="utf-8", errors="replace", newline="") as handle:
             old = _blocks(handle.read())
+        if any(key in blocks for key in BLOCKING) and all(blocks.get(key) == old.get(key) for key in BLOCKING):
+            text = _set_blocking(text, [])  # the record's own lines, sent back as listed: carried below
+            blocks = _blocks(text)
     else:
         if not NEW_NAME.match(name):
             raise Refused("a new record's name is lower-case letters, digits and -, starting with a letter or digit.")
@@ -506,6 +586,17 @@ def keep(root, name, text, today, known=None):
                                                             old is None)
     if fault:
         raise Refused(fault)
+    unblocked = False
+    if old is not None and "blocking" in old:
+        blocked = _value(old["blocking"]) not in ("", "off")
+        if any(_part_changed(old, blocks, key) for key in ("instruction", "scope", "applies_when")):
+            unblocked = blocked  # a revised rule starts as a reminder
+        elif "forbids" in blocks:
+            text = _set_blocking(text, old["blocking"] + old.get("blocking_reason", []))
+            blocks = _blocks(text)
+        elif blocked:
+            raise Refused("%s is blocking and the record sent has no forbids. Send it with its forbids block; "
+                          "to stop blocking use unblock." % name)
     filed = None
     if old is not None and _rule_changed(old, blocks):
         known = _checked(root, text, known)
@@ -523,10 +614,12 @@ def keep(root, name, text, today, known=None):
     changed = [key for key in blocks  # a scope with the same entries, written another way, is no change
                if (_part_changed(old, blocks, key) if key == "scope" else blocks[key] != old.get(key))]
     changed += [key for key in old if key not in blocks]
+    changed = [key for key in changed if key not in BLOCKING]  # those are told by the closing sentence
+    closing = " No longer blocking: the rule changed." if unblocked else ""
     if filed is None:
-        return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
-    return "Updated: %s (changed: %s; the earlier version is in %s/retired/%s)." % (
-        name, ", ".join(changed), STORE, filed.name)
+        return "Updated: %s (changed: %s).%s" % (name, ", ".join(changed) or "nothing", closing)
+    return "Updated: %s (changed: %s; the earlier version is in %s/retired/%s).%s" % (
+        name, ", ".join(changed), STORE, filed.name, closing)
 
 
 def replace(root, old_name, text, today, known=None):
@@ -607,6 +700,50 @@ def activate(root, name, known=None):
     record = _record(root, name)
     save(record.path, with_status(record, ["status: active"], ("review_reason:",)), known)
     return "Active again: %s." % name
+
+
+def _formed(root, name):
+    """(the record, its blocks, its text) for block, unblock and excepted: refused without a forbids block."""
+    record = _record(root, name)
+    text = "".join(record.lines)
+    blocks = _blocks(text)
+    if "forbids" not in blocks:
+        raise Refused(NO_FORM % name)
+    return record, blocks, text
+
+
+def block(root, name, reason, today, known=None):
+    """blocking: <today> and the reason, right after the forbids block: a call the form matches is
+    refused from now on (hooks/hook.py). Only for a rule a person stated."""
+    from check_rules import yaml_text
+    record, blocks, text = _formed(root, name)
+    if _is_lesson(blocks):
+        raise Refused("%s is a lesson of Claude's own. Only a rule a person stated or adopted can block." % name)
+    lines = ["blocking: %s" % today.isoformat(), "blocking_reason: %s" % yaml_text(_one_line(reason))]
+    save(record.path, _set_blocking(text, lines), known)
+    return "Blocking: %s." % name
+
+
+def unblock(root, name, reason, known=None):
+    """blocking: off and the reason: a reminder again, and the hook does not make it blocking again."""
+    from check_rules import yaml_text
+    record, _, text = _formed(root, name)
+    save(record.path, _set_blocking(text, ["blocking: off", "blocking_reason: %s" % yaml_text(_one_line(reason))]), known)
+    return "No longer blocking: %s. It stays a reminder until the person says otherwise." % name
+
+
+def excepted(root, name, target):
+    """The line for an exception, which changes nothing here: the hook grants it and keeps it. The
+    target is the first line of standard input that says anything: a path, or one of the record's
+    forbidden commands, which is excepted for the turn."""
+    record, _, _ = _formed(root, name)
+    target = next((line.strip() for line in target.splitlines() if line.strip()), "")
+    if not target:
+        raise Refused("give the path or the command on standard input.")
+    plain = " ".join(target.split())
+    if plain in [" ".join(entry.split()) for entry in record.forbids["commands"]]:
+        return "Excepted for this turn: %s (%s). The rule is unchanged." % (plain, name)
+    return "Excepted for this session: %s (%s). The rule is unchanged." % (target, name)
 
 
 # --- Cleaning what is already on disk ---------------------------------------------------------
@@ -768,7 +905,8 @@ def _line_for(cleaned):
 
 # --- The command line -------------------------------------------------------------------------
 
-USAGE = ("call it as memory.py keep|replace|retire|review|activate <name> [project folder], with the text on "
+VERBS = ("keep", "replace", "retire", "review", "activate", "block", "unblock", "except")
+USAGE = ("call it as memory.py %s <name> [project folder], with the text on " % "|".join(VERBS) +
          "standard input, or as memory.py list [folder] or memory.py sweep [folder] [--dry-run].")
 
 
@@ -801,7 +939,7 @@ def main(arguments):
         return _look(arguments)
     prefix = "Not kept" if verb in ("keep", "replace") else "Not changed"
     try:
-        if len(arguments) not in (2, 3) or verb not in ("keep", "replace", "retire", "review", "activate"):
+        if len(arguments) not in (2, 3) or verb not in VERBS:
             raise Refused(USAGE)
         name = arguments[1]
         folder = arguments[2] if len(arguments) == 3 else None
@@ -822,6 +960,12 @@ def main(arguments):
             line = retire(root, name, text, today)
         elif verb == "review":
             line = review(root, name, text)
+        elif verb == "block":
+            line = block(root, name, text, today)
+        elif verb == "unblock":
+            line = unblock(root, name, text)
+        elif verb == "except":
+            line = excepted(root, name, text)
         else:
             line = activate(root, name)
     except Refused as refused:

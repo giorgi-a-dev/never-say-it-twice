@@ -1271,5 +1271,232 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(LAUNCHERS[0].read_bytes(), LAUNCHERS[1].read_bytes())
 
 
+
+EDITS = "forbids:\n  edits: true\n"
+COMMANDS = "forbids:\n  commands:\n    - npm install\n    - git push --force\n"
+LEGACY = record("legacy-freeze", "Do not modify anything under legacy/.", scope="[legacy/]") + EDITS
+SAID = "Dana said it keeps being broken."
+
+
+class EnforcementTest(unittest.TestCase):
+    """The forbids block, and the verbs block, unblock and except."""
+    maxDiff = None
+    answer = MemoryTest.answer
+
+    def kept(self, text=LEGACY, name="legacy-freeze"):
+        shop = Shop(self)
+        self.assertEqual(self.answer(run(["keep", name], text, cwd=shop.dir)), "Kept: %s." % name)
+        return shop
+
+    def blocked(self, text=LEGACY, name="legacy-freeze"):
+        shop = self.kept(text, name)
+        self.assertEqual(self.answer(run(["block", name], SAID, cwd=shop.dir)), "Blocking: %s." % name)
+        return shop
+
+    def text(self, shop, name="legacy-freeze"):
+        return (shop.rules / (name + ".yaml")).read_text()
+
+    def today(self):
+        return datetime.date.today().isoformat()
+
+    # --- the form ---
+
+    def test_a_record_with_a_form_is_kept_as_written(self):
+        self.assertEqual(self.text(self.kept()), LEGACY)
+        both = record("package-manager") + COMMANDS
+        self.assertEqual(self.text(self.kept(both, "package-manager"), "package-manager"), both)
+
+    def test_a_form_that_is_not_one_is_refused(self):
+        wide = record("legacy-freeze", "Do not modify anything under legacy/.")
+        scoped = record("legacy-freeze", "Do not modify anything under legacy/.", scope="[legacy/]")
+        cases = [
+            (scoped + "forbids:\n  edits: yes\n", "forbids: edits is only written as true."),
+            (wide + EDITS, "forbids: edits needs a scope."),
+            (wide + "forbids:\n  commands: []\n", "forbids: commands is a list of 1 to 20 entries."),
+            (wide + "forbids:\n  commands:\n" + "".join("    - cmd%d x\n" % n for n in range(21)),
+             "forbids: commands is a list of 1 to 20 entries."),
+            (wide + "forbids:\n  commands:\n    - --force push\n",
+             "forbids: a commands entry is at most 200 characters and starts with a word, not an option."),
+            (wide + "forbids:\n  commands:\n    - npm %s\n" % ("x" * 200),
+             "forbids: a commands entry is at most 200 characters and starts with a word, not an option."),
+            (wide + "forbids:\n  scope: x\n", "forbids has a key it does not know: scope."),
+            (wide + "forbids:\n  hunter22: x\n", "forbids has a key it does not know."),
+            (wide + "forbids:\n", "forbids has no edits or commands line."),
+            (scoped + EDITS + "blocking: 2026-12-01\n", "the blocking lines are written by block and unblock, not by keep."),
+            (scoped + EDITS + "blocking_reason: x\n", "the blocking lines are written by block and unblock, not by keep."),
+            ((scoped + EDITS).replace("author: Dana Tester", "author: Claude"),
+             "a lesson of Claude's carries no forbids block: it cannot block."),
+        ]
+        shop = Shop(self)
+        for text, why in cases:
+            with self.subTest(why=why, text=text[-60:]):
+                self.assertEqual(self.answer(run(["keep", "legacy-freeze"], text, cwd=shop.dir), 1), "Not kept: " + why)
+                self.assertIsNone(store(shop))
+
+    # --- block and unblock ---
+
+    def test_block_writes_the_two_lines_after_the_form(self):
+        shop = self.blocked()
+        lines = "blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID)
+        self.assertEqual(self.text(shop), LEGACY + lines)
+        self.assertEqual(self.answer(run(["block", "legacy-freeze"], "Again.", cwd=shop.dir)), "Blocking: legacy-freeze.")
+        self.assertEqual(self.text(shop), LEGACY + "blocking: %s\nblocking_reason: Again.\n" % self.today())
+
+    def test_block_puts_its_lines_right_after_the_form_when_more_follows(self):
+        shop = Shop(self)
+        shop.keep("legacy-freeze", LEGACY + "note: by hand\n")
+        self.answer(run(["block", "legacy-freeze"], SAID, cwd=shop.dir))
+        self.assertEqual(self.text(shop), LEGACY + "blocking: %s\nblocking_reason: %s\nnote: by hand\n" % (self.today(), SAID))
+
+    def test_block_needs_a_form_a_person_and_a_reason(self):
+        shop = self.kept(record(), "package-manager")
+        before = store(shop)
+        self.assertEqual(self.answer(run(["block", "package-manager"], SAID, cwd=shop.dir), 1),
+                         "Not changed: package-manager has no forbids block, so code cannot check it. Keep it with one first.")
+        shop.keep("running-tests", LESSON + COMMANDS)
+        before = store(shop)
+        self.assertEqual(self.answer(run(["block", "running-tests"], SAID, cwd=shop.dir), 1),
+                         "Not changed: running-tests is a lesson of Claude's own. Only a rule a person stated or adopted can block.")
+        shop.keep("legacy-freeze", LEGACY)
+        before = store(shop)
+        self.assertEqual(self.answer(run(["block", "legacy-freeze"], "", cwd=shop.dir), 1),
+                         "Not changed: give the reason on standard input.")
+        self.assertEqual(self.answer(run(["block", "nothing-here"], SAID, cwd=shop.dir), 1),
+                         "Not changed: no record named nothing-here.")
+        self.assertEqual(store(shop), before)
+
+    def test_a_reason_with_a_secret_is_refused(self):
+        shop = self.kept()
+        before = store(shop)
+        line = self.answer(run(["block", "legacy-freeze"], "The token is " + TOKEN, cwd=shop.dir), 1)
+        self.assertTrue(line.startswith("Not changed:"), line)
+        self.assertNotIn(TOKEN, line)
+        self.assertEqual(store(shop), before)
+
+    def test_unblock_leaves_off_and_block_turns_it_on_again(self):
+        shop = self.blocked()
+        self.assertEqual(self.answer(run(["unblock", "legacy-freeze"], "A reminder is enough.", cwd=shop.dir)),
+                         "No longer blocking: legacy-freeze. It stays a reminder until the person says otherwise.")
+        self.assertEqual(self.text(shop), LEGACY + "blocking: off\nblocking_reason: A reminder is enough.\n")
+        self.answer(run(["block", "legacy-freeze"], SAID, cwd=shop.dir))
+        self.assertEqual(self.text(shop), LEGACY + "blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID))
+        plain = self.kept(record(), "package-manager")
+        self.assertEqual(self.answer(run(["unblock", "package-manager"], "x", cwd=plain.dir), 1),
+                         "Not changed: package-manager has no forbids block, so code cannot check it. Keep it with one first.")
+
+    def test_windows_line_endings_are_kept(self):
+        shop = Shop(self)
+        shop.rules.mkdir(parents=True)
+        (shop.rules / "legacy-freeze.yaml").write_bytes(LEGACY.replace("\n", "\r\n").encode())
+        self.answer(run(["block", "legacy-freeze"], SAID, cwd=shop.dir))
+        data = (shop.rules / "legacy-freeze.yaml").read_bytes().decode()
+        self.assertTrue(data.endswith("blocking: %s\r\nblocking_reason: %s\r\n" % (self.today(), SAID)), data)
+        self.assertEqual(data.count("\n"), data.count("\r\n"))
+        self.answer(run(["unblock", "legacy-freeze"], "Enough.", cwd=shop.dir))
+        data = (shop.rules / "legacy-freeze.yaml").read_bytes().decode()
+        self.assertTrue(data.endswith("blocking: off\r\nblocking_reason: Enough.\r\n"), data)
+        self.assertEqual(data.count("\n"), data.count("\r\n"))
+
+    # --- keep on a blocking record ---
+
+    def test_a_fuller_reason_leaves_the_rule_blocking(self):
+        shop = self.blocked()
+        lines = "blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID)
+        fuller = LEGACY.replace("reason: not given", "reason: The vendor owns it.")
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], fuller, cwd=shop.dir)),
+                         "Updated: legacy-freeze (changed: reason).")
+        self.assertEqual(self.text(shop), fuller + lines)
+        self.assertFalse(shop.retired.exists())
+
+    def test_the_record_as_listed_can_be_sent_back(self):
+        shop = self.blocked()
+        lines = "blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID)
+        listed = self.text(shop)
+        self.assertTrue(listed.endswith(lines))
+        fuller = listed.replace("reason: not given", "reason: The vendor owns it.")
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], fuller, cwd=shop.dir)),
+                         "Updated: legacy-freeze (changed: reason).")
+        self.assertEqual(self.text(shop), fuller)
+        before = store(shop)
+        other = fuller.replace("blocking: " + self.today(), "blocking: off")
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], other, cwd=shop.dir), 1),
+                         "Not kept: the blocking lines are written by block and unblock, not by keep.")
+        self.assertEqual(store(shop), before)
+
+    def test_a_corrected_form_leaves_the_rule_blocking_and_files_nothing(self):
+        shop = self.blocked()
+        lines = "blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID)
+        corrected = LEGACY + "  commands:\n    - rm -rf legacy\n"
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], corrected, cwd=shop.dir)),
+                         "Updated: legacy-freeze (changed: forbids).")
+        self.assertEqual(self.text(shop), corrected + lines)
+        self.assertFalse(shop.retired.exists())
+
+    def test_a_blocking_record_sent_without_its_form_is_refused(self):
+        shop = self.blocked()
+        before = store(shop)
+        bare = LEGACY[:-len(EDITS)]
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], bare, cwd=shop.dir), 1),
+                         "Not kept: legacy-freeze is blocking and the record sent has no forbids. Send it with its "
+                         "forbids block; to stop blocking use unblock.")
+        self.assertEqual(store(shop), before)
+
+    def test_an_unblocked_record_keeps_off_and_may_lose_its_form(self):
+        shop = self.blocked()
+        self.answer(run(["unblock", "legacy-freeze"], "Enough.", cwd=shop.dir))
+        fuller = LEGACY.replace("reason: not given", "reason: The vendor owns it.")
+        self.answer(run(["keep", "legacy-freeze"], fuller, cwd=shop.dir))
+        self.assertEqual(self.text(shop), fuller + "blocking: off\nblocking_reason: Enough.\n")
+        bare = fuller[:-len(EDITS)]
+        self.assertEqual(self.answer(run(["keep", "legacy-freeze"], bare, cwd=shop.dir)),
+                         "Updated: legacy-freeze (changed: forbids).")
+        self.assertEqual(self.text(shop), bare)
+
+    def test_a_changed_rule_is_no_longer_blocking(self):
+        shop = self.blocked()
+        earlier = self.text(shop)
+        changed = LEGACY.replace("Do not modify anything under legacy/.", "Do not modify the vendor drop under legacy/.")
+        line = self.answer(run(["keep", "legacy-freeze"], changed, cwd=shop.dir))
+        self.assertTrue(line.startswith("Updated: legacy-freeze (changed: instruction; the earlier version is in "), line)
+        self.assertTrue(line.endswith(" No longer blocking: the rule changed."), line)
+        self.assertEqual(self.text(shop), changed)
+        filed = (shop.retired / "legacy-freeze.yaml").read_text()
+        self.assertIn(earlier.split("status:")[1].split("\n", 1)[1].split("blocking:")[0], filed)
+        self.assertIn("blocking: %s\nblocking_reason: %s\n" % (self.today(), SAID), filed)
+
+    def test_a_changed_scope_is_no_longer_blocking_either(self):
+        shop = self.blocked()
+        changed = LEGACY.replace("scope: [legacy/]", "scope: [legacy/, vendor/]")
+        line = self.answer(run(["keep", "legacy-freeze"], changed, cwd=shop.dir))
+        self.assertTrue(line.endswith(" No longer blocking: the rule changed."), line)
+        self.assertNotIn("blocking", self.text(shop))
+
+    def test_a_replaced_record_starts_as_a_reminder(self):
+        shop = self.blocked()
+        new = LEGACY.replace("id: legacy-freeze", "id: vendor-code").replace("under legacy/.", "under legacy/ or vendor/.")
+        line = self.answer(run(["replace", "legacy-freeze"], new, cwd=shop.dir))
+        self.assertTrue(line.startswith("Replaced: legacy-freeze by vendor-code."), line)
+        self.assertEqual(self.text(shop, "vendor-code"), new)
+
+    # --- except ---
+
+    def test_except_answers_and_changes_nothing(self):
+        shop = self.blocked()
+        before = store(shop)
+        self.assertEqual(self.answer(run(["except", "legacy-freeze"], "legacy/config.json\n", cwd=shop.dir)),
+                         "Excepted for this session: legacy/config.json (legacy-freeze). The rule is unchanged.")
+        self.assertEqual(store(shop), before)
+        commands = self.kept(record("package-manager") + COMMANDS, "package-manager")
+        self.assertEqual(self.answer(run(["except", "package-manager"], "\n npm   install \nmore\n", cwd=commands.dir)),
+                         "Excepted for this turn: npm install (package-manager). The rule is unchanged.")
+
+    def test_except_needs_a_form_and_a_target(self):
+        shop = self.kept(record(), "package-manager")
+        self.assertEqual(self.answer(run(["except", "package-manager"], "x", cwd=shop.dir), 1),
+                         "Not changed: package-manager has no forbids block, so code cannot check it. Keep it with one first.")
+        shop = self.kept()
+        self.assertEqual(self.answer(run(["except", "legacy-freeze"], " \n", cwd=shop.dir), 1),
+                         "Not changed: give the path or the command on standard input.")
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
