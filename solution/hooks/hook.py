@@ -46,10 +46,13 @@ For every other call it only adds context; for project memory and the instructio
     (the refusal names it), and neither is a store the call could reach that the hook cannot
     tell from its text;
   - a change of an instruction file is refused when it adds a secret value;
-  - in a turn where the writer was approved to keep a lesson of Claude's own (author: Claude, by
-    keep or replace), a change of an instruction file that holds no secret, and the retiring of a
-    record of this project that is a person's (another author, or none), are asked: they wait for
-    the person's yes. The turn is told by its id (prompt_id); without one, nothing is asked. The
+  - in a turn where the writer was approved to keep a lesson of Claude's own (author: Claude) that
+    is new or says something new (by replace; by keep, when rules/<name>.yaml does not exist or its
+    instruction differs by the writer's own comparison, or cannot be read), a change of an
+    instruction file that holds no secret, and the retiring of a record of this project that is a
+    person's (another author, or none), are asked: they wait for the person's yes. A keep that
+    leaves a lesson's instruction as it was (a repaired scope, a status mark) does not mark the
+    turn. The turn is told by its id (prompt_id); without one, nothing is asked. The
     lesson's turn is kept as an empty file named by the turn's id, in the session's lesson folder
     next to the reminded one; what goes wrong in this leaves the usual answer.
 
@@ -270,7 +273,8 @@ def tool_paths(name, given, cwd, recall):
 # --- Project memory and the instruction files ---------------------------------------------------
 
 def decision(kind, reason):
-    """The PreToolUse answer that allows ("allow") or refuses ("deny") the call, with the reason."""
+    """The PreToolUse answer that allows ("allow"), refuses ("deny") or leaves to the person ("ask")
+    the call, with the reason."""
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": kind,
                                               "permissionDecisionReason": reason}})
 
@@ -575,23 +579,48 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
 
 def lesson_turn(command, root, session, turn):
     """For a writer call of this project, approved, in a turn with an id: a keep or replace of a
-    lesson of Claude's own (a top-level author line of Claude, in any case) marks the turn, and
-    gives ""; a retire, in a marked turn, of a record in rules/ that is a person's (any other author,
-    or none) gives the ask. Otherwise "". The record is read the way the writer reads it."""
+    lesson of Claude's own (a top-level author line of Claude, in any case) that is new or changes
+    what it says marks the turn, and gives ""; a retire, in a marked turn, of a record in rules/
+    that is a person's (any other author, or none) gives the ask. Otherwise "". The record is read
+    the way the writer reads it."""
     import gate
     import memory
     first, _, body = gate.writer_text(command).partition("\n")
     verb, _, name = first.partition(" ")
     state = state_folder()
     if verb in ("keep", "replace"):
-        if memory._is_lesson(memory._blocks(body)):
+        blocks = memory._blocks(body)
+        if memory._is_lesson(blocks) and (verb == "replace" or new_words(command, root, name, blocks)):
             first_in_turn(state, session, turn, "lesson")
     elif verb == "retire" and marked(state, session, turn, "lesson"):
-        folder = gate.writer_folder(command)
-        path = pathlib.Path(memory.find_project(folder) if folder else root) / memory.STORE / "rules" / (name + ".yaml")
+        path = rule_file(command, root, name)
         if path.is_file() and not memory._is_lesson(memory._blocks(path.read_text(encoding="utf-8"))):
             return decision("ask", LESSON_ASK_RECORD)
     return ""
+
+
+def rule_file(command, root, name):
+    """rules/<name>.yaml of the project a writer call names, or of root when it names none."""
+    import gate
+    import memory
+    folder = gate.writer_folder(command)
+    return pathlib.Path(memory.find_project(folder) if folder else root) / memory.STORE / "rules" / (name + ".yaml")
+
+
+def new_words(command, root, name, blocks):
+    """Whether a keep of a record with these blocks makes a new record or changes the instruction of
+    the one kept, by the writer's own comparison (spacing, case and closing punctuation alone are no
+    change). Whatever goes wrong in reading the record, it counts as changed: the turn is marked."""
+    import memory
+    try:
+        path = rule_file(command, root, name)
+        if not path.is_file():
+            return True
+        old = memory._blocks(path.read_text(encoding="utf-8"))
+        return not memory._same_words(memory._words(old.get("instruction", [])),
+                                      memory._words(blocks.get("instruction", [])))
+    except Exception:
+        return True
 
 
 def refuse_problem(unchecked, store_root, root, guard, known):

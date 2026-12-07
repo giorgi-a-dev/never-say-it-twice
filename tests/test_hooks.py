@@ -1208,6 +1208,32 @@ class HookTest(unittest.TestCase):
         self.assertEqual(decided(self.retire_call(shop, "package-manager", turn=None)), ("allow", adapter.ALLOW_WRITER))
         self.assertEqual(decided(self.retire_call(shop, "no-such-record")), ("allow", adapter.ALLOW_WRITER))
 
+    def test_a_lesson_kept_again_with_the_same_instruction_leaves_no_marker(self):
+        # recheck repairing a lesson's scope, or a status mark: what the lesson says does not change.
+        lesson = rule("running-tests", instruction="Run the tests with SHOP_ENV=test set.").replace(
+            "author: Dana Tester", "author: Claude")
+        shop = self.shop(PNPM, lesson)
+        repaired = lesson.replace("scope: []", "scope: [src/]").replace("SHOP_ENV=test set.", "SHOP_ENV=test  set")
+        command = writer_command(repaired, name="running-tests")
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": command}, prompt_id="t1")),
+                         ("allow", adapter.ALLOW_WRITER))
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "lesson").exists())
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")
+
+    def test_a_lesson_whose_instruction_changes_marks_the_turn(self):
+        lesson = rule("running-tests", instruction="Run the tests with SHOP_ENV=ci set.").replace(
+            "author: Dana Tester", "author: Claude")
+        shop = self.shop(PNPM, lesson)
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))  # SHOP_ENV=test now
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("ask", adapter.LESSON_ASK_RECORD))
+
+    def test_a_lesson_over_a_record_that_cannot_be_read_marks_the_turn(self):
+        shop = self.shop(PNPM)
+        (shop.rules / "running-tests.yaml").write_bytes(b"instruction: \xff\xfe not text\n")
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("ask", adapter.LESSON_ASK_RECORD))
+
     def test_a_record_without_an_author_is_a_persons(self):
         unsigned = "\n".join(line for line in rule("unsigned").splitlines() if not line.startswith("author:")) + "\n"
         shop = self.shop(unsigned)

@@ -8,13 +8,16 @@ is on disk, and a refusal changes nothing.
 
   keep <id>        standard input: the whole record. Creates or replaces rules/<id>.yaml. When
                    the rule changes (instruction beyond spacing, case and closing punctuation,
-                   scope, applies_when or expiration), the earlier version is first filed in
-                   retired/, marked retired and replaced_by the record's id
+                   scope's entries, applies_when or expiration), the earlier version is first filed
+                   in retired/, marked retired and replaced_by the record's id
   replace <old name>
-                   standard input: the whole new record, kept under the id its id line names. Under
-                   the same id it is keep. Under another: the earlier record is filed in retired/,
-                   marked retired and replaced_by the new id, and rules/<old name>.yaml goes; refused
-                   when the new id is already kept
+                   standard input: the whole new record, kept under the id its id line names;
+                   refused when rules/<old name>.yaml does not exist. Under the same id it is keep.
+                   Under another: the earlier record is filed in retired/, marked retired and
+                   replaced_by the new id, and rules/<old name>.yaml goes; refused when the new id
+                   is already kept
+                   A filed copy that holds a secret value is refused by the record's name, with no
+                   line number: the line would be of a text Claude did not send
                    Both refuse, after the form check and before the guard: a lesson (author: Claude)
                    over a person's record, a part longer than LIMITS or a record of more than
                    MOST_LINES lines (only what is new or changed is judged), and under a new name a
@@ -327,25 +330,39 @@ def _words(lines):
 
 def _rule_changed(old, new):
     """Whether a FILED part differs between two records' blocks: the instruction by its words, the
-    other parts by their lines."""
-    for key in FILED:
-        if key == "instruction":
-            if not _same_words(_words(old.get(key, [])), _words(new.get(key, []))):
-                return True
-        elif old.get(key) != new.get(key):
-            return True
-    return False
+    scope by its entries, the other parts by their lines."""
+    return any(_part_changed(old, new, key) for key in FILED)
+
+
+def _part_changed(old, new, key):
+    """Whether a key differs between two records' blocks: the instruction by its words, the scope by
+    the set of its entries ([a] and a list holding a are the same), any other key by its lines."""
+    if key == "instruction":
+        return not _same_words(_words(old.get(key, [])), _words(new.get(key, [])))
+    if key == "scope":
+        return _scope_entries(old) != _scope_entries(new)
+    return old.get(key) != new.get(key)
+
+
+# The refusal when the earlier version of a record holds a secret value: % (its name, what was found).
+EARLIER_HOLDS = ("the earlier version of %s holds what looks like %s, so it could not be filed, and nothing was "
+                 "changed. Tell the person which record it is.")
 
 
 def _file_earlier(root, old_path, new_id, new_instruction, today, known):
     """Writes the record at old_path to retired/, marked retired and replaced by new_id, never over
     a record filed there earlier; returns the place. Its status line is replaced by the four lines
     of a replaced record, and its review_reason, retired, retired_reason and replaced_by lines are
-    dropped; a text with no status line gets the four lines at its end."""
+    dropped; a text with no status line gets the four lines at its end. The new record's text has
+    passed the guard already, so a value the guard finds is in the earlier version: the refusal
+    names the record, and no line of a text Claude did not send."""
     from check_rules import Record, free_place, with_status, yaml_text
     record = Record(old_path)
-    lines = ["status: retired", "retired: %s" % today.isoformat(),
-             "retired_reason: %s" % yaml_text("Replaced by %s: %s" % (new_id, new_instruction)),
+    if new_id == pathlib.Path(old_path).stem:
+        reason = "Replaced by a newer version of this record. It now says: %s" % new_instruction
+    else:
+        reason = "Replaced by the record %s. It now says: %s" % (new_id, new_instruction)
+    lines = ["status: retired", "retired: %s" % today.isoformat(), "retired_reason: %s" % yaml_text(reason),
              "replaced_by: %s" % new_id]
     dropped = ("review_reason:", "retired:", "retired_reason:", "replaced_by:")
     if record.status_at is None:
@@ -356,6 +373,12 @@ def _file_earlier(root, old_path, new_id, new_instruction, today, known):
         text = "".join(kept) + "".join(line + ending for line in lines)
     else:
         text = with_status(record, lines, dropped)
+    try:
+        found = guard.findings(text, known=known)
+    except Exception:  # save checks again, and refuses a text it cannot check
+        found = []
+    if found:
+        raise Refused(EARLIER_HOLDS % (pathlib.Path(old_path).stem, guard.WORDS[found[0].kind]))
     place = free_place(pathlib.Path(root) / STORE / "retired", pathlib.Path(old_path).name, today)
     save(place, text, known)
     return place
@@ -496,7 +519,8 @@ def keep(root, name, text, today, known=None):
         raise
     if old is None:
         return "Kept: %s." % name
-    changed = [key for key in blocks if blocks[key] != old.get(key)]
+    changed = [key for key in blocks  # a scope with the same entries, written another way, is no change
+               if (_part_changed(old, blocks, key) if key == "scope" else blocks[key] != old.get(key))]
     changed += [key for key in old if key not in blocks]
     if filed is None:
         return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
@@ -513,10 +537,10 @@ def replace(root, old_name, text, today, known=None):
     text = text.rstrip("\r\n") + "\n"
     blocks = _blocks(text)
     new_id = _value(blocks.get("id"))
-    if new_id == old_name:
-        return keep(root, old_name, text, today, known)
     if not old_path.is_file():
         raise Refused("no record named %s." % old_name)
+    if new_id == old_name:
+        return keep(root, old_name, text, today, known)
     if not NEW_NAME.match(new_id):
         raise Refused("the new record's id is lower-case letters, digits and -, starting with a letter or digit.")
     new_path = _rule_path(root, new_id)
