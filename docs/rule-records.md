@@ -227,9 +227,10 @@ day.
     lesson never changes or replaces a person's record: "`<name>` was stated by a person, and a
     lesson of Claude's does not replace a person's instruction. Leave the record as it is, tell the
     person what you saw, and ask." A person's record may replace a lesson, and a lesson another lesson.
-    A lesson kept under a new name is not compared with a person's records. In a turn where a
-    lesson was kept, a `retire` of a person's record waits for the person's yes: the hook asks (see
-    [how-the-plugin-works.md](how-the-plugin-works.md#a-lesson-against-what-a-person-said)).
+    A lesson kept under a new name is not compared with a person's records. When Claude
+    retires a person's record in the same turn as it kept a lesson, the hook may ask the person
+    first; when it does, and when it does not, is in
+    [how-the-plugin-works.md](how-the-plugin-works.md#a-lesson-against-what-a-person-said).
   - **Too long.** A part is counted in characters; a value written over several lines counts as its
     lines joined by one space.
 

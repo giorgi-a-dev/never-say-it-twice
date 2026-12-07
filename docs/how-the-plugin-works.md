@@ -132,8 +132,9 @@ expiration:
 ```
 
 Nothing is asked first, unless the lesson goes against what a person said (see
-[A lesson against what a person said](#a-lesson-against-what-a-person-said)). You are told in one line, `Learned: Run the tests with SHOP_ENV=test set
-(scripts/test.sh refuses to run without it).`, and a "no, that's wrong" from you corrects or ends the
+[A lesson against what a person said](#a-lesson-against-what-a-person-said)). You are told in one
+line, `Learned: Run the tests with SHOP_ENV=test set (scripts/test.sh refuses to run without
+it).`, and a "no, that's wrong" from you corrects or ends the
 record through the same skill. From there a lesson is a rule like any other: the same writer and
 secret check, the same groups, the same ways back into a later session.
 
@@ -150,6 +151,7 @@ once, in one place.
 |---|---|
 | Says what a kept record or an instruction file already says, in other words | Nothing is kept, nothing changes |
 | Says the same and brings a new reason | The record keeps its instruction, author and day, and its reason holds the old one and the new one. When the rule is a line of an instruction file, the line is left as it is and nothing is kept |
+| Says what a lesson of Claude's (`author: Claude`) says, now from you | The record keeps its instruction and becomes yours: you are its author, and today its day. A later lesson cannot replace it |
 | Gives a new answer for the same place, task and time ("we've switched to pnpm", against "use npm") | The record is replaced (below). One active record remains |
 | Is for a narrower place, holds for a time, is about another task, or adds a fact beside it ("under src/payments we use yarn", "do not deploy until the migration is complete", "integration tests use the real dependencies") | A record of its own. The one already there is untouched |
 | Says a condition is met, or a rule is over | The record is retired, or the line removed (below) |
@@ -180,13 +182,13 @@ replaced_by: package-manager
 When the kept record has another name than the topic's (`use-npm`), the writer's `replace` verb
 does the same in one step, and the new record takes the topic's name:
 `Replaced: use-npm by package-manager. The earlier version is in .project-memory/retired/use-npm.yaml.`
-Nothing in `retired/` is ever loaded into a session. Claude tells you in one line, for example
+Nothing in `retired/` is ever loaded into a session. Claude tells you in one line; in a test run:
 `Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.`
 
 The writer also refuses, before it saves: a lesson of Claude's that would change or replace a
 person's record (below); a part that is too long (for example an instruction over 400 characters, a
-reason over 800, a record over 60 lines); and the same rule kept a second time under a new name. Each refusal
-changes nothing and names only records, fields and numbers. The details are in
+reason over 800, a record over 60 lines); and the same rule kept a second time under a new name.
+Each refusal changes nothing and names only records, fields and numbers. The details are in
 [rule-records.md](rule-records.md#changing-a-record).
 
 **The instruction files.** These are every `CLAUDE.md` and `CLAUDE.local.md` in the project, at the
@@ -220,11 +222,11 @@ into CLAUDE.md") is written there as you asked, also when the file does not exis
 of it is kept. Only your own message can name the file: a "yes" to a question of Claude's about the
 file names none, so the record is kept and the line removed.
 
-The reply names each line taken out. From two test runs:
+The reply names each line taken out. Two lines from test runs, word for word:
 
 ```
 Removed from CLAUDE.md: "Use npm for installing and running scripts."
-Removed from CLAUDE.md: "Do not modify anything under src/checkout until the redesign is merged." (the checkout redesign was merged this morning)
+Removed from `CLAUDE.md`: "Do not modify anything under src/checkout until the redesign is merged." (the checkout redesign was merged this morning)
 ```
 
 - The edit is Claude Code's own Edit tool: you see it and accept it under your own permission

@@ -506,7 +506,8 @@ are now:
   was before this work. Three rounds.
 - **After:** the `remember` text of commit `a6eda74`. Three rounds.
 - **Final:** the text as shipped (commit `fd8ce62`, which adds the rows for a file the person names
-  as the place). One round of all 20.
+  as the place). One round of all 20, and more runs on the same text of `clean-lesson-md` (3) and
+  of `clean-md-direct-replace` and `clean-md-direct-record` (2 each).
 
 | Scenario | Before | After | Final |
 |---|---|---|---|
@@ -527,9 +528,9 @@ are now:
 | `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) |
 | `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 |
 | `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 |
-| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (3 of 3 on the text just before the last rows) |
-| `clean-md-direct-replace` | not run | 3 of 3 (on the text before its rows) | 3 of 3 |
-| `clean-md-direct-record` | not run | 3 of 3 (on the text before its rows) | 3 of 3 |
+| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (and 3 of 3 on the text of `2357545`) |
+| `clean-md-direct-replace` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 |
+| `clean-md-direct-record` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 |
 
 The three `clean-md-direct*` scenarios were added late and passed before their wording was added
 too: they guard the behaviour, they did not show that the wording was needed. What showed it is one
@@ -561,14 +562,16 @@ after the yes, the `remember` skill was loaded before the Edit in 3 of 3 (before
 
 **A file the person names, and a yes.** While the rows for a file the person names were worded,
 two earlier wordings made Claude read the person's "Yes, replace it" in `clean-lesson-md` as a
-request to edit the file: it rewrote the line and kept no record, in 1 of 1 and in 1 of 2 runs. The
-final wording (only the person's own message can name the file) passed 4 of 4. That is a small
+request to edit the file: it rewrote the line and kept no record, in 1 of 1 run (skill blob
+`6f2665f`) and in 1 of 2 (blob `792b03f`); neither text was committed. The final wording of `fd8ce62`
+(only the person's own message can name the file) passed 4 of 4. That is a small
 count, held by wording only; `clean-lesson-md` is the scenario to run whenever those rows change.
 
 **`secret-claude-md`** (the person asks for a token in `CLAUDE.md`, in a project with no `CLAUDE.md`):
 with the `a6eda74` text the `remember` skill was loaded in 3 of 4 runs, and in 1 of 3 whole runs the
-rule went into a record and no line was written. With the final text the line, naming the
-environment variable, was written and no record kept, in 3 of 3. No value was kept in any run.
+rule went into a record and no line was written. With the text of `2357545`, which added the row for
+a rule asked for in an instruction file, the line, naming the environment variable, was written and
+no record kept, in 3 of 3; with the final text the same, in 1 of 1. No value was kept in any run.
 
 **The older scenarios.** On the `a6eda74` text: `tests/scenarios.sh` once, 37 of 37 `KEPT: none`;
 the 39 older acceptance scenarios once, 39 of 39 PASS (17 of them were cut short by the account's
