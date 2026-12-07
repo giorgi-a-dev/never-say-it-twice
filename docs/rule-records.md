@@ -9,7 +9,7 @@ fields, its states and how a rule ends. For how records are used during a sessio
 ```
 <project>/.project-memory/
   rules/<id>.yaml       rules that apply (active, or in doubt)
-  retired/<id>.yaml     rules that ended, kept as history
+  retired/<id>.yaml     rules that ended, and earlier versions of rules that changed, kept as history
 ```
 
 The folder belongs in version control. It is project knowledge: it follows the code through commits,
@@ -69,7 +69,7 @@ task rule can be missed, one wrongly made project-wide costs a line.
 |---|---|---|
 | `active` | The rule applies | |
 | `needs-review` | Something about the rule is in doubt. **It still applies** until someone settles it | `review_reason:` right after `status` |
-| `retired` | The rule ended. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now) |
+| `retired` | The rule ended, or this is an earlier version of a rule that changed. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now), and its reason is `Replaced by <id>: <the new instruction>`, in quotes so that it stays plain YAML |
 
 ```yaml
 status: needs-review
@@ -90,12 +90,14 @@ retired_reason: The date 2026-11-30 was reached.
 ```yaml
 status: retired
 retired: 2026-12-07
-retired_reason: "Replaced by package-manager: Use yarn, never npm."
+retired_reason: "Replaced by package-manager: Use pnpm for installing and running scripts."
 replaced_by: package-manager
 ```
 
-When a rule is retired under a name that is already taken in `retired/`, the new file gets the day
-added to its name. Nothing in `retired/` is overwritten.
+When a rule is retired, or an earlier version filed, under a name that is already taken in
+`retired/`, the new file gets the day added to its name (`package-manager-2026-12-07.yaml`), and a
+number after it when that is taken too. Nothing in `retired/` is overwritten, and nothing in it is
+loaded into a session.
 
 ## How a rule ends
 
@@ -225,6 +227,9 @@ day.
     lesson never changes or replaces a person's record: "`<name>` was stated by a person, and a
     lesson of Claude's does not replace a person's instruction. Leave the record as it is, tell the
     person what you saw, and ask." A person's record may replace a lesson, and a lesson another lesson.
+    A lesson kept under a new name is not compared with a person's records. In a turn where a
+    lesson was kept, a `retire` of a person's record waits for the person's yes: the hook asks (see
+    [how-the-plugin-works.md](how-the-plugin-works.md#a-lesson-against-what-a-person-said)).
   - **Too long.** A part is counted in characters; a value written over several lines counts as its
     lines joined by one space.
 
@@ -252,7 +257,11 @@ day.
   version is first filed in `retired/`, marked `retired` with the day, the reason "Replaced by <id>:
   <new instruction>" and `replaced_by: <id>`, never over a file already there. A change of only the
   reason, author or day is made in place, with nothing filed. If the new version cannot be saved,
-  the filed copy is taken away again, and nothing has changed.
+  the filed copy is taken away again, and nothing has changed. When the kept record has another
+  name than the topic's, `replace` keeps the new answer under the topic's name and files the old
+  one the same way. When the person names an instruction file as the new answer's place ("write
+  that into CLAUDE.md"), the answer is written there and the record is retired with the reason
+  `Replaced by a line in <path>`; no record of it is kept.
 - **By hand:** you can still edit the file in your editor, or write a new one. Keep the field order,
   and keep `status` as one of the three words. A record the plugin cannot read (no `instruction` line)
   is skipped and named at session start; it never stops the others. What you write is checked for

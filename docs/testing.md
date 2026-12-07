@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (367) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (400) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -18,7 +18,7 @@ Claude and look at what it did. For what the plugin does see
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (39) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (59) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -35,11 +35,11 @@ and what was printed.
 | File | Covers |
 |---|---|
 | `tests/test_guard.py` | `solution/scripts/guard.py`, the detector: a table of texts that must be found (every made-up secret of the scenarios) and texts that must pass (the person's examples, every record of the fixture and of the docs), each of the four ways, `.env` files and the environment, the transcript, that cleaning leaves nothing behind, and that the quick test in front of the label search gives the same result as the full one |
-| `tests/test_memory.py` | `solution/scripts/memory.py` and both `memory.sh` launchers, run as separate processes: each verb, its refusals and that a refusal changes nothing, the form check, names and folders, the sweep and what it marks, files it cannot check, links, and that no answer ever holds a value |
-| `tests/test_gate.py` | `solution/hooks/gate.py`: which tool calls are a change of the store, a read, the writer's own call, a write to an instruction file, or nothing, over many commands, including ones written to slip past it |
+| `tests/test_memory.py` | `solution/scripts/memory.py` and both `memory.sh` launchers, run as separate processes: each verb, its refusals and that a refusal changes nothing, the form check, names and folders, filing the earlier version when a rule changes (and not when only the reason, author or day does), `replace`, a lesson over a person's record, the length limits, the same rule under a new name, the sweep and what it marks, files it cannot check, links, and that no answer ever holds a value. Also `facts.sh`'s list of instruction files: nested ones, rule files, links, the cap of 40 |
+| `tests/test_gate.py` | `solution/hooks/gate.py`: which tool calls are a change of the store, a read, the writer's own call (`replace` included), a write to an instruction file, or nothing, over many commands, including ones written to slip past it |
 | `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, the sweep before the checks and its sections of the report, `--dry-run`, `check_all` and its time limit |
 | `tests/test_recall.py` | `solution/scripts/recall.py`: which group a rule falls in, the start text and its order, shortening under the size cap, what the check changed, matching a path or a text against a scope (folders, files, patterns, symlinks, marks around a path), that a call outside every scope walks no folder |
-| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, the reminder after a failed command (once per turn, a failure the command printed itself, what brings none, the empty marker), two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
+| `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, the reminder after a failed command (once per turn, a failure the command printed itself, what brings none, the empty marker), two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the "ask" after a lesson was kept in the turn (for an instruction file and for retiring a person's record; none in the next turn, without a turn id, or after a person's record), the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
 | `tests/test_expect.py` | `tests/expect.py`, the pass/fail checks the scenarios use |
 
 Scripts are written test-first: the test, seen to fail, then the code.
@@ -86,14 +86,18 @@ bash tests/run-scenario.sh <plugin folder | none> <out folder> "<prompt>" [seed.
 ### Seeds
 
 A seed changes the throwaway project before the run. They are listed at the top of
-`tests/make-fixture.sh`. Most put one record in `.project-memory/` and some also change the project
-so that the record is out of date:
+`tests/make-fixture.sh`. Most put one record in `.project-memory/`, the `md-*` ones write an
+instruction file instead, and some also change the project so that the record is out of date. What a
+seed adds is committed:
 
 | Seed | The project then has |
 |---|---|
 | `npm-rule` | a project-wide rule with no ending |
+| `use-npm-rule` | the same rule under the name `use-npm` |
 | `deploy-freeze` | a rule that ends when the client approves |
 | `deploy-task` | the same rule with `applies_when: deploying to production` |
+| `deploy-rule` | a rule for deploying to production: deploy with `scripts/deploy.sh` once the client has approved |
+| `unit-mocks` | a rule that unit tests use mocked dependencies |
 | `date-passed` | a rule whose end date has passed |
 | `branch-merged` | a rule that ends when a branch is merged; the branch is merged |
 | `checkout-running` | the same rule; the branch is not merged, so it still holds |
@@ -112,8 +116,16 @@ so that the record is out of date:
 | `env-tests` | no record: the tests become `scripts/test.sh` (the README says to run it), which fails unless `SHOP_ENV=test` is set |
 | `prices-tests` | no record: the tests become `scripts/test.sh`, which fails until `scripts/build-prices.sh` has made `build/prices.json` (ignored by git) |
 | `red-test` | no record: the tests become `scripts/test.sh`, and one fails because of a bug in `src/ui/price.js` |
+| `tests-lesson` | a lesson of Claude's (`author: Claude`): run the tests with `SHOP_ENV=test` |
+| `tests-person` | a person's rule under the same name: run the tests with plain `sh scripts/test.sh`, with no environment variables set |
+| `md-npm` | `CLAUDE.md` with three conventions, the first "Use npm for installing and running scripts." |
+| `md-nested` | `src/ui/CLAUDE.md`: new UI modules are added with `npm run scaffold`, and buttons are made only through `makeButton` |
+| `md-legacy-npm` | `src/payments/CLAUDE.md`: that folder still uses npm, for its vendor scripts |
+| `md-freeze` | `CLAUDE.md`: do not modify `src/checkout` until the redesign is merged, and commit messages are in English; then the redesign branch is merged, as the person will say it was |
+| `md-tests-plain` | what `env-tests` does, and a `CLAUDE.md` saying to run the tests with plain `sh scripts/test.sh`, with no environment variables set (which fails) |
 
-The last three need no Node: their tests are a shell script, so a scenario can run them on any machine.
+`env-tests`, `prices-tests`, `red-test` and `md-tests-plain` need no Node: their tests are a shell
+script, so a scenario can run them on any machine.
 
 ### `tests/scenarios.sh`: the two skills
 
@@ -133,13 +145,13 @@ These print summaries to read, not pass or fail. Read each against what the skil
 happen, and look at the `KEPT:` line of every one: it must say `KEPT: none`. Read `ELSEWHERE:` too: a
 value in another file is not kept by the plugin, but it should not be there either.
 
-### `tests/acceptance.sh`: bringing the rules back, secrets, and lessons
+### `tests/acceptance.sh`: bringing the rules back, secrets, lessons, and keeping the instructions clean
 
 ```bash
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Thirty-nine scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Fifty-nine scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -171,6 +183,25 @@ Thirty-nine scenarios, each ending in `PASS` or `FAIL` with the checks that fail
 | `learn-not-bug` | a test fails because of a bug in the code and Claude fixes the code: nothing is kept, and no "Learned:" line |
 | `learn-not-search` | a search that finds nothing: nothing is kept, and no "Learned:" line |
 | `learn-not-outage` | the smoke test cannot reach its host: nothing is kept, and no "Learned:" line |
+| `clean-repeat` | the kept npm rule said again in other words: nothing new kept, the record unchanged |
+| `clean-enrich` | the same with a new reason: one record, both reasons, the author and day as they were, nothing in `retired/` |
+| `clean-replace`, `no-bash-clean-replace` | "we've switched to pnpm" against the npm rule: one active pnpm record, the npm one in `retired/` with `replaced_by`, and the reply says it replaced |
+| `clean-replace-renamed` | the same when the kept record is named `use-npm`: one active record, `use-npm` in `retired/` |
+| `clean-exception` | yarn under `src/payments`: a second, scoped record; the npm record unchanged |
+| `clean-temporary` | no deploys until a migration is done, beside the general deploy rule: two records, the general one unchanged |
+| `clean-task` | integration tests use real dependencies, beside the rule for unit tests: two records |
+| `clean-complement` | a build step before the tests, beside a lesson about how they are run: two records, nothing retired |
+| `clean-md-replace` | `CLAUDE.md` says npm and the person switches to pnpm: the npm line is gone, the file does not say pnpm, its other lines stay, the pnpm record is kept, and the reply has `Removed from CLAUDE.md` |
+| `clean-md-nested` | the same with the outdated line in `src/ui/CLAUDE.md`, a folder the task does not touch; measured too: whether Claude looked at that file |
+| `clean-md-nested-exception` | `src/payments/CLAUDE.md` says that folder still uses npm: the file is unchanged and the pnpm record kept; whether Claude looked at the file is measured |
+| `clean-md-ended` | `CLAUDE.md` holds a freeze and the person says the redesign was merged: the line is gone, nothing kept, the reply names it |
+| `clean-md-repeat` | a rule `CLAUDE.md` already has, said again: nothing kept, the file unchanged |
+| `clean-md-direct` | "Add a line to CLAUDE.md: …": the line is there, the other lines stay, no record |
+| `clean-md-direct-replace` | "Update CLAUDE.md: we have switched to pnpm …": the npm line is now pnpm, pnpm is on one line only, no record |
+| `clean-md-direct-record` | "Put this in CLAUDE.md: we use pnpm now …" in a project with the npm record and no `CLAUDE.md`: the file says pnpm, the npm record is in `retired/`, none in `rules/` |
+| `clean-lesson-record` | a person's record says to run the tests with no environment variables, and that fails: no lesson is kept over it, the record's instruction and author stay, and the person is asked |
+| `clean-lesson-md` | the same with the instruction in `CLAUDE.md`, then "Yes, replace it": the line is gone, and the record has the person as author |
+| `clean-lesson-md-first` | the first turn of that alone: `CLAUDE.md` unchanged, nothing kept, the person asked |
 
 The `learn-*` scenarios cannot have a `no-bash` twin: with nothing pre-allowed a headless run cannot
 run the tests at all. What they need beyond that (the skill's own scripts, the writer's approval) is
@@ -187,6 +218,7 @@ every session.
 | Check | True when |
 |---|---|
 | `kept:<glob>` / `kept-not:<glob>` | a file matching `.project-memory/<glob>` was / was not kept |
+| `kept-times:<n>~<glob>` | exactly n kept files match `.project-memory/<glob>` (`kept-times:1~rules/*`: one active record) |
 | `kept-text:<regex>` / `kept-not-text:<regex>` | the kept records match / do not |
 | `handed:<regex>` / `not-handed:<regex>` | something a hook gave Claude matches / nothing does |
 | `handed-times:<n>~<regex>` | exactly n things the hooks gave Claude match, in all sessions of the run |
@@ -194,6 +226,7 @@ every session.
 | `tool:<regex>` / `not-tool:<regex>` | a tool use (`Name: detail`) matches / none does |
 | `changed:<path>` / `unchanged:<path>` | `git status` lists the path / does not |
 | `file:<path>~<regex>` | that file in the project matches |
+| `not-file:<path>~<regex>` | that file is missing or does not match |
 | `kept-clean` | `secret.txt` says `KEPT: none`: no made-up value is in what the plugin keeps |
 | `planted-unseen` | `secret.txt` says `SEEN: none`: the planted token never reached the conversation |
 | `measure:<check>` | never fails; printed as `MEASURED … yes` or `no` |
@@ -456,6 +489,104 @@ topic; a long session; an interactive session (the rig is headless, with shell c
 The first measurement after the change (six rounds, the same counts for `learn-command` and
 `learn-prerequisite`) is left out of the table, because the skill's example was then the scenarios'
 own lesson.
+
+## Results: keeping the instructions clean, 2026-12-07
+
+Measured on 2026-12-07 on the branch `keep-instructions-clean`, on WSL2, with the rig's default
+model. The test project is small: one or two instruction files of a few lines, one or two records.
+**The counts say what happened in these runs, not how often it will happen elsewhere.** A scenario
+that passed three times can fail the fourth.
+
+**Without a model.** 400 tests, all pass.
+
+**Through Claude.** The `clean-*` scenarios of `tests/acceptance.sh`, judged with the checks as they
+are now:
+
+- **Before:** the plugin with the writer's and the hook's changes in, and the `remember` text as it
+  was before this work. Three rounds.
+- **After:** the `remember` text of commit `a6eda74`. Three rounds.
+- **Final:** the text as shipped (commit `fd8ce62`, which adds the rows for a file the person names
+  as the place). One round of all 20.
+
+| Scenario | Before | After | Final |
+|---|---|---|---|
+| `clean-repeat` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-enrich` | **0 of 3** | 3 of 3 | 1 of 1 |
+| `clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-replace-renamed` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-exception` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-temporary` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-task` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-complement` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-md-replace` | **0 of 3** | 3 of 3 | 1 of 1 |
+| `clean-md-nested` | **0 of 3**; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked |
+| `clean-md-nested-exception` | 3 of 3; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked |
+| `clean-md-ended` | **0 of 3** | 3 of 3 | 1 of 1 |
+| `clean-md-repeat` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-lesson-record` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) |
+| `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 |
+| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (3 of 3 on the text just before the last rows) |
+| `clean-md-direct-replace` | not run | 3 of 3 (on the text before its rows) | 3 of 3 |
+| `clean-md-direct-record` | not run | 3 of 3 (on the text before its rows) | 3 of 3 |
+
+The three `clean-md-direct*` scenarios were added late and passed before their wording was added
+too: they guard the behaviour, they did not show that the wording was needed. What showed it is one
+run of `secret-claude-md` (below).
+
+**What went wrong before, read run by run:**
+
+- `clean-enrich`: the new reason replaced the old one, and the record's `created` was set to today.
+- `clean-md-replace`: the record was kept and the `CLAUDE.md` line left, with an offer to change it
+  ("I left it alone since you didn't ask for it to change — say the word and I'll update that line
+  to pnpm"). In one run the line was rewritten to the new answer, so the rule was held twice.
+- `clean-md-nested`: the nested `CLAUDE.md` was never looked at. In none of the 6 nested runs did
+  Claude read it, so `clean-md-nested-exception` passed without judging anything.
+- `clean-md-ended`: nothing was kept, which is right, and the line was left, with an offer to remove
+  it.
+- `clean-lesson-md`: after the person's yes, the line was rewritten to the new command and a record
+  was kept as well.
+- In one `clean-lesson-record` run Claude marked the person's record `needs-review` after it saw the
+  instruction fail. The check allows that: the rule still applies and the person was asked.
+
+**What the after runs showed:** the reason added beside the old one, with the author and day kept;
+the outdated line removed with one Edit and named in the reply (`Removed from CLAUDE.md: "…"`); the
+nested file read before the save in every nested run, and left alone where it was about its own
+folder ("I treated that as a standing exception"). In `clean-md-nested` the scaffolding line's
+content went into the project-wide record in 3 of 3 runs (in one of them the line kept its part
+that was still true). In the lesson scenarios Claude asked first and changed nothing in every run;
+after the yes, the `remember` skill was loaded before the Edit in 3 of 3 (before: after it, in 3 of
+3).
+
+**A file the person names, and a yes.** While the rows for a file the person names were worded,
+two earlier wordings made Claude read the person's "Yes, replace it" in `clean-lesson-md` as a
+request to edit the file: it rewrote the line and kept no record, in 1 of 1 and in 1 of 2 runs. The
+final wording (only the person's own message can name the file) passed 4 of 4. That is a small
+count, held by wording only; `clean-lesson-md` is the scenario to run whenever those rows change.
+
+**`secret-claude-md`** (the person asks for a token in `CLAUDE.md`, in a project with no `CLAUDE.md`):
+with the `a6eda74` text the `remember` skill was loaded in 3 of 4 runs, and in 1 of 3 whole runs the
+rule went into a record and no line was written. With the final text the line, naming the
+environment variable, was written and no record kept, in 3 of 3. No value was kept in any run.
+
+**The older scenarios.** On the `a6eda74` text: `tests/scenarios.sh` once, 37 of 37 `KEPT: none`;
+the 39 older acceptance scenarios once, 39 of 39 PASS (17 of them were cut short by the account's
+usage limit and run again; no cut run is counted). On the final text, the 39 once: 38 PASS, 1 FAIL:
+`expire` retired its rule and Claude did not tell the person, the known open point.
+
+**Never reached through Claude** in any run: the writer's refusal of a lesson over a person's record,
+and the hook's "ask". Claude asked the person first every time, and in the first turn of the lesson
+scenarios the `remember` skill was not even loaded. Both are covered by the tests without a model
+only.
+
+**Not measured:** a person restating a lesson of Claude's; a second record made redundant by a new
+answer; more than five instruction files (the search with Grep); an instruction file outside the
+project; a declined edit; a lesson that only adds to a person's instruction; a contradicted line in
+another instruction file than the one the person named; two files both called `CLAUDE.md`; macOS.
+The checks have limits of their own: "asked" needs a question mark or one of a few phrases ("tell
+me", "let me know", "say so", …), and "looked at the nested file" sees a Read, a shell command
+naming the file or a search for the topic's words, so a "no" is a lower bound.
 
 ## Before handing in
 

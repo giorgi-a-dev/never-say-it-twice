@@ -383,3 +383,26 @@ in the existing files.
 10. Nested instruction files are reached by a list from `facts.sh` and, when there are many, a
     search by the topic's words; a line in one that is about its own folder only is treated as a
     narrower rule.
+
+## Built, and where it differs (2026-12-07)
+
+Settled by the builder while building, not by the person. Where this list and the design above
+differ, the list says what was built.
+
+1. The filed copy's reason line is quoted, so that it stays valid YAML:
+   `retired_reason: "Replaced by package-manager: Use pnpm for installing and running scripts."`.
+2. `facts.sh` bounds its search for instruction files by depth (8 folders), the folders it leaves
+   out and a cap of 40 listed files; there is no time limit. A `CLAUDE.md` that is a link to a file
+   is listed; a link to a folder is not entered.
+3. The lesson scenario uses a project whose tests are a shell script (they need `SHOP_ENV=test`, and
+   `CLAUDE.md` says to run them with no environment variables set), because the build machine has
+   no working Node. It has the shape of the `npm test` example.
+4. A `needs-review` mark on a person's record, set in a turn where Claude found that the instruction
+   fails, is accepted: the rule still applies and the person is asked.
+5. A line the person asks for in an instruction file ("write that into CLAUDE.md") is written there,
+   and no record of the same rule is kept.
+6. When the person gives a new answer and names an instruction file as its place, the file wins: the
+   answer is written there, a line it makes false is edited to it, a record it makes false is
+   retired with the reason that a line in that file replaced it, and no record is kept. Where the
+   person does not name the file, the outdated line is removed and the answer lives in the record
+   only. A "yes" to Claude's question about the file does not name it.
