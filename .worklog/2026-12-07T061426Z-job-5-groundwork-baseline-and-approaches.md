@@ -1,0 +1,13 @@
+# Job 5: groundwork, a baseline, and the approaches
+
+- **Their words:** `/superpowers:brainstorming` followed by [pasted: their brief for this session, about 35 lines. It says jobs 1–4 are built and merged, secret protection included, and that job 5, "Keep the instructions clean", is next. It asks me to read `README.md`, `CLAUDE.md`, `docs/how-the-plugin-works.md` and `docs/testing.md`, to look at what is built, and to build on the decisions in my memory notes without reopening them. It names five considerations (duplication, contradiction, supersession, conciseness, authority), asks how job 5 fits the memory model, the rule lifecycle, the `remember` skill and the common writer, recalls that the plugin may edit `CLAUDE.md` and that the person accepts every change in the final round, and asks for plain code where it fits and no extra model calls. Out of scope: job 6, issue #5, the README and video, deferred job 4 improvements, further secret work. It asks me to start from an up-to-date `main` on a new branch, to keep the untracked work-log entry and commit it with the later work, and to present findings, approaches, trade-offs and a recommendation before building anything.]
+
+- **What I did:**
+  - I read the four files they named, the record reference, both skills, the writer (`memory.py`), the scenario scripts and my memory notes.
+  - I brought local `main` up to `origin/main` (`87178ee`, pull request #9 merged) and made the branch `keep-instructions-clean` from it. The earlier untracked entry (`2026-12-07T050337Z-handoff-prompt-after-job-4.md`) is still there, untouched and not committed.
+  - I ran a throwaway baseline in the session's scratch folder: a copy of `tests/` with four extra seeds (a `CLAUDE.md` with conventions, a kept lesson, a person's rule about the tests), and seven prompts, each once, through headless Claude with the plugin as it is on `main`. Found: a reworded repeat kept nothing new; a rule `CLAUDE.md` already had was not kept again; a rule for one folder became its own record next to the project-wide one; a person's rule was not overridden by what Claude saw. Not handled: when the new answer contradicts a line in `CLAUDE.md`, the record is kept and the old line stays (2 of 2 runs); a second fact about the tests became a second record.
+  - I wrote back the findings, three ways to build job 5 with a recommendation, and the calls I would make, and asked them to pick. Nothing of the plugin was changed, and nothing was committed.
+
+- **Files changed:** none in the repo besides this entry. The baseline is in the scratch folder, outside the repo.
+
+- **Where it stands:** waiting for them: which approach for job 5, and where a replaced `CLAUDE.md` line's new answer should live.
