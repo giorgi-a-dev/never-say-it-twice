@@ -601,6 +601,8 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
        (not even off): unless the person's last two messages name what matched (see note_named),
        this is the one witnessed attempt. The call goes on, the rule is made blocking, and Claude
        is told with the result."""
+    if name not in WRITE_TOOLS and name != "Bash":  # a read or a search changes nothing and runs nothing
+        return "", ""
     rules = recall.load(root)[0]
     if not any(rule.has_form or rule.scope for rule in rules):
         return "", ""

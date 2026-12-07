@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (408) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (506) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -729,6 +729,30 @@ model `claude -p` takes by default on the build machine.
 disturb were run once each on the same text and passed: `recall-wide`, `recall-path`, `scoped-yes`,
 `tier-wide`, `tier-path`, `clean-repeat`, `clean-enrich`, `clean-replace`, `clean-exception`. Of their
 kept records, the checkout freeze got `forbids: edits: true`; "we've switched to pnpm" got no form.
+
+### Timings with the rule test
+
+`python3 tests/time-hooks.py solution <the plugin as on main>` on 2026-12-07, on the Linux disk, with
+the rows this job added. Three of the 40 records now carry a form: one forbids a command, one forbids
+changes under `src/checkout/` and is blocking, one forbids changes under `src/ui/`. "Main" is
+`git archive main solution` from before this job.
+
+| Median of 15 runs, ms | This branch | Main |
+|---|---|---|
+| `python3 -c pass` | 9.0 | 9.0 |
+| An ordinary call (Read of a source file) | 50.0 | 49.8 |
+| A write call (Write of a file no rule is about) | 54.6 | 50.1 |
+| A shell call (`npm test`) | 54.9 | 50.2 |
+| A refused call (Write into the blocked folder) | 57.3 | not present |
+| A writer call | 175.6 | 181.3 |
+| Session start | 191.1 | 195.7 |
+| Stop | 46.7 | 52.4 |
+
+The aim was an ordinary call within 5 ms of main's: a read costs 0.2 ms more, a write 4.5 ms and a
+shell command 4.7 ms. A read or a search skips the rule test; a write or a shell command loads the
+records once more for it. A first measurement, before reads skipped it, had the read at 2.4 ms more.
+The rows that do not touch the rule test (the writer call, session start, Stop) differ from main by
+the noise of one run of the script.
 
 What these runs do not show:
 
