@@ -149,7 +149,8 @@ once, in one place.
 
 | The new statement | What happens |
 |---|---|
-| Says what a kept record or an instruction file already says, in other words | Nothing is kept, nothing changes |
+| Says what a kept record or an instruction file already says, in other words, and names no file as its place | Nothing is kept, nothing changes |
+| Says what a kept record already says, and your own message names an instruction file as the place for it ("And CLAUDE.md should say that we install and run everything with npm") | The line is written in that file as you asked, and the record is retired in the same turn with the reason `Now a line in <path>`. The rule is in one place, the one you named (below) |
 | Says the same and brings a new reason | The record keeps its instruction, author and day, and its reason holds the old one and the new one. When the rule is a line of an instruction file, the line is left as it is and nothing is kept |
 | Says what a lesson of Claude's (`author: Claude`) says, now from you | The record keeps its instruction and becomes yours: you are its author, and today its day. A later lesson cannot replace it |
 | Gives a new answer for the same place, task and time ("we've switched to pnpm", against "use npm") | The record is replaced (below). One active record remains |
@@ -215,6 +216,7 @@ words, the old answer's and the new one's, and reads what matches. Then:
 | Says the same as the new statement | Left as it is. Nothing is kept |
 | Is made false by your new answer | The record is kept, and Claude removes that line, or only its outdated part |
 | Is made false by your new answer, and your own message names this file as the place for it ("write that into CLAUDE.md") | Claude edits that line to the new answer, and no record is kept. A kept record the answer makes false is retired, with the reason `Replaced by a line in <path>` |
+| Is not there yet, and your own message asks for it in this file ("And CLAUDE.md should say that …") | Claude writes the line, also when the file does not exist yet, and keeps no record. A kept record that already says the same is retired, with the reason `Now a line in <path>` |
 | Is ended by what you say ("the checkout redesign was merged this morning") | Claude removes it. Nothing is kept: no rule is in force any more |
 | Is in a folder's own file, about that folder only, and the new statement does not reach it ("this folder still uses npm") | Left as it is: a narrower rule. In doubt Claude asks |
 | Still holds | Never touched |
@@ -222,8 +224,27 @@ words, the old answer's and the new one's, and reads what matches. Then:
 After a removal the file holds neither the old answer nor the new one: the new answer lives in the
 record only, so the rule is not held twice. A rule you ask to have in an instruction file ("write that
 into CLAUDE.md") is written there as you asked, also when the file does not exist yet, and no record
-of it is kept. Only your own message can name the file: a "yes" to a question of Claude's about the
-file names none, so the record is kept and the line removed.
+of it is kept. A kept record that already says that rule is retired in the same turn, so the rule is
+not in both; the record's text stays in `.project-memory/retired/`. Only your own message can name
+the file: a "yes" to a question of Claude's about the file names none, so the record is kept and the
+line removed.
+
+From a test run with the npm rule kept and no `CLAUDE.md`, after "And CLAUDE.md should say that we
+install and run everything with npm.": Claude wrote the file, then called the writer with `retire
+package-manager` and the one line `Now a line in CLAUDE.md`. The writer answered `Retired:
+package-manager.`, the filed record ends with
+
+```yaml
+status: retired
+retired: 2026-12-07
+retired_reason: Now a line in CLAUDE.md
+```
+
+and the reply had the line:
+
+```
+Retired: Use npm for installing and running scripts. (now a line in CLAUDE.md)
+```
 
 The reply names each line taken out. Two lines from test runs, word for word:
 
@@ -641,7 +662,7 @@ check. The numbers are in [testing.md](testing.md#timings).
   it or stands beside it, and which line of an instruction file it makes false, Claude decides. The
   writer only catches the same instruction kept under a second name in the same words (spacing,
   capitals and closing punctuation aside), with the same scope and `applies_when`. In the last
-  measurement each of the 20 scenarios passed, on a small test project with one or two instruction
+  full round each of the 21 scenarios passed, on a small test project with one or two instruction
   files of a few lines; the counts and what they do not cover are in
   [testing.md](testing.md#results-keeping-the-instructions-clean-2026-12-07).
 - **Only when something is said.** A contradiction that arrives another way (a git merge, a hand
@@ -657,6 +678,11 @@ check. The numbers are in [testing.md](testing.md#timings).
 - **A folder's fact can move into a project-wide rule.** In the nested scenario the line about
   scaffolding in `src/ui/CLAUDE.md` was taken into the project-wide record in 3 of 3 runs, which every
   session then loads.
+- **A file you name for a rule a record already holds.** The line is written and the record
+  retired because the skill's wording says so; no code looks for a rule held in both places. Before
+  that wording Claude wrote the line and left the record, with an offer to retire it, in 2 of 3
+  runs; with it the record was retired in 4 of 4. Not measured: a file you name that already has
+  the line while a record says it too, and a record that says nearly, but not quite, the same.
 - **"You named the file" against "you said yes".** A "yes" to Claude's question about a `CLAUDE.md`
   line names no file, so the record is kept and the line removed. That line is held by the skill's
   wording only: two earlier wordings made Claude read the yes as a request to edit the file (in 1 of

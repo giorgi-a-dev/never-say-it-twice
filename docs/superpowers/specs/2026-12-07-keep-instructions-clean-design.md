@@ -412,3 +412,8 @@ differ, the list says what was built.
    secret guard as a value given for a token, and the update was refused. It is now `Replaced by a
    newer version of this record. It now says: <instruction>`, or `Replaced by the record <new id>.
    It now says: <instruction>` under another name.
+8. Asked for by the person on 2026-12-07, after the whole-branch review: when the person names an
+   instruction file as the place for a rule that a kept record already says, the line is written
+   there and the record is retired in the same turn, with the reason `Now a line in <path>`. The
+   rule is then in one place, the one the person named. Before this, point 5 said only that no
+   record is kept, and the record that was already there stayed beside the line.
