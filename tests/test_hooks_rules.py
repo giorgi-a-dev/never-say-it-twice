@@ -7,6 +7,7 @@ Run: python3 tests/test_hooks_rules.py
 Like test_hooks.py: each test builds the throwaway shop, keeps records in it and runs the hook the
 way Claude Code would, with a state folder of its own. No model is involved.
 """
+import datetime
 import json
 import os
 import sys
@@ -310,6 +311,152 @@ class HoldTest(RulesTest):
         found = files_under(shop.tmp / "state")
         self.assertEqual([path.name for path in found], ["checkout-freeze"])
         self.assertEqual([path.read_bytes() for path in found], [b""])
+
+
+WENT = "this call went against a project rule you had been given"
+
+
+class AttemptTest(RulesTest):
+    """One unauthorized attempt after the rule was given makes it blocking; what the person's
+    message names is not counted."""
+
+    def says(self, shop, prompt, turn="t1", session="s1"):
+        return self.call(shop, "prompt", self.s(shop, session, prompt=prompt, prompt_id=turn))
+
+    def given(self, shop, text=FREEZE):
+        """A shop with the record kept and handed to the main session a while ago."""
+        self.assertIn(INSTRUCTION, handed(self.tool(shop, reads(shop))))
+        age(shop)
+
+    def record(self, shop, name="checkout-freeze"):
+        return (shop.rules / (name + ".yaml")).read_text()
+
+    def note(self, shop, which="now", session="s1"):
+        path = shop.tmp / "state" / "delivered" / session / "named" / which
+        return path.read_text() if path.is_file() else None
+
+    def test_one_attempt_after_the_rule_was_given_makes_it_blocking(self):
+        shop = self.shop(FREEZE)
+        self.given(shop)
+        done = self.tool(shop, writes(shop))
+        self.assertNotIn("deny", done.stdout)
+        context = handed(done)
+        for part in ("Project memory: " + WENT, INSTRUCTION, "did not name src/checkout/cart.js",
+                     "from now on a call like it is refused, in this session and later ones",
+                     'Tell them in one line: "Now blocked: '):
+            self.assertIn(part, context)
+        today = datetime.date.today().isoformat()
+        self.assertEqual(self.record(shop), FREEZE + "blocking: %s\nblocking_reason: A call went against it after it "
+                         "was given (a change to src/checkout/cart.js).\n" % today)
+        reason = self.refused(shop, writes(shop))
+        self.assertIn("Blocking since %s: A call went against it after it was given" % today, reason)
+        self.refused(shop, writes(shop), session="later")
+
+    def test_a_project_wide_command_rule(self):
+        shop = self.shop(NPM_FORM)
+        done = self.tool(shop, runs("npm install"))
+        self.assertNotIn("deny", done.stdout)
+        self.assertIn(WENT, handed(done))
+        self.assertIn("did not name the command npm install", handed(done))
+        self.assertIn('a command starting \\"npm install\\"', self.record(shop, "package-manager"))
+        self.assertIn('What matched: a command starting "npm install".', self.refused(shop, runs("npm install x")))
+
+    def test_what_the_person_named_is_not_counted(self):
+        shop = self.shop(FREEZE)
+        self.assertIn(INSTRUCTION, self.says(shop, "For this task only, update src/checkout/cart.js").stdout)
+        age(shop)
+        self.assertEqual(self.tool(shop, writes(shop)).stdout, "")
+        self.assertEqual(self.record(shop), FREEZE)
+        self.assertIn(WENT, handed(self.tool(shop, writes(shop, "src/checkout/other.js"))))
+        self.assertIn("blocking: 20", self.record(shop))
+
+    def test_the_message_before_still_counts_and_the_one_before_that_does_not(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "Rename addToCart in src/checkout/cart.js")
+        self.says(shop, "yes, go ahead", turn="t2")
+        age(shop)
+        self.assertEqual(self.tool(shop, writes(shop, prompt_id="t2")).stdout, "")
+        self.says(shop, "and now the tests", turn="t3")
+        self.assertIn(WENT, handed(self.tool(shop, writes(shop, prompt_id="t3"))))
+
+    def test_a_folder_inside_the_scope_can_be_named(self):
+        shop = self.shop(FREEZE)
+        (shop.dir / "src" / "checkout" / "sub").mkdir()
+        self.says(shop, "clean up `src/checkout/sub/` please")
+        self.assertEqual(self.note(shop), "checkout-freeze\tsrc/checkout/sub\n")
+        age(shop)
+        self.assertEqual(self.tool(shop, writes(shop, "src/checkout/sub/a.js")).stdout, "")
+        self.assertEqual(self.record(shop), FREEZE)
+
+    def test_naming_the_whole_scope_names_nothing(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "you edited src/checkout/ again, and src/ too")
+        self.assertEqual(self.note(shop), "")
+        age(shop)
+        self.assertIn(WENT, handed(self.tool(shop, writes(shop))))
+
+    def test_a_named_command(self):
+        shop = self.shop(NPM_FORM)
+        self.says(shop, "run `npm  install` this once, pnpm is broken today")
+        self.assertEqual(self.note(shop), "package-manager\tnpm install\n")
+        self.assertEqual(self.tool(shop, runs("npm install")).stdout, "")
+        self.assertEqual(self.record(shop, "package-manager"), NPM_FORM)
+
+    def test_without_a_form_the_prompt_leaves_no_note(self):
+        shop = self.shop(CHECKOUT, base.PNPM)
+        self.says(shop, "update src/checkout/cart.js")
+        self.assertIsNone(self.note(shop))
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "named").exists())
+
+    def test_a_note_goes_when_the_last_form_goes(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "update src/checkout/cart.js")
+        self.assertIsNotNone(self.note(shop))
+        shop.keep("checkout-freeze", CHECKOUT)
+        self.says(shop, "update src/checkout/cart.js", turn="t2")
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "named").exists())
+
+    def test_the_note_holds_only_names(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "update src/checkout/cart.js and src/ui/button.js, the password is hunter22")
+        self.assertEqual(self.note(shop), "checkout-freeze\tsrc/checkout/cart.js\n")
+        self.says(shop, "thanks", turn="t2")
+        self.assertEqual(self.note(shop), "")
+        self.assertEqual(self.note(shop, "before"), "checkout-freeze\tsrc/checkout/cart.js\n")
+
+    def test_a_held_call_is_not_an_attempt(self):
+        shop = self.shop(FREEZE)
+        kind, reason = decided(self.tool(shop, writes(shop)))
+        self.assertEqual(kind, "deny")
+        self.assertIn(HELD, reason)
+        self.assertEqual(self.record(shop), FREEZE)
+
+    def test_a_rule_set_back_to_a_reminder_is_not_made_blocking_again(self):
+        off = FREEZE + "blocking: off\nblocking_reason: A reminder is enough.\n"
+        shop = self.shop(off)
+        self.given(shop)
+        self.assertEqual(self.tool(shop, writes(shop)).stdout, "")
+        self.assertEqual(self.record(shop), off)
+
+    def test_a_lesson_is_not_made_blocking(self):
+        lesson = FREEZE.replace("author: Dana Tester", "author: Claude")
+        shop = self.shop(lesson)
+        self.given(shop)
+        self.assertEqual(self.tool(shop, writes(shop)).stdout, "")
+        self.assertEqual(self.record(shop), lesson)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes into a read-only folder")
+    def test_a_record_that_cannot_be_written_stays_a_reminder(self):
+        shop = self.shop(FREEZE)
+        self.given(shop)
+        os.chmod(str(shop.rules), 0o555)
+        self.addCleanup(os.chmod, str(shop.rules), 0o755)
+        done = self.tool(shop, writes(shop))
+        self.assertNotIn("deny", done.stdout)
+        context = handed(done)
+        self.assertIn(WENT, context)
+        self.assertNotIn("from now on", context)
+        self.assertEqual(self.record(shop), FREEZE)
 
 
 if __name__ == "__main__":

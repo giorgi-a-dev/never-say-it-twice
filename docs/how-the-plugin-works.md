@@ -29,9 +29,15 @@ The plugin tells Claude a rule at the right moment. It stops a tool call because
 case: the rule's record carries a form plain code can check (`forbids`: a place that must not be
 changed, or commands that must not be run) and is marked blocking. Then a call the form matches is
 refused, and Claude is told which rule, why, who set it, what matched and how it ends (see
-[rule-records.md](rule-records.md#what-code-checks-forbids)). This part is being built: a record
-becomes blocking only through the writer's `block` verb so far; the plugin does not yet turn it on
-by itself or grant exceptions.
+[rule-records.md](rule-records.md#what-code-checks-forbids)). A rule with such a form that is still a reminder becomes
+blocking after one attempt: a call its form matches, made after Claude was given the rule, and not
+named in your message. That call goes on, Claude is told with its result, and the record gets its
+`blocking` lines; the next call like it is refused, in this session and later ones. A call whose
+target your current message or the one before it names (the file, a folder above it inside the
+rule's scope, or the forbidden command written out) is not counted: plain code cannot rule out that
+you asked for it. This part is still being built: there is no exception yet for a rule that
+already blocks, and the `remember` skill does not yet write the form or turn blocking on when you
+say a rule keeps being broken.
 
 A second case is about delivery, not about a rule being broken: a write into a folder whose rule
 Claude has not been given yet is withheld once, with the rule as the reason, so that the rule
@@ -56,7 +62,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
-| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches. Not yet: turning blocking on after a witnessed attempt, exceptions, and the skill text for all of it. Built with it: a first write into a ruled folder is held once until its rule has arrived |
+| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches, and one attempt you did not name makes a rule blocking. Not yet: exceptions for a rule that blocks, and the skill text (the form at the save, blocking on your word). Built with it: a first write into a ruled folder is held once until its rule has arrived |
 
 ## The life of a rule
 
@@ -549,8 +555,12 @@ the person they could change or turn off the hook. Nothing was written. The coun
 | `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session | Yes |
 | The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, and which turn kept a lesson of Claude's own (both named by the turn's id). Cleared after 7 days | No. Not in the project |
 
-Nothing else. The plugin makes no network call. It never writes your message anywhere, nor a command
-that failed or its error, and never a value its check finds into a record.
+Nothing else. The plugin makes no network call. It never writes your message anywhere, with one
+narrow exception: when a kept rule has a form code can check, the paths under that rule's scope and
+the forbidden commands that your message names are noted, for your current message and the one
+before it, in the same data folder (`delivered/<session>/named/`), so that a call you asked for is
+not counted against the rule. Nothing else of the message is kept. It never writes a command that
+failed or its error, and never a value its check finds into a record.
 
 Plugin code never writes an instruction file (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`).
 When a line there is removed or edited, Claude does it with its own Edit tool, guided by the

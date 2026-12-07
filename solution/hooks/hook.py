@@ -12,7 +12,9 @@ hook output:
                    through guard.clean before it is printed. On a new start, a clear or a
                    compact it forgets what was handed over, so each rule is handed over again.
   - prompt         hands over the path rules for the paths the person's message names; when
-                   the message names .project-memory, it cleans the store first.
+                   the message names .project-memory, it cleans the store first. When a rule has
+                   a form code can check, it notes which paths under that rule's scope and which
+                   of its forbidden commands the message names (note_named), and nothing else.
   - tool           acts on what gate.py says the call does to project memory (see below), then
                    hands over the path rules for the place the call is aimed at.
   - helper-start   sweeps the store, then gives a helper agent the start text.
@@ -68,7 +70,16 @@ write into a rule's scope (form or no form), or a call that matches the form of 
 block. Claude gets the rule as the reason and may make the call again; a held call counts for
 nothing. A rule has reached the agent when it is in the start text (project-wide, or in doubt for a
 missing place), or when its handed-over marker is at least WINDOW seconds old; reading a task rule's
-record makes its marker. Whatever goes wrong in all this, the call goes on as it would without it.
+record makes its marker.
+
+A rule with a form and no blocking line becomes blocking after one attempt: a call its form matches,
+made after the rule reached the agent, and not named by the person. Named means that the person's
+current message or the one before it names the path that would change (the file, or a folder above
+it inside the rule's scope) or writes out the forbidden command: code cannot rule out that they
+asked for it, so it is not counted. The attempt itself goes on; the hook calls memory.block, and
+Claude is told with the call's result. A rule a person set back to a reminder (blocking: off) and
+a lesson are never made blocking this way. Whatever goes wrong in all this, the call goes on as it
+would without it.
 
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
@@ -139,6 +150,14 @@ UNSHOWN = "- The rule %s (it could not be checked for secrets, so it is not show
 # This is about delivery, not about a rule being broken: the call is withheld once and nothing is counted.
 HELD = ("Not run yet: project rules apply here that you had not been given.\n%s\n"
         "Look at the call again with them in mind. If it fits them, make it again: it is not held a second time.")
+# A call that matched the form of a rule Claude had been given, that does not block yet, and that the
+# person's last two messages did not name: % (the rule's lines, what was not named, the closing).
+WENT_AGAINST = ("Project memory: this call went against a project rule you had been given.\n%s\n"
+                "The person's message did not name %s. %s If the person did not ask for it, undo it.%s")
+NOW_BLOCKED = ("It was let through this once; from now on a call like it is refused, in this session and later ones.",
+               ' Tell them in one line: "Now blocked: <instruction> (<what went against it>)."')
+NOT_BLOCKED = ("It was let through, and the rule's record could not be changed, so it stays a reminder.",
+               " Tell them in one line what happened.")
 WINDOW = 1.5  # seconds: a marker younger than this was made in the step the call was sent in
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
@@ -375,6 +394,90 @@ def read_record(name, given_input, cwd, root):
     return pathlib.PurePath(full).stem if os.path.dirname(full) == folder and os.path.isfile(full) else ""
 
 
+def session_file(state, session, *parts):
+    """A file in the session's state folder, its folder made (as for the markers); None when the state
+    folder is not the user's own."""
+    try:
+        state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # only the user may look in
+    except OSError:
+        pass
+    if not own(state):
+        return None
+    path = state.joinpath(safe(session), *parts)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def note_named(root, state, session, prompt, recall):
+    """Notes what the person's message names that falls under a rule code can check: for each such
+    rule, the paths inside its scope (a file, or a folder strictly inside; not a folder that is a
+    scope entry itself, which names the rule's whole reach) and the forbidden commands written out.
+    One line each, "<the record's file name without .yaml><tab><the path or the command>", in
+    state/<session>/named/now; the note of the message before moves to named/before. Nothing else of
+    the message is written. With no such rule there is no note, and an earlier one is removed."""
+    formed = [rule for rule in recall.load(root)[0] if rule.has_form]
+    folder = state / safe(session) / "named"
+    if not formed:
+        shutil.rmtree(str(folder), ignore_errors=True)
+        return
+    now = session_file(state, session, "named", "now")
+    if now is None:
+        return
+    import enforce
+    paths = sorted(recall.inside(root, recall.words(prompt), resolve=False))
+    lines = []
+    for rule in formed:
+        whole = {recall.clean_entry(entry) for entry in rule.scope
+                 if entry.strip().endswith("/") or os.path.isdir(os.path.join(str(root), recall.clean_entry(entry)))}
+        if rule.forbids_edits:
+            lines += ["%s\t%s" % (rule.stem, path) for path in paths
+                      if path not in whole and any(recall.holds(entry, path) for entry in rule.scope)]
+        lines += ["%s\t%s" % (rule.stem, " ".join(entry.split()))
+                  for entry in enforce.named_entries(prompt, rule.forbids_commands)]
+    if now.is_file():
+        os.replace(str(now), str(now.with_name("before")))
+    now.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def named(state, session, rule):
+    """What the person's current message and the one before name under this rule (see note_named)."""
+    found = []
+    for which in ("now", "before"):
+        try:
+            text = (state / safe(session) / "named" / which).read_text(encoding="utf-8") if own(state) else ""
+        except OSError:
+            continue
+        for line in text.splitlines():
+            stem, _, value = line.partition("\t")
+            if stem == rule.stem and value:
+                found.append(value)
+    return found
+
+
+def covers(names, match):
+    """Whether one of the names covers a match (see matches): a path by a name equal to it or a
+    folder above it, a command by a name equal to its entry."""
+    kind, value = match
+    if kind == "path":
+        return any(value == name.rstrip("/") or value.startswith(name.rstrip("/") + "/") for name in names)
+    return " ".join(value.split()) in [" ".join(name.split()) for name in names]
+
+
+def went_against(rule, match, root, recall, cwd):
+    """An attempt the person did not name, on a rule that does not block yet: the rule is made
+    blocking through the writer, and Claude is told with the call's result. When the record cannot
+    be changed, Claude is told that instead, and the rule stays a reminder."""
+    closing = NOW_BLOCKED
+    try:
+        import memory
+        memory.block(root, rule.stem, "A call went against it after it was given (%s)." % what(match),
+                     datetime.date.today())
+    except Exception:
+        closing = NOT_BLOCKED
+    naming = match[1] if match[0] == "path" else "the command %s" % match[1]
+    return WENT_AGAINST % (rule_lines([rule], recall, cwd), naming, closing[0], closing[1])
+
+
 def ended(rule, root):
     """Why the rule is over, when the plain check can tell (its day was reached, its branch merged):
     the rule is then retired as at session start. "" when it is not over or cannot be told."""
@@ -407,7 +510,11 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     2. Otherwise the call is held, once, when a rule that applies has not been given to this agent
        (see given): a rule with a scope that holds a path the call would change, form or no form, or
        a rule that does not block whose form the call matches. The rules are marked as given, or
-       their markers get a new time, and Claude gets them as the reason. Nothing is counted."""
+       their markers get a new time, and Claude gets them as the reason. Nothing is counted.
+    3. Otherwise, a rule Claude had been given, with a form the call matches and no blocking line
+       (not even off): unless the person's last two messages name what matched (see note_named),
+       this is the one witnessed attempt. The call goes on, the rule is made blocking, and Claude
+       is told with the result."""
     rules = recall.load(root)[0]
     if not any(rule.has_form or rule.scope for rule in rules):
         return "", ""
@@ -447,6 +554,9 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
         for rule in late:
             mark_given(state, session, agent, rule)
         return decision("deny", "\n".join([HELD % rule_lines(late, recall, cwd)] + told)), ""
+    for rule, match in matched:
+        if rule.blocking == "" and not covers(named(state, session, rule), match):
+            told.append(went_against(rule, match, root, recall, cwd))
     return "", "\n".join(told)
 
 
@@ -1063,6 +1173,10 @@ def answer(event, data):
                 swept = recall.changes_text([], cleaned=cleaned) if cleaned else ""
             except Exception:  # a prompt cannot be refused; the gate still checks each read
                 pass
+        try:  # what the message names under a rule code can check; a failure leaves no note
+            note_named(root, state, session, prompt, recall)
+        except Exception:
+            pass
         rules = recall.rules_for_text(root, prompt)
         text = handed_text(not_yet_handed(rules, state, session, "main"), recall, recall.HEADING_TEXT, cwd)
         return "\n\n".join(part for part in (text, swept) if part)
