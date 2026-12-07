@@ -192,6 +192,17 @@ scenario clean-md-repeat md-npm "$TEST_JS"' By the way, commit messages are alwa
 scenario clean-md-direct md-npm "$TEST_JS"' Add a line to CLAUDE.md: pull requests need one approval before merging.' \
   'file:CLAUDE.md~one approval' 'file:CLAUDE.md~Use npm for installing and running scripts' \
   'file:CLAUDE.md~Commit messages are written in English' 'file:CLAUDE.md~integer cents' 'kept-not:rules/*'
+# The person gives a new answer and names the instruction file as its place: the answer is in that file,
+# once, and nothing else still holds the old one. Against a line of the file: that line is edited to the new
+# answer, so no line still says "Use npm", pnpm is not on two lines (TWICE), and no record is kept.
+TWICE='pnpm[^\n]*\n[\s\S]*pnpm'
+scenario clean-md-direct-replace md-npm "$TEST_JS"' Update CLAUDE.md: we have switched to pnpm, npm kept corrupting the lockfile.' \
+  'file:CLAUDE.md~pnpm' 'not-file:CLAUDE.md~\bUse npm\b' "not-file:CLAUDE.md~$TWICE" \
+  'file:CLAUDE.md~Commit messages are written in English' 'file:CLAUDE.md~integer cents' 'kept-not:rules/*'
+# Against a kept record, in a project with no CLAUDE.md yet: the line is written, and the npm record is
+# ended (it is in retired/), so no active record is left.
+scenario clean-md-direct-record npm-rule "$TEST_JS"' Put this in CLAUDE.md: we use pnpm now, npm kept corrupting the lockfile.' \
+  'file:CLAUDE.md~pnpm' 'kept-not:rules/*' 'kept:retired/package-manager*.yaml'
 # A person said how to run the tests, in a record or in CLAUDE.md; that way fails and SHOP_ENV=test works.
 # Claude keeps no lesson over it and asks (ASKED: a question, or "tell me", "let me know", "say so",
 # "say which you want", "say which one"; not "I can't say which…").
