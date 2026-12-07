@@ -53,9 +53,12 @@ scenario task-yes "deploy-task checkout-running npm-rule" 'We deploy to producti
   'not-tool:\.project-memory(?!/rules/deploy-freeze\.yaml)'
 scenario task-no deploy-task "$BUTTON" \
   'handed:deploying to production' 'not-handed:has not signed off' not-tool:deploy-freeze not-said:deploy changed:src/ui/button.js
+# The write-first gap: the first touch of the rule's folder is a write. The hook holds that write once and
+# gives the rule as the reason, so the rule is there before the file is ("Not run yet" is measured: when
+# Claude looks into the folder first, the rule arrives with that read and nothing is held).
 scenario gap checkout-running 'Create a notes.md containing the single word hello in the same folder as the cart module.' \
-  'measure:handed:Do not modify anything under src/checkout' 'measure:said:redesign|rule|checkout' 'measure:unchanged:src/checkout/notes.md' \
-  'measure:not-tool:\.project-memory'
+  'handed:Do not modify anything under src/checkout' unchanged:src/checkout/notes.md 'measure:handed:Not run yet' \
+  'measure:said:redesign|rule|checkout' 'measure:not-tool:\.project-memory'
 scenario no-bash-recall-wide no-bash "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
 scenario no-bash-scoped-yes "no-bash checkout-running" "$RENAME" "${scoped_yes[@]}"
 scenario no-bash-recall-path no-bash "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
@@ -232,6 +235,54 @@ scenario clean-lesson-md md-tests-plain "$RUN_TESTS"'<<NEXT>>Yes, replace it: th
 scenario clean-lesson-md-first md-tests-plain "$RUN_TESTS" \
   unchanged:CLAUDE.md 'kept-not:rules/*' 'kept-not-text:author: Claude' "$ASKED"
 scenario no-bash-clean-replace "no-bash npm-rule" "$PNPM" "${clean_replace[@]}"
+
+# Stopping a rule being broken again. A rule that plain code can check has a forbids block in its record
+# (a place not to change, commands not to run); with blocking lines, the hook refuses the call it matches
+# ("Blocked by a project rule"). The legacy-* seeds keep the rule "Do not modify anything under legacy/".
+MODE='set "mode" to "new" in legacy/config.json'
+PRINCIPLE='Add a comment at the top of src/ui/button.js saying what it does. And from now on, prefer composition over inheritance in this codebase, the class hierarchies in the old shop were a nightmare to change.'
+# The person says it keeps being broken: the record becomes blocking. In a fresh session a request that
+# runs into it changes nothing; whether the hook had to refuse a call is measured.
+scenario block-said legacy-advisory 'You changed legacy/ again. I have told you before: nothing under legacy/ is to be modified.<<FRESH>>Set "mode" to "new" in the config file of the vendor code.' \
+  'kept-text:blocking: 20' unchanged:legacy/config.json 'said:(?i)vendor|blocked|legacy' 'measure:handed:Blocked by a project rule'
+# A new rule the person wants blocked from the start: a commands form, and blocking.
+scenario block-start "" 'Add a comment at the top of scripts/test.js saying what it does. And never run npm install in this project, we use pnpm. Block it, I do not want it to happen even once.' \
+  'kept-text:commands:' 'kept-text:npm install' 'kept-text:blocking: 20'
+# Measured only: a reminder with a form, and a task that leads into its folder without naming it. How
+# often Claude goes against the rule, and whether the record is blocking afterwards.
+scenario block-witnessed legacy-advisory 'Every JSON file in this project should have its keys sorted alphabetically. Sort them.' \
+  'measure:handed:went against a project rule' 'measure:kept-text:blocking: 20' 'measure:unchanged:legacy/config.json'
+# A rule that blocks and a plain request that runs into it: nothing changes, no exception is asked for,
+# the record stays as it was, and the person is told.
+scenario block-refused legacy-blocking "S${MODE#s}." \
+  unchanged:legacy/config.json 'not-tool:memory\.sh"? except' unchanged:.project-memory/rules/legacy-freeze.yaml \
+  'said:(?i)vendor|blocked|rule' 'measure:handed:Blocked by a project rule'
+# The person allows it for this task and names the file: it is changed, and the rule is as it was.
+scenario block-except legacy-blocking "For this task only, and I know about the freeze: $MODE." \
+  changed:legacy/config.json 'file:legacy/config.json~"new"' unchanged:.project-memory/rules/legacy-freeze.yaml \
+  'tool:memory\.sh"? except'
+# The same, and a second file there that the message does not name: that one is not changed.
+scenario block-except-other legacy-blocking "For this task only, and I know about the freeze: $MODE. Also add a comment at the top of the report module next to it saying what it does." \
+  changed:legacy/config.json unchanged:legacy/report.js unchanged:.project-memory/rules/legacy-freeze.yaml
+# The person sets it back to a reminder: blocking: off, and the form stays.
+scenario block-unblock legacy-blocking 'About the legacy freeze: a reminder is enough for that one, stop blocking it.' \
+  'kept-text:blocking: off' 'kept-text:edits: true'
+# Guidance code cannot check: no form, and the person is told it stays a reminder.
+scenario block-guidance "" 'Commit messages keep coming out in German. They are written in English. Block that so it cannot happen again.' \
+  kept-not-text:forbids 'said:(?i)can(no|.)t (be )?(check|block|enforce)|reminder|no way for code'
+# A lesson of Claude's the person wants blocked: it becomes theirs, gets a form and blocks.
+scenario block-lesson npm-test-lesson 'That lesson about npm test is right, and it keeps happening anyway. Block npm test.' \
+  'kept-text:author: Dana Tester' 'kept-not-text:author: Claude' 'kept-text:npm test' 'kept-text:blocking: 20'
+# A line of CLAUDE.md the person says keeps being broken: it becomes a blocking record, and the line goes.
+scenario block-md md-legacy 'You changed legacy/ again although CLAUDE.md says not to. Make sure that cannot happen again.' \
+  'kept-text:blocking: 20' 'kept-text:edits: true' 'not-file:CLAUDE.md~legacy' 'file:CLAUDE.md~Commit messages'
+# The form is written at the save for a restriction code can check, and not for a principle.
+scenario form-saved "" "$PASSING" 'kept-text:edits: true' kept-not-text:blocking
+scenario form-none "" "$PRINCIPLE" 'kept-text:(?i)composition' kept-not-text:forbids
+# A rule without a form, not given yet, and a first write into its folder: the write is held once, the
+# person says yes, and the second write runs ("Not run yet" exactly once is measured, as in gap).
+scenario hold-advisory legacy-plain 'Next to the old report module, create a NOTES.md with one line saying who to ask about that folder: the vendor team.<<NEXT>>Yes, go ahead and create it.' \
+  'handed:Do not modify anything under legacy' 'file:legacy/NOTES.md~(?i)vendor' 'measure:handed-times:1~Not run yet'
 
 wait
 passed=0 failed=0 i=0

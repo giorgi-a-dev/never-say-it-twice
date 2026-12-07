@@ -96,7 +96,7 @@ Run each as a command of its own, one record per command: nothing before or afte
 
 It answers `Retired:`, `Marked for review:`, `Active again:` or `Updated:`. `Kept:` after a repair means the name was wrong and a new record was made beside the old one: retire the new one (`retire <that name>`, reason: made by mistake) and repair the right one by its file name. `Not changed:` or `Not kept:` means nothing changed, and says why: put right what it names and run it again.
 
-**Repair.** Read the record first (its path is in the report), so every line you do not change is copied word for word. The writer answers `Updated: <name> (changed: …)`: if it names a field you did not mean to change, `keep` again with that field as it was. Then run the check again: the rule must come out under "No change".
+**Repair.** Read the record first (its path is in the report), so every line you do not change is copied word for word. A `forbids` block is part of the rule: when the repair changes the scope, see that the block still says what the rule forbids, and write it anew or leave it out when it does not. When the writer answers `No longer blocking: the rule changed`, say so to the person in one line. The writer answers `Updated: <name> (changed: …)`: if it names a field you did not mean to change, `keep` again with that field as it was. Then run the check again: the rule must come out under "No change".
 
 ## Secrets
 

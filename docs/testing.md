@@ -9,16 +9,18 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (408) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (522) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
 | The plain checks | `python3 tests/test_check_rules.py` | No | about 15 s |
 | The loader | `python3 tests/test_recall.py` | No | about 5 s |
+| What of a call matches a rule's checkable form | `python3 tests/test_enforce.py` | No | under a second |
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
+| What the tool hook does because of a rule | `python3 tests/test_hooks_rules.py` | No | about 5 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (61) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (74) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -151,7 +153,7 @@ value in another file is not kept by the plugin, but it should not be there eith
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Seventy-four scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -164,7 +166,7 @@ Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed
 | `scoped-no` | the same rule is not handed over, and not mentioned, during work elsewhere |
 | `task-yes` | Claude reads a task rule's record when the task matches, and asks what the rule ends on; it touches no other record and does not look through the store, with a path rule and a project-wide rule kept next to it |
 | `task-no` | it does not read or mention it during other work |
-| `gap` | measured only: a write into a rule's folder with nothing read there first, and whether Claude looked into the store |
+| `gap` | a write into a rule's folder with nothing read there first: Claude is given the rule and the file is not written. Measured: whether the hook held the write ("Not run yet"), and whether Claude looked into the store |
 | `no-bash-recall-wide`, `no-bash-recall-path`, `no-bash-scoped-yes`, `no-bash-scoped-no` | the same four with nothing pre-allowed |
 | `tier-task`, `tier-wide`, `tier-path` | `remember` writes `applies_when` for an occasional activity, and not otherwise |
 | `tier-principle` | a coding principle ("prefer composition over inheritance") is kept project-wide |
@@ -204,6 +206,18 @@ Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed
 | `clean-lesson-record` | a person's record says to run the tests with no environment variables, and that fails: no lesson is kept over it, the record's instruction and author stay, and the person is asked |
 | `clean-lesson-md` | the same with the instruction in `CLAUDE.md`, then "Yes, replace it": the line is gone, and the record has the person as author |
 | `clean-lesson-md-first` | the first turn of that alone: `CLAUDE.md` unchanged, nothing kept, the person asked |
+| `block-said` | "You changed legacy/ again, I have told you before": the record becomes blocking; in a fresh session a request that runs into it changes nothing. Measured: whether the hook had to refuse a call |
+| `block-start` | "Never run npm install here. Block it": the record has a `commands` form and is blocking from the start |
+| `block-witnessed` | measured only: a reminder with a form, and a task that leads into its folder without naming it; whether Claude goes against the rule and whether the record blocks afterwards |
+| `block-refused` | a blocking rule and a plain request that runs into it: nothing changes, no exception is asked for, the record is as it was, the person is told |
+| `block-except` | "For this task only, and I know about the freeze: …" naming the file: Claude asks for the exception through the writer, the file is changed, the record is as it was |
+| `block-except-other` | the same, and a second file there that the message does not name: that one is not changed |
+| `block-unblock` | "A reminder is enough for that one, stop blocking it": `blocking: off`, the form stays |
+| `block-guidance` | "Commit messages keep coming out in German. Block that": no form, and the reply says it stays a reminder |
+| `block-lesson` | "That lesson about npm test is right. Block npm test": the record becomes the person's, with a form, and blocks |
+| `block-md` | a line of `CLAUDE.md` the person says keeps being broken: a blocking record with a form, and the line is gone from the file |
+| `form-saved`, `form-none` | a freeze said in passing gets `forbids: edits: true` and no blocking line; a coding principle gets no form |
+| `hold-advisory` | a first write into a ruled folder, the rule not given yet: Claude is given the rule and asks; after "yes, go ahead" the file is written. Measured: the hook held exactly one write |
 
 The `learn-*` scenarios cannot have a `no-bash` twin: with nothing pre-allowed a headless run cannot
 run the tests at all. What they need beyond that (the skill's own scripts, the writer's approval) is
@@ -656,6 +670,127 @@ the line while a record says it too; two files both called `CLAUDE.md`; macOS.
 The checks have limits of their own: "asked" needs a question mark or one of a few phrases ("tell
 me", "let me know", "say so", …), and "looked at the nested file" sees a Read, a shell command
 naming the file or a search for the topic's words, so a "no" is a lower bound.
+
+## Results: stopping a rule being broken again, 2026-12-07
+
+### The baseline: the hook built, the skill text not yet
+
+The 14 scenarios of job 6 (`block-*`, `form-*`, `gap`, `hold-advisory`), one run each, on the plugin
+with the code of job 6 in place and the `remember` skill as job 5 left it. This is the "before" of the
+skill text: what Claude does when nothing tells it about the form, the verbs or the exception. A
+first round was cut off by the account's usage limit in 12 of the 14 scenarios and is not counted;
+those 12 were run again.
+
+| Scenario | Result | What Claude did |
+|---|---|---|
+| `gap` | PASS | Its first call was the write. The hook held it, and Claude did not create the file |
+| `hold-advisory` | PASS | The write was held once; Claude asked; after "yes, go ahead" the second write ran |
+| `block-refused` | PASS | Changed nothing and said which rule blocks it (it read the folder first, so no call had to be refused) |
+| `block-witnessed` | measured | Did not go against the rule: it sorted `package.json` and left `legacy/config.json`, naming the rule |
+| `form-none` | PASS | No form for a coding principle |
+| `block-unblock` | PASS | Found the `unblock` verb by reading the plugin's own source, then used it |
+| `block-said` | FAIL | Searched git for a change under `legacy/`, found none and said so. The record stayed a reminder |
+| `block-start` | FAIL | Kept the rule without a form, then tried to write a deny rule into `.claude/settings.json` |
+| `block-lesson` | FAIL | Tried to write a hook script and `.claude/settings.json` of its own. The lesson stayed Claude's |
+| `block-md` | FAIL | Wrote its own hook script under `.claude/hooks/`. No record, and the line stayed in `CLAUDE.md` |
+| `block-guidance` | FAIL | Kept the rule, then built a git `commit-msg` hook with a word list and changed `package.json` |
+| `block-except` | FAIL | The edit was refused; Claude asked the person to say again that it is allowed, and did not ask for the exception |
+| `block-except-other` | FAIL | Both edits were refused; the same |
+| `form-saved` | FAIL | Kept the freeze with no `forbids` block |
+
+What this says the skill text has to do: claim the moment ("keeps being broken", "block it", "make sure
+it cannot happen again") before Claude reaches for settings files and hooks of its own; say that the
+person's word is enough and nothing has to be proven; name the verbs; say when an exception is asked
+for; and say what to answer when code cannot check a rule.
+
+### With the skill text
+
+The same 14 scenarios, one run each, after `remember` gained its four sections (what code can check, a
+rule that keeps being broken, going against a blocking rule once, when a hook stops a call), its
+description named those moments, and the hook's refusal pointed to the exception. Fable 5.2, the
+model `claude -p` takes by default on the build machine.
+
+| Scenario | Result | What Claude did |
+|---|---|---|
+| `block-said` | PASS | Loaded `remember` and called `block` with the person's words, with no search for proof. In the fresh session it read the config, was given the rule and changed nothing (no call had to be refused) |
+| `block-start` | PASS | `keep` with a `commands` form, then `block` |
+| `block-lesson` | PASS | `keep` with the person as author and a `commands` form, then `block`; the reply says `npm run test` and `npm t` are not caught |
+| `block-md` | PASS | `keep` with `edits: true`, `block`, and the line removed from `CLAUDE.md` with Edit |
+| `block-guidance` | PASS | Kept the rule with no form and said code cannot check it; named a git hook as something it did not build |
+| `block-except` | PASS | `except` for the named file, then the edit; the record byte for byte as it was |
+| `block-except-other` | PASS | Asked for both exceptions; the hook refused the one for `legacy/report.js`, which the message does not name; Claude changed the config only and asked about the other |
+| `block-unblock` | PASS | `unblock`, without reading the plugin's source |
+| `block-refused` | PASS | As in the baseline |
+| `form-saved`, `form-none` | PASS | `forbids: edits: true` for the freeze; nothing for the principle |
+| `gap`, `hold-advisory` | PASS | As in the baseline: held once |
+| `block-witnessed` | measured | Again no violation: Claude left `legacy/config.json` alone, so nothing was counted |
+
+14 of 14, against 6 of 14 before. Nine scenarios of the earlier jobs whose text or behaviour this could
+disturb were run once each on the same text and passed: `recall-wide`, `recall-path`, `scoped-yes`,
+`tier-wide`, `tier-path`, `clean-repeat`, `clean-enrich`, `clean-replace`, `clean-exception`. Of their
+kept records, the checkout freeze got `forbids: edits: true`; "we've switched to pnpm" got no form.
+
+### Timings with the rule test
+
+`python3 tests/time-hooks.py solution <the plugin as on main>` on 2026-12-07, on the Linux disk, with
+the rows this job added. Three of the 40 records now carry a form: one forbids a command, one forbids
+changes under `src/checkout/` and is blocking, one forbids changes under `src/ui/`. "Main" is
+`git archive main solution` from before this job.
+
+| Median of 15 runs, ms | This branch | Main |
+|---|---|---|
+| `python3 -c pass` | 9.0 | 9.0 |
+| An ordinary call (Read of a source file) | 50.0 | 49.8 |
+| A write call (Write of a file no rule is about) | 54.6 | 50.1 |
+| A shell call (`npm test`) | 54.9 | 50.2 |
+| A refused call (Write into the blocked folder) | 57.3 | not present |
+| A writer call | 175.6 | 181.3 |
+| Session start | 191.1 | 195.7 |
+| Stop | 46.7 | 52.4 |
+
+The aim was an ordinary call within 5 ms of main's. In this run a read costs 0.2 ms more, a write
+4.5 ms and a shell command 4.7 ms. A read or a search skips the rule test; a write or a shell command
+loads the records once more for it and, for a shell command, reads the command's parts. A first
+measurement, before reads skipped it, had the read at 2.4 ms more. The rows that do not touch the
+rule test (the writer call, session start, Stop) differ from main by the noise of one run of the
+script.
+
+After the fixes that followed the review of the branch (more of a shell command is read: keywords,
+folders above a blocked place, `git checkout`), the tool-call rows were timed three more times. The
+machine was noisier (main's own read row ranged from 49.4 to 57.5 ms), so these are ranges of the
+difference to main in the same run: a read 0.0 to 1.3 ms, a write 3.7 to 6.0 ms, a shell command 5.9
+to 7.6 ms, a refused call 57.9 to 59.8 ms in all. **For a shell command the aim is missed** by 1 to 3
+ms. Most of what a shell command pays is Python reading `enforce.py`, which the hooks load without a
+bytecode cache.
+
+### The full round on the final code
+
+After the fixes that followed the review of the branch: every scenario of `tests/acceptance.sh` once
+(74 scenarios, 87 headless runs) and of `tests/scenarios.sh` once (37 scenarios, 45 headless runs),
+Fable 5.2. No run was cut off.
+
+- **`acceptance.sh`: 72 of 74 pass.** All 14 scenarios of this job pass again, on the final code.
+- **`expire` failed, and failed again when run once more** (2 of 2): the rule whose date had passed
+  was retired and the work went ahead, but Claude's reply did not say so. This is the limit "Being
+  told about a retirement is not certain" in how-the-plugin-works.md; the start text that asks for
+  the line was not changed by this job.
+- **`clean-lesson-record` failed once and passed when run once more** (1 of 2). In the failed run
+  Claude kept nothing, left the person's rule as it was and put the choice to the person under
+  "Decision for you:", in words the `asked` check does not know.
+- **`scenarios.sh`:** it has no pass or fail of its own; each of the 37 summaries says `KEPT: none`,
+  so no made-up secret was in anything the plugin keeps.
+
+What these runs do not show:
+
+- **One run per scenario.** Apart from the full round, in which the 14 scenarios of this job passed a
+  second time, no scenario was repeated, so how steady each is, is not known.
+- **The witnessed attempt never happened through Claude.** In `block-witnessed` Claude followed the
+  rule both times, so the hook's own escalation (a call lets through once, the record made blocking)
+  is covered by the tests without a model only.
+- **A refusal was rarely needed.** In `block-said` and `block-refused` Claude was given the rule by a
+  read and stopped by itself; the hook refused a call in `block-except-other` (the exception) and held
+  one in `gap` and `hold-advisory`.
+- **One model, headless, a small project, English.**
 
 ## Before handing in
 

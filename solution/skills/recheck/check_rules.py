@@ -98,8 +98,11 @@ class Record:
         with open(path, encoding="utf-8", errors="replace", newline="") as handle:
             self.lines = handle.read().splitlines(keepends=True)
         self.fields, self.scope, self.expiration, self.related = {}, [], {}, []
+        # What code can check of the rule: whether no file in its scope may be changed, and the
+        # shell commands that may not be run. Whether it blocks is the top-level blocking line.
+        self.forbids = {"edits": False, "commands": []}
         self.status_at = None
-        block = inner = None  # the top-level key, and the key under expiration, whose lines we are in
+        block = inner = None  # the top-level key, and the key under expiration or forbids, whose lines we are in
         for number, raw in enumerate(self.lines):
             line = raw.rstrip("\r\n")
             text = line.strip()
@@ -110,6 +113,8 @@ class Record:
                     self.scope.append(scalar(text[1:]))
                 elif block == "expiration" and inner == "related_paths":
                     self.related.append(scalar(text[1:]))
+                elif block == "forbids" and inner == "commands" and scalar(text[1:]):
+                    self.forbids["commands"].append(scalar(text[1:]))
                 continue
             found = KEY.match(text)
             if not found:
@@ -129,6 +134,12 @@ class Record:
                     self.related = entries(value)
                 else:
                     self.expiration[key] = scalar(value)
+            elif block == "forbids":
+                inner = key
+                if key == "edits":
+                    self.forbids["edits"] = scalar(value).casefold() == "true"
+                elif key == "commands":
+                    self.forbids["commands"] = entries(value)
 
     @property
     def id(self):

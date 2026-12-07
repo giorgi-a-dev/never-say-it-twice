@@ -48,6 +48,8 @@ edit one by hand (see [Changing a record](#changing-a-record)).
 | `created` | The day it was recorded |
 | `status` | `active`, `needs-review` or `retired` |
 | `expiration` | How the rule ends. See below |
+| `forbids` | Optional, after `expiration`. What plain code can check of the rule: a place that must not be changed, or commands that must not be run. See [What code checks](#what-code-checks-forbids) |
+| `blocking`, `blocking_reason` | Optional, right after `forbids`. Whether a call that `forbids` matches is refused, since when and why. Without them the rule is a reminder |
 
 `scope` and `applies_when` together decide when Claude is given the rule:
 
@@ -62,6 +64,64 @@ the database). A rule everyday work runs into (which package manager, how the te
 commit messages are written, a coding principle such as "follow the SOLID principles" or "prefer
 composition over inheritance") stays project-wide. In doubt, leave the line out: a rule wrongly made a
 task rule can be missed, one wrongly made project-wide costs a line.
+
+## What code checks: `forbids`
+
+Most rules are guidance that only Claude can judge ("commit messages in English", "prefer composition
+over inheritance"). Some are restrictions that plain code can test against a call Claude is about to
+make. Such a rule carries that test in its record:
+
+```yaml
+scope:
+  - legacy/
+...
+forbids:
+  edits: true
+```
+
+```yaml
+forbids:
+  commands:
+    - npm install
+    - git push --force
+```
+
+| Line | Means |
+|---|---|
+| `edits: true` | No file inside the rule's `scope` may be changed. It needs a scope; without one the line does nothing |
+| `commands:` | Shell commands that may not be run, each written as the command's first words, with an option after them when the option is what is forbidden |
+
+A lesson of Claude's own (`author: Claude`) has no form, whatever its record says: only a rule a
+person stated can block. A `forbids` block that cannot be read (no lines under it, a value that is
+no list) is passed over, and the rest of the record is used as before.
+
+When Claude is given the rule, the line with who, when and the ending also says what code checks,
+and whether the rule blocks:
+
+```
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-12-07. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-07: Dana Tester said it keeps being broken.)
+```
+
+`blocking:` holds the day the rule became blocking, or `off` when a person set it back to a reminder
+for good. A value written by hand that is neither `off` nor empty blocks.
+
+| The record has | The rule is |
+|---|---|
+| a `forbids` block and no `blocking` line | a reminder that code can check |
+| `blocking: <day>` and `blocking_reason:` | blocking |
+| `blocking: off` and `blocking_reason:` | a reminder for good, on a person's word |
+
+```yaml
+forbids:
+  edits: true
+blocking: 2026-12-07
+blocking_reason: Dana Tester said it keeps being broken.
+```
+
+The two lines are written only by the writer's `block` and `unblock` (see
+[Changing a record](#changing-a-record)). They are not part of the rule itself: a change of
+`forbids` or of the blocking lines alone files nothing in `retired/`.
 
 ## The three states
 
@@ -211,6 +271,9 @@ day.
   | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
   | `review <name>` | the reason | `status: needs-review` with the reason |
   | `activate <name>` | nothing | `status: active`, the review reason removed |
+  | `block <name>` | the reason | `blocking: <today>` and `blocking_reason:`, right after the `forbids` block. Refused for a record with no `forbids` block, and for a lesson of Claude's own. Answers `Blocking: <name>.` |
+  | `unblock <name>` | the reason | `blocking: off` and `blocking_reason:`. Answers `No longer blocking: <name>. It stays a reminder until the person says otherwise.` |
+  | `except <name>` | a path, or one of the record's forbidden commands | Changes nothing in the store. It says what was excepted: `Excepted for this session: <path> (<name>). The rule is unchanged.`, or `Excepted for this turn: <command> (<name>). …` |
 
   `keep` also checks the form: an `instruction`, a `status` of `active` or `needs-review` (a rule
   is ended with `retire`), an `expiration` of a known type with its fields, no key written twice, and for a new
@@ -218,6 +281,23 @@ day.
   be given after the name; without it the writer finds the project from the folder it runs in.
   Claude's own Write or Edit of a file in `.project-memory/`, and a shell command that changes it, are
   refused.
+
+  `keep` and `replace` also check a `forbids` block: `edits` only as `true` and only with a scope;
+  `commands` a list of 1 to 20 entries, each at most 200 characters and starting with a word, not an
+  option; no other key; and none on a lesson (`author: Claude`). `blocking` lines in the text are
+  refused ("the blocking lines are written by block and unblock, not by keep"), unless they are
+  exactly the ones the record already has, as when a record is sent back the way it was listed.
+
+  On a `keep` of a record that has `blocking` lines:
+
+  | The new text | The writer |
+  |---|---|
+  | Leaves instruction, scope and `applies_when` as they were, and has a `forbids` block | Keeps the two lines: a corrected `forbids` or a fuller reason leaves the rule as blocking as it was |
+  | Leaves them as they were, has no `forbids` block, and the rule blocks | Refuses: "`<name>` is blocking and the record sent has no forbids. Send it with its forbids block; to stop blocking use unblock." |
+  | Leaves them as they were, has no `forbids` block, and the rule is `blocking: off` | Saves it without the form and without the two lines |
+  | Changes one of them | Drops the two lines: a revised rule starts as a reminder. When it blocked, the answer ends "No longer blocking: the rule changed." |
+
+  A record kept by `replace` under another name starts as a reminder.
 
   After the form, `keep` and `replace` refuse three more things. The refusal names only records,
   fields and numbers, and nothing is written.

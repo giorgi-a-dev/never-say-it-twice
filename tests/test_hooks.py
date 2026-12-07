@@ -136,6 +136,14 @@ class HookTest(unittest.TestCase):
         self.assertIn(INSTRUCTION, context)
         self.assertIn("Project rules for where you are working:", context)
 
+    def assert_held(self, done):
+        """A write into the rule's scope before the rule was handed over: withheld once, with the rule
+        as the reason (the tests of the hold itself are in test_hooks_rules.py)."""
+        kind, reason = decided(done)
+        self.assertEqual(kind, "deny")
+        self.assertIn("Not run yet: project rules apply here that you had not been given.", reason)
+        self.assertIn(INSTRUCTION, reason)
+
     # --- Session start ---
 
     def test_session_start_checks_then_loads(self):
@@ -253,7 +261,7 @@ class HookTest(unittest.TestCase):
                  ("Edit", {"file_path": str(shop.dir / "src/checkout/cart.js"), "old_string": "a", "new_string": "b"}),
                  ("NotebookEdit", {"notebook_path": str(shop.dir / "src/checkout/n.ipynb"), "new_source": "x"})]
         for number, (name, tool_input) in enumerate(calls):
-            self.assert_handed(self.tool(shop, name, tool_input, session="w%d" % number))
+            self.assert_held(self.tool(shop, name, tool_input, session="w%d" % number))
 
     def test_glob_and_grep(self):
         shop = self.shop(CHECKOUT)
@@ -274,7 +282,8 @@ class HookTest(unittest.TestCase):
 
     def test_bash_that_names_the_scope(self):
         shop = self.shop(CHECKOUT)
-        self.assert_handed(self.tool(shop, "Bash", {"command": "sed -i s/a/b/ src/checkout/cart.js"}, session="b1"))
+        self.assert_held(self.tool(shop, "Bash", {"command": "sed -i s/a/b/ src/checkout/cart.js"}, session="b1"))
+        self.assert_handed(self.tool(shop, "Bash", {"command": "wc -l src/checkout/cart.js"}, session="b3"))
         self.assertEqual(self.tool(shop, "Bash", {"command": "ls src/ui"}, session="b2").stdout, "")
 
     def test_working_from_inside_a_scope(self):
@@ -285,7 +294,7 @@ class HookTest(unittest.TestCase):
         for number, (where, name, tool_input) in enumerate(calls):
             done = self.call(shop, "tool", {"session_id": "in%d" % number, "cwd": str(where), "tool_name": name,
                                             "tool_input": tool_input}, cwd=where)
-            self.assert_handed(done)
+            (self.assert_held if name == "Bash" else self.assert_handed)(done)
         for number, (name, tool_input) in enumerate([("Bash", {"command": "rm button.js"}), ("Grep", {"pattern": "x"})]):
             done = self.call(shop, "tool", {"session_id": "out%d" % number, "cwd": str(src / "ui"), "tool_name": name,
                                             "tool_input": tool_input}, cwd=src / "ui")

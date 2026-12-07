@@ -14,6 +14,10 @@ of 15 runs, in milliseconds, of:
 
   python3 alone      `python3 -c pass`, the floor every hook stands on
   ordinary call      PreToolUse for a Read of a source file no rule is about
+  write call         PreToolUse for a Write of that file: the rules that code can check are tested
+                     against it, and none matches
+  shell call         PreToolUse for the shell command `npm test`, which no rule forbids
+  refused call       PreToolUse for a Write into src/checkout/, which a blocking rule forbids
   writer call        PreToolUse for a Bash call of the remember skill's writer, with the transcript:
                      the hook's judgment of the writer's call (the check that runs before every
                      save), not memory.sh itself, which this script never runs
@@ -24,7 +28,8 @@ A row the plugin has no hook for (no Stop event, no Read in the tool matcher, no
 says "not present". Each row runs once first, not counted, and that run is checked, since run.sh
 always exits 0 and a hook that crashed would otherwise be timed as a fast result: for every row,
 exit code 0 and nothing on standard error (a crash's traceback ends up there); for the writer call
-an answer holding "permissionDecision": "allow"; for the ordinary call no "permissionDecision";
+an answer holding "permissionDecision": "allow"; for the ordinary, the write and the shell call no
+"permissionDecision"; for the refused call an answer holding "Blocked by a project rule";
 for session start an answer holding the instruction of one of the 40 records (RULE_SHOWN); for
 Stop, which says nothing on a clean store, no "decision". A row whose first run fails its check
 is not timed: it says "FAILED: <why>", and the script exits 1 at the end. A crash that hook.py
@@ -55,7 +60,9 @@ ORDINARY = ("The test passed, so the author of the authorization module used a k
 
 def record(number):
     """One of the 40 records: project-wide, about a folder, ending on a date far ahead, on a branch
-    not merged, or on a person's word. None of them is out of date, so the store does not change."""
+    not merged, or on a person's word. None of them is out of date, so the store does not change.
+    Three carry a form code can check: record 0 forbids a command nobody runs here, record 1 forbids
+    changes under src/checkout/ and is blocking, record 2 forbids changes under src/ui/."""
     kind = number % 4
     scope = ("[]", "\n  - src/checkout/", "\n  - src/ui/", "\n  - scripts/")[number % 4]
     expiration = (
@@ -67,7 +74,12 @@ def record(number):
     return ("id: rule-%02d\ninstruction: Keep rule number %d in mind when working here.\n"
             "reason: It was agreed in the planning meeting number %d.\nscope: %s\n"
             "author: Dana Tester\ncreated: 2026-11-%02d\nstatus: active\nexpiration:\n%s"
-            % (number, number, number, scope, number % 28 + 1, expiration))
+            % (number, number, number, scope, number % 28 + 1, expiration)) + FORMS.get(number, "")
+
+
+FORMS = {0: "forbids:\n  commands:\n    - make deploy\n",
+         1: "forbids:\n  edits: true\nblocking: 2026-12-01\nblocking_reason: Dana Tester said it keeps being broken.\n",
+         2: "forbids:\n  edits: true\n"}
 
 
 def make_project(folder):
@@ -120,6 +132,9 @@ def present(plugin):
     matchers = " ".join(group.get("matcher", "") for group in hooks.get("PreToolUse", []))
     return {
         "ordinary call": "Read" in matchers.split("|"),
+        "write call": "Write" in matchers.split("|"),
+        "shell call": "Bash" in matchers.split("|"),
+        "refused call": "Write" in matchers.split("|") and (plugin / "scripts" / "enforce.py").is_file(),
         "writer call": "PreToolUse" in hooks and (plugin / "skills" / "remember" / "memory.sh").is_file(),
         "session start": "SessionStart" in hooks,
         "stop": "Stop" in hooks,
@@ -140,6 +155,13 @@ def event_input(row, plugin, project, transcript):
     if row == "ordinary call":
         tool = {"tool_name": "Read", "tool_input": {"file_path": str(project / "src" / "payments" / "legacy_api.js")}}
         return "tool", dict(common, hook_event_name="PreToolUse", **tool)
+    if row in ("write call", "refused call"):
+        place = ("src", "payments", "legacy_api.js") if row == "write call" else ("src", "checkout", "cart.js")
+        tool = {"tool_name": "Write", "tool_input": {"file_path": str(project.joinpath(*place)), "content": "x\n"}}
+        return "tool", dict(common, hook_event_name="PreToolUse", prompt_id="turn-1", **tool)
+    if row == "shell call":
+        tool = {"tool_name": "Bash", "tool_input": {"command": "npm test"}}
+        return "tool", dict(common, hook_event_name="PreToolUse", prompt_id="turn-1", **tool)
     if row == "writer call":
         tool = {"tool_name": "Bash", "tool_input": {"command": writer_command(plugin, project)}}
         return "tool", dict(common, hook_event_name="PreToolUse", **tool)
@@ -173,8 +195,10 @@ def warm_up(row, command, data, env, cwd):
         return "Stop gave a decision on a clean store: %s" % done.stdout.strip()[:200]
     if row == "writer call" and '"permissionDecision": "allow"' not in done.stdout:
         return "the writer's call was not allowed: %s" % (done.stdout.strip()[:200] or "no answer")
-    if row == "ordinary call" and "permissionDecision" in done.stdout:
-        return "the ordinary call got a decision: %s" % done.stdout.strip()[:200]
+    if row in ("ordinary call", "write call", "shell call") and "permissionDecision" in done.stdout:
+        return "the %s got a decision: %s" % (row, done.stdout.strip()[:200])
+    if row == "refused call" and "Blocked by a project rule" not in done.stdout:
+        return "the call into the blocked folder was not refused: %s" % (done.stdout.strip()[:200] or "no answer")
     return ""
 
 
@@ -206,7 +230,7 @@ def main(argv):
         floor = [timed(["python3", "-c", "pass"], "", base, str(project)) for _ in range(RUNS + 1)][1:]
         print("%-15s %s" % ("python3 alone", "  ".join("%14.1f" % statistics.median(floor) for _ in plugins)))
         failed = False
-        for row in ("ordinary call", "writer call", "session start", "stop"):
+        for row in ("ordinary call", "write call", "shell call", "refused call", "writer call", "session start", "stop"):
             times, why = {}, {}
             for index, plugin in enumerate(plugins):
                 if not present(plugin)[row]:

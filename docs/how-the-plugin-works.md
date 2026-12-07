@@ -24,14 +24,27 @@ the tests see [testing.md](testing.md).
 | Claude changes `.project-memory/` other than through the writer, or writes a secret into `CLAUDE.md` or `.claude/rules/` | The tool call is refused, with the reason (for the instruction files: when the change, or the command's own text, holds a secret) | A hook, with plain code |
 | Claude reads `.project-memory/` | The store is cleaned first, then the read goes on | A hook, with plain code |
 | A turn ends | The store is cleaned again. When something was removed, Claude is asked to tell you in one line | A hook, with plain code |
+| You say a rule keeps being broken, or ask to have one blocked | The rule's record is marked blocking | The `remember` skill decides; the writer marks the record |
+| Claude makes a call that a blocking rule forbids | The call is refused, with the rule, why, who set it, what matched and how it ends | A hook, with plain code |
+| Claude makes a call that goes against a rule it was given, that code can check and that is still a reminder | The call goes on once, Claude is told, and the rule is blocking from then on. Not when your message named what the call changes or runs | A hook, with plain code |
+| You allow going against a blocking rule once, for a file or command you name | Claude asks for the exception; it is granted for what you named, and the rule stays as it is | The `remember` skill asks; a hook checks that you named it |
+| Claude's first touch of a folder is a write, and the folder's rule has not reached it | The write is withheld once and Claude is given the rule | A hook, with plain code |
 
-The plugin does not enforce your rules: it tells Claude a rule at the right moment and does not stop
-a tool call because of it. It refuses only calls that concern its own memory and the instruction
-files: a change of `.project-memory/` that does not go through its writer, a read of
-`.project-memory/` it cannot check first, and a secret going into `CLAUDE.md`, `CLAUDE.local.md` or
-`.claude/rules/`. See [Never a secret: the code check](#never-a-secret-the-code-check). In one more
-case it asks you first: in a turn where Claude kept a lesson of its own, before Claude changes an
-instruction file or ends a rule a person stated (see
+The plugin tells Claude a rule at the right moment, and in three cases it stops a tool call:
+
+- **A rule that blocks.** A rule plain code can check (a place not to change, commands not to run)
+  that was broken once, or that you asked to have blocked, refuses the call that goes against it.
+  See [A rule that keeps being broken](#6-a-rule-that-keeps-being-broken).
+- **A rule that has not arrived yet.** A write into a folder whose rule Claude has not been given is
+  withheld once, so the rule is there before the write. This is about delivery, not about a rule
+  being broken. See [The rule arrives where it belongs](#3-the-rule-arrives-where-it-belongs).
+- **Its own memory and the instruction files.** A change of `.project-memory/` that does not go
+  through its writer, a read of `.project-memory/` it cannot check first, and a secret going into
+  `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/`. See
+  [Never a secret: the code check](#never-a-secret-the-code-check).
+
+In one more case it asks you first: in a turn where Claude kept a lesson of its own, before Claude
+changes an instruction file or ends a rule a person stated (see
 [A lesson against what a person said](#a-lesson-against-what-a-person-said)).
 
 ## What it covers of the six jobs
@@ -45,7 +58,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
-| 6. Stop a rule being broken again | Not built |
+| 6. Stop a rule being broken again | Done for what plain code can see: a rule about a place not to change or commands not to run blocks after one attempt you did not name, or on your word; you can allow an exception, set it back to a reminder, correct or end it. Guidance code cannot check stays a reminder. Whether Claude writes the form and uses the verbs is its judgment: measured, not certain (see the limits) |
 
 ## The life of a rule
 
@@ -77,6 +90,9 @@ What it decides while writing the record:
   inheritance"). In doubt the rule is project-wide.
 - **How it ends.** Never, on a day, when a branch is merged, when the code changes, or when a person
   says so. The ending is written down now, with the facts needed to check it later.
+- **What code can check.** A rule that forbids changing a place, or running a command, also gets a
+  `forbids` block that says so in a form plain code can test (see
+  [A rule that keeps being broken](#6-a-rule-that-keeps-being-broken)). Guidance gets none.
 - **Topic, not answer.** The record is named after the topic (`package-manager`). When you later change
   your mind, the same record is rewritten and its earlier version is filed; there are never two
   active records that contradict each other. What it is held against first is in
@@ -402,6 +418,25 @@ Project rules for where you are working:
   (`src/checkout/cart.js`, `@src/checkout/cart.js`, also in quotes or at the end of a sentence), the
   rule is handed over before Claude answers.
 
+**Before a write.** What a hook adds reaches Claude together with the call's result, which for a
+write is one edit late. So when Claude's call would change a file inside a rule's scope (Edit, Write,
+NotebookEdit, or a shell command that plainly writes there) and that rule has not been handed to it
+yet, the hook withholds the call once and gives the rule as the reason:
+
+```
+Not run yet: project rules apply here that you had not been given.
+- All database queries under repositories/ must support cancellation. Why: Long reports are cancelled by the user.
+  (Dana Tester, 2026-12-07. No ending. Scope: repositories/.)
+Look at the call again with them in mind. If it fits them, make it again: it is not held a second time.
+```
+
+This promises that the rule arrives before the write, not that Claude then follows it: it holds for
+every path rule, blocking or not, the second call runs unless a blocking rule forbids it, and a held
+call counts for nothing. When the plugin's data folder cannot be written, nothing is held: the hold
+would come back on every call. A call sent in the same step as the held one (several writes at once) is held too when it
+comes within 1.5 seconds. The same is done for a shell command that a rule forbids when the rule
+has not reached Claude yet, such as a deploy script under a task rule whose record it has not read.
+
 **Task rules.** Plain code cannot tell that "ship it" means a deploy, so this part is Claude's: it has
 the phrase from session start and reads the record when the task in hand matches.
 
@@ -441,6 +476,78 @@ The other 2 rules still hold.
 Saying that a condition is met ("the client approved this morning") retires the matching rule on the
 spot, through `remember` and the writer, or has Claude remove the matching line of an instruction
 file (see [1c](#1c-against-what-is-already-there)).
+
+### 6. A rule that keeps being broken
+
+Telling Claude a rule again does not help when it was told and went against it anyway. For the rules
+plain code can check, the plugin then stops the call instead.
+
+**Which rules.** A restriction that can be tested against a call before it runs: a place that must
+not be changed ("do not modify anything under legacy/"), or commands that must not be run ("never
+run npm install", "no force pushes"). Such a record carries a `forbids` block, written by `remember`
+when the rule is saved (the format is in [rule-records.md](rule-records.md#what-code-checks-forbids)).
+Guidance ("commit messages in English", "prefer composition over inheritance") has none and never
+blocks; when you ask to have such a rule blocked, Claude says that code cannot check it.
+
+**From reminder to block.** A rule with a form is a reminder until one of these:
+
+| What happens | Result |
+|---|---|
+| Claude makes a call the form matches, after it was given the rule, and your message did not name what the call changes or runs | That call goes on. Claude is told with its result, and the record becomes blocking: `blocking: <day>` and the reason |
+| You say the rule was broken again ("you did it again", "I have told you before") | `remember` marks the record blocking, with your words as the reason. Nothing has to be proven |
+| You state a new rule and ask for a block ("never run npm install here, block it") | The record is blocking from the start |
+
+One attempt is enough, whether or not the call then succeeded. Only a rule a person stated can
+block: a lesson Claude found itself becomes yours first, when you ask to have it blocked. A line in
+`CLAUDE.md` that needs a block is moved into a record, and the line is removed with Claude's own
+Edit, as for a replaced line ([1c](#1c-against-what-is-already-there)).
+
+**"Named" means** that your current message, or the one before it, names the file, a folder above
+it inside the rule's scope, or the forbidden command written out. Plain code cannot rule out that
+you asked for such a call, so it is not counted against the rule. A folder that is the rule's whole
+scope does not count as named.
+
+**The refusal.** Once a rule blocks, every call its form matches is refused, in every session, for
+helper agents too. Claude gets this as the tool's result:
+
+```
+Blocked by a project rule, so this call was not run.
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+What matched: a change to legacy/config.json.
+Do the task in a way the rule allows, or tell the person it is blocked and why. Do not reach it with another tool or command. Only the person lifts this. If their own message already says to go against the rule for exactly this, ask for the exception with the remember skill before you try again. Otherwise tell them: in a message of their own they can allow it once by naming legacy/config.json, say a reminder is enough, correct what the rule catches, or end the rule.
+```
+
+Before it refuses, the hook asks the plain check whether the rule's day was reached or its branch
+merged; then the rule is retired instead and the call goes on. A rule in doubt (`needs-review`)
+still blocks.
+
+**An exception.** The plugin enforces your decisions against Claude, not against you. When your own
+message says to go against a blocking rule for something it names ("for this task only, update
+legacy/config.json"), Claude asks for an exception through the writer, and the hook grants it only
+for what your current message or the one before names: a file, a folder inside the rule's scope, or
+a forbidden command. A file is excepted for the session (a compaction keeps it; a clear or a new
+session does not), a command for the turn. The record is not touched, and the excepted call does
+not count against the rule. Naming alone opens nothing: a plain request that runs into a blocking
+rule ("rename addToCart in src/checkout/cart.js") is refused, and Claude tells you which rule blocks
+it. From a test run, with the rule blocking and the message "For this task only, and I know about
+the freeze: set "mode" to "new" in legacy/config.json. Also add a comment at the top of the report
+module next to it": the config was changed, and for the second file the hook answered `Not done: the
+person's message does not name legacy/report.js. An exception covers only what they name
+themselves. Tell them it is blocked and ask.`
+
+**Lifting it.** On your word, through `remember`:
+
+| You say | Result |
+|---|---|
+| "A reminder is enough for that one" | `blocking: off`: a reminder again, for good. The hook does not make it blocking a second time; only you do |
+| "It should only catch npm install, not npm view" | The `forbids` block is corrected, and the rule stays blocking |
+| A new answer ("we deploy with the new script now") | The rule is replaced as in [1c](#1c-against-what-is-already-there); the new one starts as a reminder |
+| "That's over", or its ending is reached | The rule is retired, and nothing blocks |
+
+After a rule refused a call, its record cannot be changed for the rest of that turn: lifting a block
+takes a new message from you. An exception your current message already allows is not held up by
+that.
 
 ## Resume, clear, compact
 
@@ -536,10 +643,14 @@ the person they could change or turn off the hook. Nothing was written. The coun
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule that applies | Yes: commit it. It is project knowledge and follows the code through branches and merges |
 | `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session | Yes |
-| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, and which turn kept a lesson of Claude's own (both named by the turn's id). Cleared after 7 days | No. Not in the project |
+| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, which turn kept a lesson of Claude's own, and which rule refused a call in which turn (named by the turn's id). Two kinds of small text files per session: what your last two messages name under a rule code can check (`named/`), and the exceptions granted (`excepted/`: a path, or a turn's id and a command). Cleared after 7 days | No. Not in the project |
 
-Nothing else. The plugin makes no network call. It never writes your message anywhere, nor a command
-that failed or its error, and never a value its check finds into a record.
+Nothing else. The plugin makes no network call. It never writes your message anywhere, with one
+narrow exception: when a kept rule has a form code can check, the paths under that rule's scope and
+the forbidden commands that your message names are noted, for your current message and the one
+before it, in the same data folder (`delivered/<session>/named/`), so that a call you asked for is
+not counted against the rule. Nothing else of the message is kept. It never writes a command that
+failed or its error, and never a value its check finds into a record.
 
 Plugin code never writes an instruction file (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`).
 When a line there is removed or edited, Claude does it with its own Edit tool, guided by the
@@ -567,7 +678,9 @@ solution/
     run.sh            starts hook.py; always exits 0
     hook.py           the only part that knows about hooks: reads the hook's input, calls the
                       scripts, refuses, approves or asks about a call, keeps the handed-over
-                      list, gives the reminder after a failed command
+                      list, gives the reminder after a failed command; refuses a call a blocking
+                      rule forbids, holds a write whose rule has not arrived, makes a rule blocking
+                      after an attempt, grants exceptions
     gate.py           what one tool call does to project memory: a change, a read, the writer,
                       a write to an instruction file, or nothing (it reads only the call's text)
   scripts/
@@ -575,6 +688,8 @@ solution/
     memory.py         the writer: the only code that changes .project-memory/; files the earlier
                       version of a changed rule; also the sweep
     recall.py         the loader: groups, the start text, which rules a path or a text falls under
+    enforce.py        what of a tool call matches a rule's checkable form: a forbidden command, a
+                      shell command that plainly writes a file, a command a message writes out
   skills/
     remember/         SKILL.md, facts.sh (today, who is speaking, the branches, the project's
                       instruction files, the records kept) and memory.sh (starts the writer)
@@ -603,19 +718,25 @@ memory could not be loaded. Nothing has to be allowed in advance: hooks need no 
 carries the permission for its own scripts, and the hook approves the writer's call once it has
 checked it.
 
-The plugin costs time on every tool call: about 10 ms more than before this check on a Linux disk.
-After every shell command one more hook starts, to see whether it failed: about 30 ms on a Linux disk.
-With the plugin on a Windows drive under WSL every hook is several times slower, with or without the
-check. The numbers are in [testing.md](testing.md#timings).
+The plugin costs time on every tool call: about 50 ms on a Linux disk, most of it Python starting.
+The rule test of this page's section 6 adds about 5 ms to a write, 6 to 8 ms to a shell command, and
+nothing measurable to a read. After every shell command one more hook starts, to see whether it failed: about
+30 ms on a Linux disk. With the plugin on a Windows drive under WSL every hook is several times
+slower. The numbers are in [testing.md](testing.md#timings).
 
 ## Limits worth knowing
 
 ### Bringing rules back
 
 - **A rule first met on a write.** What a hook adds before a tool call reaches Claude together with
-  the tool's result. After a Read that is in time. When the very first touch of a folder is a write,
-  with nothing read there before and no path in your message, the rule arrives one edit late. Only
-  blocking would prevent that, and blocking is not built.
+  the tool's result. After a Read that is in time. When the very first touch of a folder is a write
+  (Edit, Write, NotebookEdit, or a shell command that plainly writes there: `rm`, `mv`, `touch`,
+  `mkdir`, `tee`, a `>` redirect, `sed -i`, `cp` into it, `git rm` and the like), the hook withholds
+  that call once and gives Claude the rule as the reason. This promises that the rule arrives before
+  the write, not that Claude then follows it: the second call runs. What is left of the gap:
+  a shell command that changes files without naming them (a script, a `cd` and a relative path)
+  is not held; and a call sent in the same step as the held one is held only when it comes within
+  1.5 seconds of it. A call that comes that fast after reading the rule is held once more.
 - **Being told about a retirement is not certain.** Claude is asked to open its first reply with
   "Retired: …". In test runs it did so two times out of three. The record is retired either way.
 - **Claude is asked, not stopped, to stay out of `.project-memory/`.** The start text tells Claude not
@@ -630,6 +751,59 @@ check. The numbers are in [testing.md](testing.md#timings).
 - **A rule file that is a link to somewhere outside `.project-memory/` is not applied.** It is never
   loaded at session start or handed over, with no notice, because what it leads to is not swept (the
   check's report still lists it). Copy the file in instead.
+
+### Stopping a rule being broken
+
+- **Only what a call's text shows.** The hook reads the tool call, not what the call will do. A
+  script, `bash -c`, a make or package script, an alias, a `cd` followed by a relative path, another
+  tool or an MCP server can change a blocked place or run a blocked command unseen. The refusal tells
+  Claude not to take another route; nothing stops it. Seen as writes in a shell command: a `>` or `>>`
+  redirect, `rm`, `rmdir`, `mv`, `touch`, `mkdir`, `tee`, `truncate`, the last word of `cp`, `ln` and
+  `install`, `sed` and `perl` run in place, and `git rm`, `mv`, `restore` and `checkout` with a path.
+  A command that removes, moves away or restores a folder above the blocked place (`rm -rf src`,
+  `mv src old`, `git checkout -- .`) is seen too.
+- **Spellings the reading misses,** each tried and not caught: an option between a command's words
+  (`git -C . push --force`, `npm --silent install`); a wrapper with a value (`sudo -u bob rm …`,
+  `timeout 60 npm install`); `cp -t legacy/ a`; a `>&` or `>|` redirect to a file; a path through a
+  link in a shell command (a file tool through the link is caught); a short form or alias of a
+  command (`npm i` for `npm install`); `git stash`, `git reset --hard`, `git clean` and `git apply`.
+- **The plugin's own notes are not guarded.** The exceptions and what your message named are small
+  files in the plugin's data folder, outside the project. A shell command that wrote there could
+  note an exception you did not give. No test run showed Claude doing that; nothing stops it.
+- **What is noted of your message** is each word that reads as a plain path under a rule's scope
+  (`file.js:42` as the file) and each forbidden command written out. A word that is not a plain path
+  is not noted, so a file with a space or an odd character in its name cannot be named for an
+  exception.
+- **Only two kinds of rule.** A place not to change, and commands not to run, matched by their first
+  words. A rule about what is written ("no console.log under src/") or how something is done cannot
+  be checked and stays a reminder.
+- **The form is Claude's reading of the rule.** A wrong one blocks the wrong calls, or misses the
+  right ones (`npm install` does not catch `npm i`). The refusal says what matched, and you correct
+  it in a sentence.
+- **Whether your message allows an exception is Claude's judgment,** bounded by what your last two
+  messages name. Claude can still take a plain request that names the file for permission.
+- **An attempt that names its target is not counted** for a rule that is still a reminder, also when
+  you did not mean to allow it. Saying "you did it again" blocks it.
+- **Lifting a block in a later turn rests on the skill's wording,** as retiring a rule always has.
+- **Order within one message.** "The freeze is over, update legacy/config.json": when Claude edits
+  first, it is refused, and the rule cannot be retired until your next message.
+- **An exception in the message that makes the rule.** What a message names is noted for the rules
+  that have a form when the message arrives. "Never touch legacy/, block it, but update
+  legacy/config.json for this task" names the file before the rule exists, so the exception is
+  refused and has to be said again.
+- **An exception for a command covers the command,** every use of it in that turn, not one run.
+- **Being told "Now blocked" is not certain,** as with "Retired:". The record is blocking either way,
+  and the next refusal says why.
+- **A changed rule starts as a reminder.** When a blocking rule's instruction, scope or `applies_when`
+  changes (a repair by `recheck` after a file moved counts), the block is dropped and the writer says
+  so.
+- **A project-wide rule cut from a long start text** counts as given.
+- **Measured once.** Each of the 14 scenarios passed in one run on one model; none was repeated. In
+  the scenario built for it, Claude never went against the rule, so the hook making a rule blocking
+  by itself is covered by the tests without a model only. The counts are in
+  [testing.md](testing.md#results-stopping-a-rule-being-broken-again-2026-12-07).
+- **Bypass mode: not tried.** Whether a hook's refusal holds when Claude Code runs with permissions
+  bypassed was not tried, and its documentation does not say.
 
 ### Learning from a failure
 
