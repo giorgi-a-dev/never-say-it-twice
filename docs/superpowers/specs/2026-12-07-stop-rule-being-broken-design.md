@@ -483,6 +483,79 @@ The exact wording of the skill text and of the hook's messages after measuring; 
 writing shell commands and wrappers; the names of the marker folders; how `check_rules` is asked
 about one rule; the number for the hold's window, if measuring moves it.
 
+## Built, and where it differs (2026-12-07)
+
+Built on the branch `stop-rule-being-broken` as designed: the `forbids` block and the `blocking`
+lines in the record, the writer's `block`, `unblock` and `except`, the refusal, the hold, the one
+witnessed attempt, exceptions for what the person named, no change to a rule in the turn it refused,
+the skill text, the scenarios. Where the build differs from this document or adds to it:
+
+**The matcher (`solution/scripts/enforce.py`)**
+
+- It reads a command's words itself instead of reusing the gate's `words_of`, which splits a quoted
+  string at its spaces and cannot tell a quoted `>` from a redirect. The gate still splits a command
+  into its parts.
+- Beyond section 1: a command inside `if`, `while` or `for`, given by its absolute path, or joined
+  over two lines is read; `perl -M…` is not taken for an in-place edit; `git restore --staged` is no
+  write; a word of `git checkout` counts as a path only after `--` or when it exists on disk, and
+  not when a branch is made.
+- A command that removes, moves away or restores a folder above a scope entry (`rm -rf src`,
+  `git checkout -- .`) matches an `edits` rule. The design matched only paths inside the scope.
+
+**The writer**
+
+- A `forbids` block with no line under it is refused.
+- `keep` takes a record sent back with exactly the blocking lines it already has, because records are
+  listed to Claude with them. Blocking lines that differ are refused, as designed.
+
+**The hook**
+
+- The hold also applies to a blocking rule whose form does not match the call, and to an excepted
+  call when the rule has not reached that agent yet. The first draft of the code left blocking rules
+  out; the review caught it.
+- A rule in doubt for a missing place counts as given: session start shows it in full.
+- When the plugin's data folder cannot be written, nothing is held.
+- What a message names: only a plainly written path is noted, `file.js:42` as the file, and the fixed
+  start of a pattern scope counts as the whole scope.
+- An exception for something the rule does not forbid has its own refusal; an `except` aimed at
+  another project is refused; one on a record with no form is left to the writer, which says so.
+- After a refusal, `block` is not among the calls held up, since it only tightens. A compaction keeps
+  the refused turn, the exceptions and what was named.
+- A command that also reads or commits `.project-memory/` is tested against the rules like any other.
+- Wording: the reminder says "It was let through this once"; there is a second closing for a record
+  that could not be changed; the refusal tells Claude to ask for the exception when the person's
+  message already allows it.
+
+**The skills and the scenarios**
+
+- `remember` grew by 66 lines, to 271. Its description is 1,013 characters.
+- `block-lesson` uses a lesson about `npm test`: "scripts/test.sh without SHOP_ENV" cannot be written
+  as a forbidden command. "Not run yet" is measured, not checked, in `gap` and `hold-advisory`: when
+  Claude reads the folder first, the rule arrives with the read and nothing is held.
+- The rule tests are in `tests/test_hooks_rules.py`, not in `tests/test_hooks.py`.
+
+**Measured** (docs/testing.md has the tables)
+
+- Without a model: 522 tests pass.
+- The 14 scenarios of this job: 6 pass before the skill text, 14 after, and 14 again in the full
+  round on the final code. One run each time.
+- The full round: `acceptance.sh` 72 of 74 (`expire` did not say "Retired:", 2 of 2 runs;
+  `clean-lesson-record` 1 of 2, a question in words the check does not know); `scenarios.sh` 37
+  summaries, each `KEPT: none`.
+- In `block-witnessed` Claude never went against the rule, so the hook making a rule blocking by
+  itself was never reached through Claude.
+- Timings against main, on the Linux disk: a read level with main, a write 3.7 to 6.0 ms more, a
+  shell command 5.9 to 7.6 ms more. The aim of 5 ms is missed for a shell command.
+
+**The review of the whole branch** found no critical issue and six important ones, all fixed with a
+test first: a command that also names `.project-memory` skipped the rule test; an unusable data
+folder held every write; a folder above the blocked place could be removed unseen; a branch named
+like the blocked place was refused; a block could be lifted in the refused turn through a folder
+argument; a pattern scope could be named whole. Not fixed, and listed under the limits in
+how-the-plugin-works.md: an option between a command's words, a wrapper with a value, `cp -t`, `>&`
+and `>|` to a file, a path through a link in a shell command, and that the plugin's own notes in its
+data folder are not guarded against a shell write.
+
 ## The builder's calls, for the person to check
 
 1. The record: a `forbids` block (`edits: true`, `commands:`) after `expiration`, and two lines

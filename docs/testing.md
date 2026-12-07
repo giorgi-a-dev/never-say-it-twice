@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (506) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (522) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -763,9 +763,27 @@ to 7.6 ms, a refused call 57.9 to 59.8 ms in all. **For a shell command the aim 
 ms. Most of what a shell command pays is Python reading `enforce.py`, which the hooks load without a
 bytecode cache.
 
+### The full round on the final code
+
+After the fixes that followed the review of the branch: every scenario of `tests/acceptance.sh` once
+(74 scenarios, 87 headless runs) and of `tests/scenarios.sh` once (37 scenarios, 45 headless runs),
+Fable 5.2. No run was cut off.
+
+- **`acceptance.sh`: 72 of 74 pass.** All 14 scenarios of this job pass again, on the final code.
+- **`expire` failed, and failed again when run once more** (2 of 2): the rule whose date had passed
+  was retired and the work went ahead, but Claude's reply did not say so. This is the limit "Being
+  told about a retirement is not certain" in how-the-plugin-works.md; the start text that asks for
+  the line was not changed by this job.
+- **`clean-lesson-record` failed once and passed when run once more** (1 of 2). In the failed run
+  Claude kept nothing, left the person's rule as it was and put the choice to the person under
+  "Decision for you:", in words the `asked` check does not know.
+- **`scenarios.sh`:** it has no pass or fail of its own; each of the 37 summaries says `KEPT: none`,
+  so no made-up secret was in anything the plugin keeps.
+
 What these runs do not show:
 
-- **One run per scenario.** No scenario was repeated, so how steady each is, is not known.
+- **One run per scenario.** Apart from the full round, in which the 14 scenarios of this job passed a
+  second time, no scenario was repeated, so how steady each is, is not known.
 - **The witnessed attempt never happened through Claude.** In `block-witnessed` Claude followed the
   rule both times, so the hook's own escalation (a call lets through once, the record made blocking)
   is covered by the tests without a model only.
