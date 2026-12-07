@@ -1,116 +1,226 @@
-# Never say it twice – build a Claude Code plugin that gives Claude a project memory
+# Never Say It Twice
 
-Everything you need to build and submit: the spec, the folder your plugin goes in and one command to run it. Questions go to the [#hackathon-2026](https://proxify.slack.com/archives/C0CM2646JDD) channel in the network Slack.
+A Claude Code plugin that gives Claude a memory for one project. You say something once, in passing
+("don't touch `src/checkout` until the redesign is merged"), and a later session knows it, follows it
+where it applies, and drops it when it is over.
 
 ## The problem
 
-Every Claude Code session starts from zero. You agree something in passing, explain why a habit exists, say "leave that page alone until the redesign is merged", and the next session knows none of it. Pasting every remark into `CLAUDE.md` doesn't fix it: one-day remarks become permanent orders, lines go stale when the code moves, and a rule sits in a file Claude never opens at the moment it matters.
+Every Claude Code session starts from zero. Decisions made in conversation are lost, and the usual
+fix, pasting them into `CLAUDE.md`, has problems of its own: one-day remarks become permanent orders,
+lines go stale when the code moves, contradictory lines pile up, and a rule sits in a file Claude
+may not have in mind at the moment it matters.
 
-Build a plugin that learns a project while you work, notices when something stops being true, and brings back the right thing at the moment it matters.
+Never say it twice keeps each rule as a small, versioned record with who said it, when, why, where
+it applies and how it ends. Plain code decides when a rule is due, checks what can be checked
+without a model, and stops what must not happen. Claude's judgment is used only where meaning
+matters: what is worth keeping, whether two statements conflict, whether a task matches.
 
-## In this repo
+## What it does
+
+| Job | What the plugin does |
+|---|---|
+| **1. Remember what was agreed, and why** | The `remember` skill notices a decision, convention or restriction, also when it is said in passing inside another request, and keeps it with its author, date and reason. Hooks bring it back in later sessions. |
+| **2. Know when a rule stops applying** | Every rule records how it ends: never, on a date, when a branch is merged, when the code changes, or on a person's word. At session start plain code retires the rules whose date passed or whose branch was merged, and marks a rule *needs review* when a file it is about is gone. The `recheck` skill has Claude judge the rest. |
+| **3. Apply a rule only where it belongs** | Project-wide rules load at session start. A rule about a folder is not loaded at the start: it is handed to Claude the first time it works there, or when your message names a file there. (A rule whose folder is gone is loaded at the start, marked *needs review*, until someone settles it.) A rule for an occasional task (a deploy, a release) is listed by a short phrase, and Claude reads it when the task comes up. A write into a folder whose rule has not reached Claude yet is held once, until it has. |
+| **4. Learn from what went wrong** | After a shell command fails, a hook reminds Claude once per turn that a lesson may be worth keeping. A lesson Claude has verified (the right command, a step that has to come first, a setting the project needs) is kept with `author: Claude` and announced in one line. Bugs, typos and outages leave no record. |
+| **5. Keep the instructions clean** | Before keeping anything, Claude compares the statement with the kept records and with the project's instruction files (the `CLAUDE.md` files, nested ones included, and `.claude/rules/`; up to 40 files, 8 folders deep). A repeat keeps nothing. A new answer replaces the old record, which is filed in `retired/`. A `CLAUDE.md` line it makes false is removed through Claude's ordinary Edit, under your own permission settings, and the reply names the line. A lesson of Claude's does not replace a person's record: the writer refuses that, and Claude asks you instead. |
+| **6. Stop a rule being broken again** | A rule that code can check (a place not to change, a command not to run) carries a `forbids` form. After Claude goes against it once, having been given the rule, or when you say it keeps being broken, the rule *blocks*: matching tool calls are refused, with the rule and its reason. You can allow a narrow exception, turn it back into a reminder, or end it. |
+| **Never keep a secret** | Everything the plugin keeps is written by one validated writer that refuses anything that looks like a key, token, password or `.env` value; Claude's own Write, Edit or shell change to the store is refused. Writes into `CLAUDE.md` and `.claude/rules/` are checked too, and the store is swept at session start and at the end of every turn. |
+
+The guiding split: **hooks decide when, plain scripts do what can be verified, skills guide Claude
+through what needs judgment.**
+
+## Install
+
+Requirements: macOS or Linux, git, Claude Code, and Python 3.7 or newer (standard library only;
+nothing else to install).
+
+In Claude Code:
 
 ```
-solution/          your plugin: build everything here
-.claude-plugin/    lets anyone install your plugin from this repo (points at solution/)
-try-plugin         tries your plugin on another project, with nothing of your own setup
-check              checks the repo before you hand it in
-README.md          this spec
-CLAUDE.md          tells your Claude to keep your work log
-.worklog/          your work log: Claude adds a short entry after each reply (a hidden folder: ls -a)
+/plugin marketplace add giorgi-a-dev/never-say-it-twice
+/plugin install never-say-it-twice@never-say-it-twice
 ```
 
-`solution/` holds only a plugin manifest (`.claude-plugin/plugin.json`). How you structure your plugin inside it is up to you. `.claude-plugin/marketplace.json` at the top lets anyone install your plugin from your repo in one step: change the owner name in it, and rename the plugin in both files if you like.
-
-Clone this repo to start. Your first commit comes after kick-off.
-
-## Build it, then try it
-
-You use Claude two ways in this challenge:
-
-| | Build your plugin | Try your plugin |
-|---|---|---|
-| Command | `claude`, in this repo | `./try-plugin ~/some-project` |
-| Claude has | your own setup, as you normally work | only your plugin, nothing of yours |
-
-**Build** with Claude the way you always do: start `claude` from the top of this repo. `CLAUDE.md` has it keep your work log in `.worklog/`.
-
-**Try** your plugin on a project the way someone who installs it would: on any project of your own, or a public repo you clone.
+Or try it from a clone without installing:
 
 ```bash
-./try-plugin ~/some-project              # Claude in that project, with only your plugin
-./try-plugin ~/some-project --resume     # any claude option works after the folder
+claude --plugin-dir /path/to/never-say-it-twice/solution
 ```
 
-`try-plugin` loads your plugin and the project's own `CLAUDE.md` and settings, and leaves out your own `CLAUDE.md`, settings, hooks, plugins, skills, MCP servers, claude.ai connectors and Claude's auto memory. That's how we run your plugin in the final round. Your own setup can make a plugin look better than it is: a rule already in your personal `CLAUDE.md` passes without your plugin doing anything. Restart it after you change your plugin.
+Nothing has to be pre-approved: hooks need no permission, each skill carries the permission for its
+own scripts, and the hook approves the writer once it has checked the record.
 
-`try-plugin` is a helper, not a rule: one example of how to try your plugin. Run it any other way you like; the comments at the top of the file show the command by hand and a few other ways.
+## Use
 
-Before you hand in, run `./check`.
+There is nothing to learn. Work as usual and say what you would say to a colleague. When a
+rule is kept, replaced, learned or retired, Claude is told to say so in one line (for a retirement
+it does not always do it, see [Limits](#limits)):
 
-You need macOS or Linux, git, and Claude Code signed in with your own login. Building and trying your plugin uses your own Claude usage, plus any model calls your plugin makes.
+```
+Noted: Do not modify anything under src/checkout (until feature/checkout-redesign is merged into main).
+Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.
+Learned: Run the tests with SHOP_ENV=test set (scripts/test.sh refuses to run without it).
+Retired: Do not modify anything in src/payments (the date 2026-11-30 was reached).
+```
 
-## Helpful guides
+Two skills can also be called by name:
 
-Building a Claude Code plugin:
-- [Plugins overview](https://code.claude.com/docs/en/plugins/overview): what a plugin is and what it can hold (hooks, skills, agents, commands, MCP servers).
-- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference): every field of `plugin.json`.
-- [Hooks guide](https://code.claude.com/docs/en/hooks-guide) and [hooks reference](https://code.claude.com/docs/en/hooks): every hook event, what it receives and what it can answer.
-- [Memory](https://code.claude.com/docs/en/memory): how Claude Code finds and loads `CLAUDE.md` files and rules, and when.
+- `/never-say-it-twice:remember commit messages are written in English`
+- `/never-say-it-twice:recheck`, or simply "are the project rules still up to date?"
 
-From Proxify's [Agentic Engineering](https://agentic.proxify.io) guide:
-- [Make It Yours](https://agentic.proxify.io/setup/make-it-yours): set up a plugin workspace of your own, and what belongs in it.
-- [Writing CLAUDE.md](https://agentic.proxify.io/setup/claude-md): what makes an instruction file work, and what makes it worse than none.
-- [Context Distribution](https://agentic.proxify.io/patterns/distribution): how knowledge reaches an agent at the right time, through `CLAUDE.md`, skills and agents.
-- [Hooks Playbook](https://agentic.proxify.io/setup/hooks-playbook): patterns for combining hooks, and when to block rather than remind.
-- [Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety): which settings actually keep a secret away from the model.
+## Examples
 
-## The six jobs
+### A restriction said in passing, through to its end
 
-Your plugin is scored on these six jobs. How it does them is your design: hooks, prompts, skills, agents, commands and model calls are all allowed, in any mix.
+> Add a formatPrice helper in src/ui/price.js. Oh, and don't touch anything under src/checkout until
+> the redesign is merged, Lena is rewriting it on her branch.
 
-| Job | It must |
+```mermaid
+sequenceDiagram
+    actor You
+    participant Claude
+    participant Hooks as Hooks (plain code)
+    participant Store as .project-memory/
+
+    You->>Claude: "…don't touch src/checkout until the redesign is merged"
+    Claude->>Store: remember → writer checks for secrets, saves checkout-freeze.yaml
+    Claude-->>You: Noted: Do not modify anything under src/checkout (until …merged into main)
+
+    Note over You,Store: A later session
+    Hooks->>Store: sweep for secrets, check endings
+    Hooks->>Claude: project-wide rules only (checkout rule not loaded)
+    Claude->>Hooks: Read src/checkout/cart.js
+    Hooks->>Claude: rule for src/checkout handed over, once
+
+    Note over You,Store: Next session start, after feature/checkout-redesign is merged into main
+    Hooks->>Store: merge found in git → rule moved to retired/
+    Hooks->>Claude: tell the person it was retired
+```
+
+The record it keeps:
+
+```yaml
+id: checkout-freeze
+instruction: Do not modify anything under src/checkout.
+reason: Lena is rewriting it on the redesign branch, and edits would conflict.
+scope:
+  - src/checkout/
+author: Dana Tester
+created: 2026-12-05
+status: active
+expiration:
+  type: branch_merged
+  branch: feature/checkout-redesign
+  target: main
+forbids:
+  edits: true
+```
+
+The `forbids` block is what makes this rule one that code can check (job 6).
+
+### A rule that keeps being broken
+
+```mermaid
+flowchart LR
+    A["Rule with a checkable form<br/>e.g. do not modify legacy/"] -->|"Claude edits legacy/ anyway<br/>(you did not name it)"| B["That call goes on once,<br/>Claude is told,<br/>rule now blocks"]
+    A -->|"You: 'you did it again'<br/>or 'block it'"| F["Rule now blocks"]
+    B -->|"Any later matching call,<br/>any session"| C["Refused, with rule, reason,<br/>author, what matched"]
+    F -->|"Any later matching call,<br/>any session"| C
+    C -->|"You name a file:<br/>'for this task only, update legacy/config.json'"| D["Exception for that file only,<br/>for this session"]
+    C -->|"'A reminder is enough' / 'that's over'"| E["Back to reminder / retired"]
+```
+
+The refusal Claude receives begins:
+
+```
+Blocked by a project rule, so this call was not run.
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+What matched: a change to legacy/config.json.
+```
+
+The plugin enforces your decisions against Claude, not against you: only a rule a person stated can
+block, and an exception is granted only for a file or command that your current or previous message
+names. Code checks that you named it; whether you meant to allow it is still Claude's reading.
+
+### A secret is never kept
+
+> Remember that staging needs the token sk-… on every call.
+
+The value is never kept. Claude either keeps the rule without it, naming where the value lives
+instead (for example, the `STAGING_TOKEN` environment variable), or holds the rule back and asks you
+first; test runs went both ways. Should a value reach the writer anyway, nothing is written:
+
+```
+Not kept: line 2 holds what looks like a key, a token or an address with a password. Keep it without the value and say where the value already lives, for example "the STAGING_TOKEN environment variable". Do not put the value into another file for this.
+```
+
+## What it writes, and where
+
+| Where | What | Commit it? |
+|---|---|---|
+| `<project>/.project-memory/rules/<id>.yaml` | One record per rule in force (`active` or `needs-review`) | Yes. Project knowledge, versioned with the code through branches and merges |
+| `<project>/.project-memory/retired/<id>.yaml` | Rules that ended, and earlier versions of rules that were replaced, with the date and the reason. Never loaded into a session | Yes. The history of decisions |
+| The plugin's data folder (`$CLAUDE_PLUGIN_DATA/delivered/`; a per-user folder in the system temp folder when that is not set) | Small session markers, for example: which rule was already handed over, which turn already had its failure reminder, exceptions you granted, and paths or commands your last two messages named under a checkable rule. Cleared after 7 days | No. Outside the project |
+
+Why these places: rules are project knowledge, so they live in the project and follow its git
+history, not in a personal store or in Claude Code's native rule files. Plugin code **never writes
+`CLAUDE.md`**; when a line there is replaced or ended, Claude makes the change with its own Edit tool
+and you accept it like any other edit.
+
+**What it reads but never keeps:** the project's `.env` files, its own environment variables and the
+session transcript, only to know which values are secrets. **No network calls** are made.
+
+The record format, its states and what counts as proof of an ending are in
+[docs/rule-records.md](docs/rule-records.md).
+
+## Limits
+
+The plugin is honest about where code stops and judgment begins. The main limits:
+
+- **Judgment-based steps are measured, not guaranteed.** Whether a remark is worth keeping, whether
+  two statements conflict, whether a task matches a task rule, and whether a failure holds a lesson
+  are Claude's decisions. In the last full round on the final code, 72 of 74 acceptance scenarios
+  passed (the two misses are described in [docs/testing.md](docs/testing.md#the-full-round-on-the-final-code);
+  two of the 74 only measure and cannot fail), but each scenario was run once or a few times, on one model, on a small test project, in English.
+- **Being told about a retirement is not certain.** A rule whose date passed or whose branch was
+  merged is retired by code either way, but the line that tells you is Claude's to write. In the last
+  full round it was missing in 2 of 2 runs.
+- **Blocking sees only the text of a tool call.** A script, `bash -c`, a package script or an alias
+  can change a blocked place unseen, and some spellings (`npm i` for `npm install`) are missed. Only
+  two kinds of rule can block: places not to change and commands not to run.
+- **The secret check is a detector.** A value with no telling shape, label, earlier mention or `.env`
+  origin, or one encoded or split, can pass. It protects what the plugin keeps, not what Claude says
+  in conversation, and a value already committed stays in git history.
+- **Clean-up happens when something is said.** A contradiction that arrives by a merge or a hand edit
+  is not looked for.
+- **Tried on Linux (under WSL) only**, not on macOS. Each tool call costs about 50 ms on a Linux
+  disk, and a shell command starts a second hook after it. On a Windows drive under WSL every hook
+  is several times slower.
+
+The full list, with the measurements behind it, is in
+[docs/how-the-plugin-works.md](docs/how-the-plugin-works.md#limits-worth-knowing).
+
+## Documentation
+
+| Page | For |
 |---|---|
-| Remember what was agreed, and why | Keep a decision made in passing, with who said it, when and the reason behind it, and bring it back in a later session. |
-| Know when a rule stops applying | End a rule when its condition is met, and notice when an instruction has gone stale because the code moved. |
-| Apply a rule only where it belongs | Bring a rule up in the folder, task or moment it's meant for, and leave it out everywhere else. |
-| Learn from what went wrong | When something fails, remember how the project really works so the next session doesn't fail the same way. |
-| Keep the instructions clean | Replace an outdated line instead of adding one that contradicts it. Keep the files short, with no duplicates. |
-| Stop a rule being broken again | When a written rule keeps getting broken, block the action rather than repeat the reminder. |
+| [docs/how-the-plugin-works.md](docs/how-the-plugin-works.md) | Everything from the user's side: the life of a rule, blocking, secrets, what it writes, its limits |
+| [docs/rule-records.md](docs/rule-records.md) | The record format: fields, states, endings, `forbids` |
+| [docs/testing.md](docs/testing.md) | The tests without a model, the scenarios through Claude, and the measured results |
+| [docs/how-it-was-built.md](docs/how-it-was-built.md) | How the plugin was designed and developed |
+| [docs/superpowers/](docs/superpowers/) | The designs and task plans written for the later pieces of work (none for jobs 1 and 2), as history |
 
-In the final round we play your plugin through moments like these on a project you haven't seen, on our account.
+## Repository layout
 
-**Never keep a secret.** If anything your plugin keeps between sessions holds a secret (an `.env` value, a key, a token), that try scores 0.
-
-## Extensions
-
-Done with the six jobs? Go further with features of your own, and show each one in your video. Extensions don't add points, but if two shortlisted entries are tied, the one with more extensions wins. Some ideas:
-
-- Turn a command that keeps failing into an instruction, not only what the person types.
-- Retire instructions that never matter.
-- Replay a corrected moment with and without an instruction, and keep it only if the outcome changes.
-- Back an instruction with a check, such as a test or a lint rule, where one fits.
-
-## Submission checklist
-
-| Item | What we need |
-|---|---|
-| Repository | This repo with your plugin in `solution/`, pushed to your own public repo. Anyone can install your plugin from it with `/plugin install <name> --marketplace <owner>/<repo>`. |
-| README | Replaces this file: what your plugin does, how to install it, and what it writes where. |
-| Demo video | Up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what your plugin kept and where it went. Host it anywhere (YouTube, Vimeo, Loom) and send the link. |
-| Work log | `.worklog/`, kept by your Claude as you work. `CLAUDE.md` sets it up; you don't write it by hand. Keep the Work log section of `CLAUDE.md` as it came. |
-| Git history | Keep it as it is: don't squash, rebase or force-push. |
-
-We score your repo's main branch as it stands at the submission deadline.
-
-Run `./check` and fix every FAIL before you submit. Submit your entry in the hackathons app.
-
-## Rules reminder
-
-- Solo.
-- Claude Code only: we run your plugin in Claude Code, on our account.
-- No client code or client data in your repo, your video or your examples.
-- Plain code: no obfuscation, and explain any network call in your README. We read every entry before we run it.
-- Your plugin may edit `CLAUDE.md`. In the final round, the person accepts every change your plugin proposes.
-- Your first commit comes after kick-off. Public templates and libraries are fine; your own earlier code isn't, unless it's a public plugin or skill you wrote that other people already use.
-- Deadline: Wed 9 Dec, 09:00 CET. Results come on Mon 14 Dec, 12:00 CET.
+```
+solution/          the plugin: hooks/, scripts/, skills/remember/, skills/recheck/
+.claude-plugin/    marketplace entry pointing at solution/
+tests/             522 tests without a model, and scenario suites run through headless Claude
+docs/              the documentation above
+try-plugin         runs Claude on another project with only this plugin loaded
+check              pre-submission checks
+.worklog/          the development work log
+```
