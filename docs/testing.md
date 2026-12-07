@@ -15,6 +15,7 @@ Claude and look at what it did. For what the plugin does see
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
 | The plain checks | `python3 tests/test_check_rules.py` | No | about 15 s |
 | The loader | `python3 tests/test_recall.py` | No | about 5 s |
+| What of a call matches a rule's checkable form | `python3 tests/test_enforce.py` | No | under a second |
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |

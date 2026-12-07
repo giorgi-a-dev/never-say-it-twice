@@ -575,6 +575,8 @@ solution/
     memory.py         the writer: the only code that changes .project-memory/; files the earlier
                       version of a changed rule; also the sweep
     recall.py         the loader: groups, the start text, which rules a path or a text falls under
+    enforce.py        what of a tool call matches a rule's checkable form: a forbidden command, a
+                      shell command that plainly writes a file (not used by a hook yet)
   skills/
     remember/         SKILL.md, facts.sh (today, who is speaking, the branches, the project's
                       instruction files, the records kept) and memory.sh (starts the writer)
