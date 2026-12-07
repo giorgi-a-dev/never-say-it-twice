@@ -101,11 +101,11 @@ Choosing the branch for `branch_merged`:
 
 ## Records already kept
 
-One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section). The first row is for a statement whose own words name an instruction file; the rows after it are for one that names none.
+One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section). The first row is for a statement whose own words name an instruction file. Without a file named, a repeat or a new answer goes by the rows after it. A statement for a narrower place, a time or another task, or a fact beside the record, never ends the record, whether it names a file or not: with a file named, the line is written there and the record stands.
 
 | The new statement | Do |
 |---|---|
-| Has in it, in the person's own message, the name of the instruction file the rule is to be written in, and says what a record says or gives a new answer to it ("write it into CLAUDE.md: we moved to Vitest") | The rule goes into that file and no record of it is kept. `retire` the record (below) in the same turn. A record left in place with an offer to retire it holds the rule twice |
+| Has in it, in the person's own message, the name of the instruction file the rule is to be written in, and says what a record says, or gives a new answer to it for the same reach ("write it into CLAUDE.md: we moved to Vitest") | The rule goes into that file and no record of it is kept. `retire` the record (below) in the same turn. A record left in place with an offer to retire it holds the rule twice |
 | Says what a record says, in other words | Keep nothing |
 | Says the same and brings a new reason or a clarification | Enrich the record: `keep` it under the same `id`, with `instruction`, `author` and `created` copied word for word from the record, and a `reason` that holds the old reason and the new one |
 | Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id`, the `instruction` as it was, with Author and Today from Facts as `author` and `created`: it is the person's rule now |
@@ -121,7 +121,7 @@ Replacing and ending are writer calls, run like `keep`:
 
 - **The record's name fits the topic:** `keep` under the same `id`, with the new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. It answers `Updated: <id> (changed: …; the earlier version is in .project-memory/retired/<file>).`: the writer filed the old answer there.
 - **The record has another name than the topic's (`use-jest`):** `sh "${CLAUDE_SKILL_DIR}/memory.sh" replace <old name> <<'EOF'`, then the whole new record under its own `id`, then `EOF`. It answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.`
-- **A condition met, a rule the person ends, or a second record the new answer makes redundant:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with what the person said (for a redundant record: `Replaced by <the new id>`; for one replaced by a line in an instruction file: `Replaced by a line in <path>`; for one that says what such a line now says: `Now a line in <path>`), then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
+- **Ending a record:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with the reason, then `EOF`. The reason is what the person said, for a condition met or a rule they end; `Replaced by <the new id>` for a second record a new answer makes redundant; and for a record whose rule the person had written into an instruction file, `Replaced by a line in <path>` when the line gives a new answer, `Now a line in <path>` when it says the same. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 
 ## The project's instruction files
 
