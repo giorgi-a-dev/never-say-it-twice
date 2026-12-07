@@ -416,4 +416,7 @@ differ, the list says what was built.
    instruction file as the place for a rule that a kept record already says, the line is written
    there and the record is retired in the same turn, with the reason `Now a line in <path>`. The
    rule is then in one place, the one the person named. Before this, point 5 said only that no
-   record is kept, and the record that was already there stayed beside the line.
+   record is kept, and the record that was already there stayed beside the line. A record is ended
+   this way only by a line that says the same or gives a new answer for the same place, task and
+   time: a line asked for a narrower place, a time or another task is written into the file and
+   leaves the record as it was.

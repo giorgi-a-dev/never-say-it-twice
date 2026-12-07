@@ -154,7 +154,7 @@ once, in one place.
 | Says the same and brings a new reason | The record keeps its instruction, author and day, and its reason holds the old one and the new one. When the rule is a line of an instruction file, the line is left as it is and nothing is kept |
 | Says what a lesson of Claude's (`author: Claude`) says, now from you | The record keeps its instruction and becomes yours: you are its author, and today its day. A later lesson cannot replace it |
 | Gives a new answer for the same place, task and time ("we've switched to pnpm", against "use npm") | The record is replaced (below). One active record remains |
-| Is for a narrower place, holds for a time, is about another task, or adds a fact beside it ("under src/payments we use yarn", "do not deploy until the migration is complete", "integration tests use the real dependencies") | A record of its own. The one already there is untouched |
+| Is for a narrower place, holds for a time, is about another task, or adds a fact beside it ("under src/payments we use yarn", "do not deploy until the migration is complete", "integration tests use the real dependencies") | A record of its own. The one already there is untouched. When your own message names an instruction file for it ("And have CLAUDE.md say that under src/payments we use yarn"), the line is written there in place of a record, and the record already there is untouched all the same |
 | Says a condition is met, or a rule is over | The record is retired, or the line removed (below) |
 
 Whether two statements say the same, contradict each other or stand side by side is Claude's
@@ -232,7 +232,7 @@ line removed.
 From a test run with the npm rule kept and no `CLAUDE.md`, after "And CLAUDE.md should say that we
 install and run everything with npm.": Claude wrote the file, then called the writer with `retire
 package-manager` and the one line `Now a line in CLAUDE.md`. The writer answered `Retired:
-package-manager.`, the filed record ends with
+package-manager.`, the filed record has these status lines, between `created` and `expiration`,
 
 ```yaml
 status: retired
@@ -662,8 +662,10 @@ check. The numbers are in [testing.md](testing.md#timings).
   it or stands beside it, and which line of an instruction file it makes false, Claude decides. The
   writer only catches the same instruction kept under a second name in the same words (spacing,
   capitals and closing punctuation aside), with the same scope and `applies_when`. In the last
-  full round each of the 21 scenarios passed, on a small test project with one or two instruction
-  files of a few lines; the counts and what they do not cover are in
+  full round each of the 21 scenarios it then had passed, on a small test project with one or two
+  instruction files of a few lines. The text as shipped differs from that round's by one sentence
+  and one bullet, and was run on seven scenarios, all of which passed. The counts and what they do
+  not cover are in
   [testing.md](testing.md#results-keeping-the-instructions-clean-2026-12-07).
 - **Only when something is said.** A contradiction that arrives another way (a git merge, a hand
   edit, another tool) is not looked for. There is no pass that tidies the whole store and the
@@ -681,7 +683,9 @@ check. The numbers are in [testing.md](testing.md#timings).
 - **A file you name for a rule a record already holds.** The line is written and the record
   retired because the skill's wording says so; no code looks for a rule held in both places. Before
   that wording Claude wrote the line and left the record, with an offer to retire it, in 2 of 3
-  runs; with it the record was retired in 4 of 4. Not measured: a file you name that already has
+  runs; with it the record was retired in 4 of 4, and in 2 of 2 on the text as shipped. A rule you
+  ask for in a file that is for a narrower place than a record's left the record as it was, in 3 of
+  3 before the wording said so and in 3 of 3 after. Not measured: a file you name that already has
   the line while a record says it too, and a record that says nearly, but not quite, the same.
 - **"You named the file" against "you said yes".** A "yes" to Claude's question about a `CLAUDE.md`
   line names no file, so the record is kept and the line removed. That line is held by the skill's

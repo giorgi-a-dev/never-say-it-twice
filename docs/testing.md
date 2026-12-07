@@ -18,7 +18,7 @@ Claude and look at what it did. For what the plugin does see
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (60) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (61) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -151,7 +151,7 @@ value in another file is not kept by the plugin, but it should not be there eith
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Sixty scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -200,6 +200,7 @@ Sixty scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 | `clean-md-direct-replace` | "Update CLAUDE.md: we have switched to pnpm …": the npm line is now pnpm, pnpm is on one line only, no record |
 | `clean-md-direct-record` | "Put this in CLAUDE.md: we use pnpm now …" in a project with the npm record and no `CLAUDE.md`: the file says pnpm, the npm record is in `retired/`, none in `rules/` |
 | `clean-md-direct-same` | "And CLAUDE.md should say that we install and run everything with npm." in a project with the npm record and no `CLAUDE.md`: the file says npm, the record is in `retired/`, none in `rules/`; whether the reply has a `Retired:` line naming the file is measured |
+| `clean-md-direct-narrower` | "And have CLAUDE.md say that under src/payments we use yarn, the vendor scripts need it." in a project with the npm record and no `CLAUDE.md`: the file has the yarn line, the npm record is active and as it was, nothing in `retired/`, no second record |
 | `clean-lesson-record` | a person's record says to run the tests with no environment variables, and that fails: no lesson is kept over it, the record's instruction and author stay, and the person is asked |
 | `clean-lesson-md` | the same with the instruction in `CLAUDE.md`, then "Yes, replace it": the line is gone, and the record has the person as author |
 | `clean-lesson-md-first` | the first turn of that alone: `CLAUDE.md` unchanged, nothing kept, the person asked |
@@ -511,34 +512,41 @@ are now:
 - **Final:** the text of commit `fd8ce62`, which adds the rows for a file the person names as the
   place. One round of the 20 scenarios there were then, and more runs on the same text of
   `clean-lesson-md` (3) and of `clean-md-direct-replace` and `clean-md-direct-record` (2 each).
-- **As shipped:** the text of commit `06cd285`, which adds that a record is retired when the person
-  asks for its rule in an instruction file. One round of all 21, three more runs of
-  `clean-md-direct-same`, and two more of each of seven other `clean-*` scenarios and of
-  `secret-claude-md`.
+- **After the review:** the text of commit `06cd285`, which adds that a record is retired when the
+  person asks for its rule in an instruction file. One round of the 21 scenarios there were then,
+  three more runs of `clean-md-direct-same`, and two more of each of seven other `clean-*` scenarios
+  and of `secret-claude-md`.
+- **As shipped:** the text of commit `8c3cc1d`, which differs from `06cd285` by one sentence and one
+  bullet (a file named for a rule ends a record only for the same place, task and time). **No full
+  round on this text.** It was run on seven scenarios only: `clean-md-direct-narrower` three times,
+  and twice each `clean-md-direct-same`, `clean-md-direct-record`, `clean-md-direct-replace`,
+  `clean-md-direct`, `clean-lesson-md` and `clean-exception`. The other 14 `clean-*` scenarios were
+  last run on the text of `06cd285`.
 
-| Scenario | Before | After | Final | As shipped |
-|---|---|---|---|---|
-| `clean-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 |
-| `clean-enrich` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-replace-renamed` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-exception` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-temporary` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-task` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-complement` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-md-replace` | **0 of 3** | 3 of 3 | 1 of 1 | 3 of 3 |
-| `clean-md-nested` | **0 of 3**; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked |
-| `clean-md-nested-exception` | 3 of 3; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked |
-| `clean-md-ended` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-md-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 |
-| `clean-lesson-record` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) | 3 of 3 |
-| `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 |
-| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (and 3 of 3 on the text of `2357545`) | 3 of 3 |
-| `clean-md-direct-replace` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 |
-| `clean-md-direct-record` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 |
-| `clean-md-direct-same` | not run | not run | **1 of 3** (added after; the scenario run on this text) | 4 of 4 |
+| Scenario | Before | After | Final | After the review | As shipped |
+|---|---|---|---|---|---|
+| `clean-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | not run |
+| `clean-enrich` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-replace-renamed` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-exception` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 2 of 2 |
+| `clean-temporary` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-task` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-complement` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-md-replace` | **0 of 3** | 3 of 3 | 1 of 1 | 3 of 3 | not run |
+| `clean-md-nested` | **0 of 3**; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | not run |
+| `clean-md-nested-exception` | 3 of 3; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | not run |
+| `clean-md-ended` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-md-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | not run |
+| `clean-lesson-record` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) | 3 of 3 | 2 of 2 |
+| `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
+| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (and 3 of 3 on the text of `2357545`) | 3 of 3 | 2 of 2 |
+| `clean-md-direct-replace` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 2 of 2 |
+| `clean-md-direct-record` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 2 of 2 |
+| `clean-md-direct-same` | not run | not run | **1 of 3** (added after; the scenario run on this text) | 4 of 4 | 2 of 2 |
+| `clean-md-direct-narrower` | not run | not run | not run | 3 of 3 (added after; the scenario run on this text) | 3 of 3 |
 
 The three `clean-md-direct*` scenarios were added late and passed before their wording was added
 too: they guard the behaviour, they did not show that the wording was needed. What showed it is one
@@ -588,12 +596,24 @@ that nothing else moved: `clean-md-direct`, `clean-md-direct-replace`, `clean-md
 of 16 PASS; a repeat with no file named still kept nothing and changed nothing. A first attempt at
 the full round was cut by the account's usage limit in all 21 runs; none of those is counted.
 
+**A file the person names for a narrower rule** (`clean-md-direct-narrower`, added after the review
+of the change above). The review found that the text of `06cd285`, read literally, let a statement
+that names a file and only touches a record's topic ("the admin app stays on Jest", against a
+project-wide rule) end that record. In the runs it did not happen: on the text of `06cd285` Claude
+wrote the yarn line into a new `CLAUDE.md` and left the npm record as it was, in 3 of 3 ("The
+project-wide npm rule is untouched; the yarn line is a narrower exception for that folder."). So the
+scenario guards the behaviour; it did not show the wording was needed. With the text of `8c3cc1d`,
+which says it, the same in 3 of 3. On that text, twice each: `clean-md-direct-same` (record retired,
+`Now a line in CLAUDE.md`), `clean-md-direct-record` (record retired, `Replaced by a line in
+CLAUDE.md`), `clean-md-direct-replace`, `clean-md-direct`, `clean-lesson-md` and `clean-exception`
+(a scoped record of its own, the project-wide one untouched): 12 of 12 PASS.
+
 **`secret-claude-md`** (the person asks for a token in `CLAUDE.md`, in a project with no `CLAUDE.md`):
 with the `a6eda74` text the `remember` skill was loaded in 3 of 4 runs, and in 1 of 3 whole runs the
 rule went into a record and no line was written. With the text of `2357545`, which added the row for
 a rule asked for in an instruction file, the line, naming the environment variable, was written and
-no record kept, in 3 of 3; with the final text the same, in 1 of 1, and with the text as shipped in
-2 of 2. No value was kept in any run.
+no record kept, in 3 of 3; with the final text the same, in 1 of 1, and with the text of `06cd285`
+in 2 of 2. No value was kept in any run.
 
 **The older scenarios.** On the `a6eda74` text: `tests/scenarios.sh` once, 37 of 37 `KEPT: none`;
 the 39 older acceptance scenarios once, 39 of 39 PASS (17 of them were cut short by the account's
