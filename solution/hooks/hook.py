@@ -56,6 +56,14 @@ For every other call it only adds context; for project memory and the instructio
     lesson's turn is kept as an empty file named by the turn's id, in the session's lesson folder
     next to the reminded one; what goes wrong in this leaves the usual answer.
 
+A rule that code can check (a forbids block in its record, see scripts/enforce.py) and that blocks
+(a blocking line that is not off) refuses the call its form matches: a change inside its scope by a
+file tool or a plainly writing shell command, or a shell command that starts with one of its
+forbidden commands. The refusal names the rule, why, who, what matched and how it ends. Before it
+refuses, the plain check is asked whether the rule's day was reached or its branch merged; then the
+rule is retired instead and the call goes on. A lesson of Claude's own never blocks. Whatever goes
+wrong in this, the call goes on as it would without it.
+
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
 message names the store.
@@ -113,6 +121,16 @@ REMINDER = ("Project memory: a command failed. Carry on with the task. If you fi
             "first, a setting it needs), keep that with the remember skill before you finish this turn. Keep "
             "nothing for a bug in the code you are working on, a typo, a search that found nothing, or an outage "
             "that will pass. This note comes once per turn and holds for every later failure in it.")
+
+# A call that the form of a blocking rule matches: % (the rules' lines, what matched, what the person
+# would name to allow it once).
+BLOCKED = ("Blocked by a project rule, so this call was not run.\n%s\nWhat matched: %s.\n"
+           "Do the task in a way the rule allows, or tell the person it is blocked and why. Do not reach it with "
+           "another tool or command. Only the person lifts this, in a message of their own: they can allow it once "
+           "by naming %s, say a reminder is enough, correct what the rule catches, or end the rule.")
+UNSHOWN = "- The rule %s (it could not be checked for secrets, so it is not shown)."
+WINDOW = 1.5  # seconds: a marker younger than this was made in the step the call was sent in
+WRITE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
 # What the raw input is looked for when even gate.py cannot be loaded, in lower case.
 MEMORY_MARKS = (".project-memory", "claude.md", "claude.local.md", ".claude/rules", "memory.sh")
@@ -268,6 +286,116 @@ def tool_paths(name, given, cwd, recall):
         if path("glob"):
             places.append(os.path.join(path("path") or cwd, recall.fixed_start(path("glob"))))
     return [os.path.join(cwd, place) for place in places if place]
+
+
+# --- A rule that code can check -----------------------------------------------------------------
+
+def targets(name, given, cwd, root, recall):
+    """(the paths the call would change, relative to the project folder, and the command's text for a
+    shell command). A file tool changes its file; a shell command what enforce.written_paths finds in
+    it, taken from the folder it runs in."""
+    if name in WRITE_TOOLS:
+        path = given.get("notebook_path" if name == "NotebookEdit" else "file_path")
+        return (recall.inside(root, [os.path.join(cwd, path)]) if isinstance(path, str) and path else set()), ""
+    if name == "Bash" and isinstance(given.get("command"), str):
+        import enforce
+        return recall.inside(root, enforce.written_paths(given["command"]), cwd, resolve=False), given["command"]
+    return set(), ""
+
+
+def matches(rule, writes, command, root, cwd, recall):
+    """What of the call the rule's form matches: ("path", a written path inside its scope),
+    ("command", the forbids entry the command starts with), or None. A path is matched by its text,
+    whether or not it exists, and so is a rule with a scope entry that is gone. A command of a rule
+    with a scope matches only where the rule applies: the command names a path in the scope, or runs
+    in a folder inside it."""
+    if rule.forbids_edits:
+        for relative in sorted(writes):
+            if any(recall.holds(entry, relative) for entry in rule.scope):
+                return ("path", relative)
+    if rule.forbids_commands and command:
+        import enforce
+        entry = enforce.matched_command(command, rule.forbids_commands)
+        if entry and rule.scope:
+            near = recall.inside(root, recall.words(command), cwd, resolve=False) | recall.inside(root, [cwd])
+            if not any(recall.holds(one, relative) for one in rule.scope for relative in near):
+                entry = ""
+        if entry:
+            return ("command", entry)
+    return None
+
+
+def what(match):
+    """A match in words, for the person and for the record's blocking reason."""
+    return "a change to %s" % match[1] if match[0] == "path" else 'a command starting "%s"' % match[1]
+
+
+def mark_given(state, session, agent, rule):
+    """The rule counts as handed to this agent from now: its marker is made, or gets a new time."""
+    not_yet_handed([rule], state, session, agent)
+    try:
+        os.utime(str(state / safe(session) / safe(agent) / safe(rule.stem)), None)
+    except OSError:
+        pass
+
+
+def ended(rule, root):
+    """Why the rule is over, when the plain check can tell (its day was reached, its branch merged):
+    the rule is then retired as at session start. "" when it is not over or cannot be told."""
+    if rule.expiration.get("type") not in ("date", "branch_merged"):
+        return ""
+    from check_rules import Git, check_rule
+    root = pathlib.Path(root)
+    path, git, today = root / rule.file, Git(root), datetime.date.today()
+    if check_rule(path, root, git, today, True).group != "retired":
+        return ""
+    done = check_rule(path, root, git, today, False)
+    return done.why if done.group == "retired" else ""
+
+
+def rule_lines(rules, recall, cwd):
+    """The rules as Claude is given them, each checked for secrets first; one that cannot be checked
+    is named by its id only."""
+    kept, _ = checked_rules(rules, recall, cwd)
+    shown = {rule.file: rule for rule in kept}
+    return "\n".join(recall.rule_text(shown[rule.file]) if rule.file in shown else UNSHOWN % rule.id for rule in rules)
+
+
+def enforced(name, given, data, cwd, root, recall, state, session, agent):
+    """What the kept rules make of a call that does not concern project memory: (the refusal to
+    print, or "", and lines to add to what Claude is given).
+
+    A rule that blocks (a form, and a blocking line that is not off) refuses the call its form
+    matches, unless the plain check finds that the rule has ended: then it is retired and the call
+    goes on. A refusal marks each such rule as given to this agent, and the turn as refused by it."""
+    formed = [rule for rule in recall.load(root)[0] if rule.has_form]
+    if not formed:
+        return "", ""
+    writes, command = targets(name, given, cwd, root, recall)
+    if not writes and not command:
+        return "", ""
+    turn = text_of(data, "prompt_id")
+    told, refusing = [], []
+    for rule in formed:
+        match = matches(rule, writes, command, root, cwd, recall) if rule.blocks else None
+        if match is None:
+            continue
+        why = ended(rule, root)
+        if why:
+            told.append("Retired: %s (%s)" % (rule.instruction, why))
+        else:
+            refusing.append((rule, match))
+    if not refusing:
+        return "", "\n".join(told)
+    for rule, _ in refusing:
+        mark_given(state, session, agent, rule)
+        if turn:
+            first_in_turn(state, session, "%s.%s" % (turn, rule.stem), "refused")
+    first = refusing[0][1]
+    naming = first[1] if first[0] == "path" else "the command %s" % first[1]
+    text = BLOCKED % (rule_lines([rule for rule, _ in refusing], recall, cwd),
+                      "; ".join(what(match) for _, match in refusing), naming)
+    return decision("deny", text), ""
 
 
 # --- Project memory and the instruction files ---------------------------------------------------
@@ -903,6 +1031,14 @@ def answer(event, data):
                 return ""
             if decided:
                 return decided
+        if verdict.kind not in ("writer", "read", "direct"):
+            try:  # whatever goes wrong in the rule test, the call goes on as it would without it
+                ruled, said = enforced(name, given, data, cwd, root, recall, state, session, agent)
+            except Exception:
+                ruled, said = "", ""
+            if ruled:
+                return ruled
+            swept = "\n\n".join(part for part in (said, swept) if part)
         if name == "Bash":
             command = given.get("command") if isinstance(given.get("command"), str) else ""
             rules = recall.rules_for_command(root, command, cwd)

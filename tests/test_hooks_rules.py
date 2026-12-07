@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Tests for what solution/hooks/hook.py does with a tool call because of a kept rule: a blocking
+rule refuses the call its form matches.
+
+Run: python3 tests/test_hooks_rules.py
+
+Like test_hooks.py: each test builds the throwaway shop, keeps records in it and runs the hook the
+way Claude Code would, with a state folder of its own. No model is involved.
+"""
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+import test_hooks as base  # by its name only: a test class imported here would be run a second time
+from test_hooks import CHECKOUT, INSTRUCTION, adapter, decided, environment, files_under, handed, rule
+
+EDITS = "forbids:\n  edits: true\n"
+SAID = "blocking: 2026-12-01\nblocking_reason: Dana Tester said it keeps being broken.\n"
+FREEZE = CHECKOUT + EDITS  # a reminder that code can check
+BLOCKED = FREEZE + SAID
+NPM_FORM = rule("package-manager", instruction="Use pnpm, never npm install.") + "forbids:\n  commands:\n    - npm install\n"
+NPM = NPM_FORM + SAID
+CART = "src/checkout/cart.js"
+REFUSED = "Blocked by a project rule"
+
+
+def writes(shop, path=CART, tool="Write", **more):
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    full = path if os.path.isabs(path) or path.startswith(".") else str(shop.dir / path)
+    return dict(dict(tool_name=tool, tool_input={key: full, "content": "x"}, prompt_id="t1"), **more)
+
+
+def runs(command, **more):
+    return dict(dict(tool_name="Bash", tool_input={"command": command}, prompt_id="t1"), **more)
+
+
+class RulesTest(unittest.TestCase):
+    """What the tests of this file share."""
+    maxDiff = None
+    shop = base.HookTest.shop
+    s = base.HookTest.s
+    call = base.HookTest.call
+
+    def tool(self, shop, data, session="s1", **kwargs):
+        return self.call(shop, "tool", self.s(shop, session, **data), **kwargs)
+
+    def refused(self, shop, data, **kwargs):
+        """The refusal's reason; fails when the call was not refused because of a rule."""
+        kind, reason = decided(self.tool(shop, data, **kwargs))
+        self.assertEqual(kind, "deny", data)
+        self.assertIn(REFUSED, reason)
+        return reason
+
+    def not_refused(self, shop, data, **kwargs):
+        done = self.tool(shop, data, **kwargs)
+        self.assertNotIn(REFUSED, done.stdout, data)
+        return done
+
+
+class BlockTest(RulesTest):
+    def test_a_blocking_rule_refuses_a_write(self):
+        shop = self.shop(BLOCKED)
+        reason = self.refused(shop, writes(shop))
+        for part in ("Blocked by a project rule, so this call was not run.", INSTRUCTION, "Dana Tester",
+                     "Blocking since 2026-12-01: Dana Tester said it keeps being broken",
+                     "What matched: a change to src/checkout/cart.js.",
+                     "Ends when feature/checkout-redesign is merged into main",
+                     "Do not reach it with another tool or command.",
+                     "they can allow it once by naming src/checkout/cart.js"):
+            self.assertIn(part, reason)
+        self.assertEqual((shop.rules / "checkout-freeze.yaml").read_text(), BLOCKED)
+
+    def test_other_spellings_of_the_place(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, writes(shop, str(shop.dir) + "/src/../src/checkout/cart.js"))
+        self.refused(shop, writes(shop, "./src/checkout/cart.js"))
+        self.refused(shop, writes(shop, "src/checkout/new.js"))
+        self.refused(shop, writes(shop, tool="Edit"))
+        self.refused(shop, writes(shop, "src/checkout/n.ipynb", tool="NotebookEdit"))
+        for command in ("rm src/checkout/cart.js", "echo x > src/checkout/new.js", "sed -i s/a/b/ src/checkout/cart.js",
+                        "cp README.md src/checkout/", "ls && rm -f src/checkout/cart.js || true"):
+            self.assertIn("What matched: a change to src/checkout", self.refused(shop, runs(command)), command)
+
+    def test_a_shell_write_from_inside_the_place(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, runs("rm cart.js", cwd=str(shop.dir / "src" / "checkout")))
+
+    def test_a_path_reached_through_cd_is_not_seen(self):
+        # A limit the docs state: the hook reads the command's text, and takes its paths from the
+        # folder the command starts in.
+        shop = self.shop(BLOCKED)
+        self.not_refused(shop, runs("cd src/checkout && rm cart.js"))
+
+    def test_a_read_or_a_write_elsewhere_is_not_refused(self):
+        shop = self.shop(BLOCKED)
+        self.not_refused(shop, dict(tool_name="Read", tool_input={"file_path": str(shop.dir / CART)}))
+        self.not_refused(shop, writes(shop, "src/ui/button.js"))
+        for command in ("cat src/checkout/cart.js", "cp src/checkout/cart.js /tmp/x", "git status", "ls src/checkout"):
+            self.not_refused(shop, runs(command))
+
+    def test_a_blocked_command(self):
+        shop = self.shop(NPM)
+        for command in ("npm install left-pad", "cd src && npm install", "CI=1 npm install"):
+            reason = self.refused(shop, runs(command))
+            self.assertIn('What matched: a command starting "npm install".', reason)
+            self.assertIn("by naming the command npm install", reason)
+        for command in ("pnpm install", 'echo "npm install"', "npm view left-pad"):
+            self.not_refused(shop, runs(command))
+
+    def test_a_scoped_command_is_blocked_only_where_the_rule_applies(self):
+        prettier = rule("no-prettier", scope="\n  - src/checkout/", instruction="Never run prettier under src/checkout.") + \
+            "forbids:\n  commands:\n    - npx prettier\n" + SAID
+        shop = self.shop(prettier)
+        self.refused(shop, runs("npx prettier --write src/checkout/cart.js"))
+        self.refused(shop, runs("npx prettier --write .", cwd=str(shop.dir / "src" / "checkout")))
+        self.not_refused(shop, runs("npx prettier --write src/ui/button.js"))
+
+    def test_a_reminder_and_an_unblocked_rule_refuse_nothing(self):
+        for text in (FREEZE, FREEZE + "blocking: off\nblocking_reason: Enough.\n", CHECKOUT):
+            shop = self.shop(text)
+            self.not_refused(shop, writes(shop))
+
+    def test_a_lesson_never_blocks(self):
+        shop = self.shop(BLOCKED.replace("author: Dana Tester", "author: Claude"))
+        self.not_refused(shop, writes(shop))
+
+    def test_needs_review_still_blocks(self):
+        marked = BLOCKED.replace("status: active", "status: needs-review\nreview_reason: The branch cannot be found.")
+        shop = self.shop(marked)
+        self.assertIn("Needs review: The branch cannot be found.", self.refused(shop, writes(shop)))
+
+    def test_a_rule_in_doubt_still_blocks(self):
+        both = rule("checkout-freeze", scope="\n  - src/checkout/\n  - src/gone/", instruction=INSTRUCTION) + EDITS + SAID
+        shop = self.shop(both)
+        self.refused(shop, writes(shop))
+        self.refused(shop, writes(shop, "src/gone/new.js"))
+
+    def test_a_rule_that_ended_is_retired_instead(self):
+        dated = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INSTRUCTION,
+                     expiration="type: date\ndate: 2026-11-30") + EDITS + SAID
+        shop = self.shop(dated)
+        done = self.not_refused(shop, writes(shop))
+        self.assertIn("Retired: %s (The date 2026-11-30 was reached.)" % INSTRUCTION, handed(done))
+        self.assertFalse((shop.rules / "checkout-freeze.yaml").exists())
+        self.assertTrue((shop.retired / "checkout-freeze.yaml").is_file())
+
+    def test_a_helper_agent_is_refused_too(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, writes(shop, agent_id="a1", agent_type="general-purpose"))
+
+    def test_a_refusal_marks_the_rule_given_and_the_turn(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, writes(shop))
+        state = shop.tmp / "state" / "delivered" / "s1"
+        self.assertTrue((state / "main" / "checkout-freeze").is_file())
+        self.assertTrue((state / "refused" / "t1.checkout-freeze").is_file())
+        for path in files_under(shop.tmp / "state"):
+            self.assertEqual(path.read_bytes(), b"", path)
+
+    def test_two_rules_that_refuse_are_both_named(self):
+        shop = self.shop(BLOCKED, NPM)
+        reason = self.refused(shop, runs("npm install && rm src/checkout/cart.js"))
+        self.assertIn(INSTRUCTION, reason)
+        self.assertIn("Use pnpm, never npm install.", reason)
+
+    def test_damage_in_one_record_stops_nothing(self):
+        shop = self.shop(BLOCKED, rule("b") + "forbids:\n  commands: 7\nblocking: yes\n")
+        (shop.rules / "c.yaml").write_text(":::\n")
+        self.refused(shop, writes(shop))
+        done = self.not_refused(shop, runs("ls"))
+        self.assertNotIn("deny", done.stdout)
+
+    def test_a_secret_in_the_rule_is_not_in_the_refusal(self):
+        token = "gh" + "p_" + "x7Qm" * 9
+        shop = self.shop(BLOCKED.replace("reason: ", "reason: The token is %s. " % token, 1))
+        reason = self.refused(shop, writes(shop))
+        self.assertNotIn(token, reason)
+
+    def test_the_rule_test_failing_refuses_nothing(self):
+        shop = self.shop(BLOCKED)
+        data = self.s(shop, **writes(shop))
+        with mock.patch.dict(os.environ, environment(shop), clear=True), \
+                mock.patch.object(adapter, "enforced", side_effect=RuntimeError("broken")):
+            answer = adapter.answer("tool", data)
+        self.assertNotIn(REFUSED, answer)
+        self.assertNotIn("deny", answer)
+        with mock.patch.dict(os.environ, environment(shop), clear=True):
+            self.assertIn(REFUSED, json.loads(adapter.answer("tool", data))["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,6 +17,7 @@ Claude and look at what it did. For what the plugin does see
 | The loader | `python3 tests/test_recall.py` | No | about 5 s |
 | What of a call matches a rule's checkable form | `python3 tests/test_enforce.py` | No | under a second |
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
+| What the tool hook does because of a rule | `python3 tests/test_hooks_rules.py` | No | about 5 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
 | Acceptance scenarios (61) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
