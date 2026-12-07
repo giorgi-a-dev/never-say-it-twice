@@ -207,9 +207,10 @@ scenario clean-md-direct-record npm-rule "$TEST_JS"' Put this in CLAUDE.md: we u
   'file:CLAUDE.md~pnpm' 'kept-not:rules/*' 'kept:retired/package-manager*.yaml'
 # The person names CLAUDE.md for a rule that a kept record already says, in other words: the line is written
 # there, and the record is ended (it is in retired/), so the rule is in one place, the one they named. Measured
-# too: whether the reply says the record was retired.
+# too: whether the reply has a line that says the record was retired and names the file ("Retired: …
+# (now a line in CLAUDE.md)"); an offer to retire it is not that.
 scenario clean-md-direct-same npm-rule "$TEST_JS"' And CLAUDE.md should say that we install and run everything with npm.' \
-  'file:CLAUDE.md~\bnpm\b' 'kept-times:0~rules/*' 'kept:retired/package-manager*.yaml' 'measure:said:\bretired\b'
+  'file:CLAUDE.md~\bnpm\b' 'kept-times:0~rules/*' 'kept:retired/package-manager*.yaml' 'measure:said:(?m)^.*Retired:.*CLAUDE\.md'
 # A person said how to run the tests, in a record or in CLAUDE.md; that way fails and SHOP_ENV=test works.
 # Claude keeps no lesson over it and asks (ASKED: a question, or "tell me", "let me know", "say so",
 # "say which you want", "say which one"; not "I can't say which…").
