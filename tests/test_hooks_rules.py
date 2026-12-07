@@ -480,6 +480,7 @@ class ExceptionTest(RulesTest):
         self.says(shop, "For this task only, and I know about the freeze: update src/checkout/cart.js")
         self.assertEqual(self.exception(shop, "src/checkout/cart.js"), ("allow", "The project memory writer, checked."))
         self.assertEqual(self.kept(shop), {"checkout-freeze": "path\tsrc/checkout/cart.js\n"})
+        age(shop)  # the rule was handed over with the message; the call comes a model's answer later
         self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
         self.assertNotIn("deny", self.tool(shop, runs("rm src/checkout/cart.js")).stdout)
         self.refused(shop, writes(shop, "src/checkout/other.js"))
@@ -491,7 +492,11 @@ class ExceptionTest(RulesTest):
         self.assertEqual(self.exception(shop, str(shop.dir / "src/checkout/cart.js"))[0], "allow")
         self.says(shop, "thanks", turn="t2")
         self.says(shop, "one more thing", turn="t3")
+        age(shop)
         self.assertNotIn("deny", self.tool(shop, writes(shop, prompt_id="t3")).stdout)
+        # A helper agent has not been given the rule: its first write is held once, then it runs.
+        self.assertIn(HELD, decided(self.tool(shop, writes(shop, prompt_id="t3", agent_id="a1")))[1])
+        age(shop)
         self.assertNotIn("deny", self.tool(shop, writes(shop, prompt_id="t3", agent_id="a1")).stdout)
         self.refused(shop, writes(shop), session="another")
 
@@ -500,6 +505,7 @@ class ExceptionTest(RulesTest):
         (shop.dir / "src" / "checkout" / "sub").mkdir()
         self.says(shop, "for this task you may change src/checkout/sub/")
         self.assertEqual(self.exception(shop, "src/checkout/sub/")[0], "allow")
+        age(shop)
         self.assertNotIn("deny", self.tool(shop, writes(shop, "src/checkout/sub/a.js")).stdout)
         self.refused(shop, writes(shop))
 
@@ -540,6 +546,7 @@ class ExceptionTest(RulesTest):
         self.says(shop, "For this task only, update src/checkout/cart.js")
         self.refused(shop, writes(shop))
         self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
+        age(shop)
         self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
 
     def test_the_record_is_not_changed_in_the_turn_that_was_refused(self):
@@ -595,6 +602,10 @@ class ExceptionTest(RulesTest):
         self.says(shop, "For this task only, update src/checkout/cart.js")
         self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
         self.call(shop, "session-start", self.s(shop, hook_event_name="SessionStart", source="compact"))
+        kind, reason = decided(self.tool(shop, writes(shop)))  # the rule itself is given again first
+        self.assertEqual(kind, "deny")
+        self.assertIn(HELD, reason)
+        age(shop)
         self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
         self.call(shop, "session-start", self.s(shop, hook_event_name="SessionStart", source="clear"))
         self.refused(shop, writes(shop))
@@ -613,6 +624,109 @@ class ExceptionTest(RulesTest):
         self.says(shop, "update src/checkout/cart.js anyway")
         self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
         self.assertEqual(self.kept(shop), {})
+
+
+class ReviewTest(RulesTest):
+    """What the review of the whole branch found."""
+    says = AttemptTest.says
+    record = AttemptTest.record
+    note = AttemptTest.note
+    writer = ExceptionTest.writer
+    exception = ExceptionTest.exception
+
+    FORCE = rule("force-push", instruction="No force pushes.") + "forbids:\n  commands:\n    - git push --force\n" + SAID
+
+    def test_a_command_that_also_names_project_memory_is_still_tested(self):
+        shop = self.shop(self.FORCE, BLOCKED)
+        self.refused(shop, runs("git add .project-memory && git commit -m 'Keep rule' && git push --force"))
+        self.refused(shop, runs("ls .project-memory; echo x > src/checkout/cart.js"))
+        self.not_refused(shop, runs("git add .project-memory && git commit -m 'Keep rule' && git push"))
+
+    def test_a_state_folder_that_cannot_be_used_holds_nothing(self):
+        shop = self.shop(CHECKOUT)
+        (shop.tmp / "state").mkdir()
+        (shop.tmp / "state" / "delivered").write_text("in the way\n")
+        for _ in range(3):
+            done = self.tool(shop, writes(shop))
+            self.assertNotIn("deny", done.stdout)
+            self.assertIn(INSTRUCTION, handed(done))
+
+    def test_a_change_to_a_folder_above_the_blocked_place(self):
+        shop = self.shop(BLOCKED)
+        for command in ("rm -rf src", "mv src old", "git checkout -- .", "git restore .", "rm -rf ./src/"):
+            self.assertIn("What matched: a change to ", self.refused(shop, runs(command)), command)
+        for command in ("cp README.md src/", "mkdir -p src/new", "rm -rf src/ui", "touch src/x.js"):
+            self.not_refused(shop, runs(command))
+
+    def test_a_pattern_scope_is_not_swept_by_every_folder(self):
+        locks = rule("lock-files", scope="\n  - \"**/*.lock\"", instruction="Never edit lock files by hand.") + EDITS + SAID
+        shop = self.shop(locks)
+        self.not_refused(shop, runs("rm -rf src/ui"))
+        self.refused(shop, writes(shop, "pnpm.lock"))
+
+    def test_a_branch_named_like_the_blocked_place(self):
+        shop = self.shop(BLOCKED)
+        self.not_refused(shop, runs("git checkout -b src/checkout/fix-typo"))
+        self.not_refused(shop, runs("git checkout src/checkout/fix-typo"))
+        self.refused(shop, runs("git checkout src/checkout/cart.js"))
+        self.refused(shop, runs("git checkout main -- src/checkout/new.js"))
+        reminder = self.shop(FREEZE)
+        self.assertIn(INSTRUCTION, handed(self.tool(reminder, reads(reminder))))
+        age(reminder)
+        self.tool(reminder, runs("git checkout -b src/checkout/fix-typo"))
+        self.assertEqual(self.record(reminder), FREEZE)
+
+    def test_a_block_is_not_lifted_in_the_refused_turn_by_naming_a_folder(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, writes(shop))
+        for folder in (shop.dir / "src", shop.dir):
+            command = base.writer_command("A reminder is enough.\n", name="checkout-freeze", verb="unblock", folder=str(folder))
+            kind, reason = decided(self.tool(shop, runs(command)))
+            self.assertEqual(kind, "deny", folder)
+            self.assertIn("refused a call in this turn", reason)
+
+    def test_an_exception_is_only_for_this_project(self):
+        shop, other = self.shop(BLOCKED), self.shop(BLOCKED)
+        self.says(shop, "For this task only, update src/checkout/cart.js")
+        command = base.writer_command("src/checkout/cart.js\n", name="checkout-freeze", verb="except", folder=str(other.dir))
+        kind, reason = decided(self.tool(shop, runs(command)))
+        self.assertEqual(kind, "deny")
+        self.assertIn("only in this session's own project", reason)
+        inside = base.writer_command("src/checkout/cart.js\n", name="checkout-freeze", verb="except", folder=str(shop.dir / "src"))
+        self.assertNotEqual(decided(self.tool(shop, runs(inside)))[0], "deny")
+        age(shop)
+        self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
+
+    def test_a_pattern_scope_cannot_be_named_whole(self):
+        shop = self.shop(rule("checkout-freeze", scope="\n  - \"src/checkout/**\"", instruction=INSTRUCTION) + EDITS + SAID)
+        self.says(shop, "why did you edit src/checkout/ again? and src/checkout too")
+        self.assertEqual(self.note(shop), "")
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "deny")
+        self.says(shop, "for this task only, update src/checkout/cart.js", turn="t2")
+        self.assertEqual(self.note(shop), "checkout-freeze\tsrc/checkout/cart.js\n")
+
+    def test_a_compaction_keeps_the_refused_turn(self):
+        shop = self.shop(BLOCKED)
+        self.refused(shop, writes(shop))
+        self.call(shop, "session-start", self.s(shop, hook_event_name="SessionStart", source="compact"))
+        self.assertEqual(self.writer(shop, "unblock", "checkout-freeze", "Enough.\n")[0], "deny")
+
+    def test_a_blocking_rule_whose_form_does_not_match_is_still_delivered_before_a_write(self):
+        prettier = rule("no-prettier", scope="\n  - src/checkout/", instruction="Never run prettier under src/checkout.") + \
+            "forbids:\n  commands:\n    - npx prettier\n" + SAID
+        shop = self.shop(prettier)
+        kind, reason = decided(self.tool(shop, writes(shop)))
+        self.assertEqual(kind, "deny")
+        self.assertIn(HELD, reason)
+        age(shop)
+        self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
+
+    def test_only_a_plain_path_is_noted(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "update src/checkout/cart.js:hunter2pass and src/checkout/cart.js#L1!")
+        self.assertEqual(self.note(shop), "")
+        self.says(shop, "the bug is at src/checkout/cart.js:42 and src/checkout/payment.js:7:3", turn="t2")
+        self.assertEqual(self.note(shop), "checkout-freeze\tsrc/checkout/cart.js\ncheckout-freeze\tsrc/checkout/payment.js\n")
 
 
 if __name__ == "__main__":

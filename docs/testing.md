@@ -748,11 +748,20 @@ changes under `src/checkout/` and is blocking, one forbids changes under `src/ui
 | Session start | 191.1 | 195.7 |
 | Stop | 46.7 | 52.4 |
 
-The aim was an ordinary call within 5 ms of main's: a read costs 0.2 ms more, a write 4.5 ms and a
-shell command 4.7 ms. A read or a search skips the rule test; a write or a shell command loads the
-records once more for it. A first measurement, before reads skipped it, had the read at 2.4 ms more.
-The rows that do not touch the rule test (the writer call, session start, Stop) differ from main by
-the noise of one run of the script.
+The aim was an ordinary call within 5 ms of main's. In this run a read costs 0.2 ms more, a write
+4.5 ms and a shell command 4.7 ms. A read or a search skips the rule test; a write or a shell command
+loads the records once more for it and, for a shell command, reads the command's parts. A first
+measurement, before reads skipped it, had the read at 2.4 ms more. The rows that do not touch the
+rule test (the writer call, session start, Stop) differ from main by the noise of one run of the
+script.
+
+After the fixes that followed the review of the branch (more of a shell command is read: keywords,
+folders above a blocked place, `git checkout`), the tool-call rows were timed three more times. The
+machine was noisier (main's own read row ranged from 49.4 to 57.5 ms), so these are ranges of the
+difference to main in the same run: a read 0.0 to 1.3 ms, a write 3.7 to 6.0 ms, a shell command 5.9
+to 7.6 ms, a refused call 57.9 to 59.8 ms in all. **For a shell command the aim is missed** by 1 to 3
+ms. Most of what a shell command pays is Python reading `enforce.py`, which the hooks load without a
+bytecode cache.
 
 What these runs do not show:
 

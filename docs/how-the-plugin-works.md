@@ -431,8 +431,9 @@ Look at the call again with them in mind. If it fits them, make it again: it is 
 ```
 
 This promises that the rule arrives before the write, not that Claude then follows it: it holds for
-every path rule, a reminder like any other, the second call runs, and a held call counts for
-nothing. A call sent in the same step as the held one (several writes at once) is held too when it
+every path rule, blocking or not, the second call runs unless a blocking rule forbids it, and a held
+call counts for nothing. When the plugin's data folder cannot be written, nothing is held: the hold
+would come back on every call. A call sent in the same step as the held one (several writes at once) is held too when it
 comes within 1.5 seconds. The same is done for a shell command that a rule forbids when the rule
 has not reached Claude yet, such as a deploy script under a task rule whose record it has not read.
 
@@ -718,8 +719,8 @@ carries the permission for its own scripts, and the hook approves the writer's c
 checked it.
 
 The plugin costs time on every tool call: about 50 ms on a Linux disk, most of it Python starting.
-The rule test of this page's section 6 adds under 5 ms to a write or a shell command and nothing
-measurable to a read. After every shell command one more hook starts, to see whether it failed: about
+The rule test of this page's section 6 adds about 5 ms to a write, 6 to 8 ms to a shell command, and
+nothing measurable to a read. After every shell command one more hook starts, to see whether it failed: about
 30 ms on a Linux disk. With the plugin on a Windows drive under WSL every hook is several times
 slower. The numbers are in [testing.md](testing.md#timings).
 
@@ -759,6 +760,20 @@ slower. The numbers are in [testing.md](testing.md#timings).
   Claude not to take another route; nothing stops it. Seen as writes in a shell command: a `>` or `>>`
   redirect, `rm`, `rmdir`, `mv`, `touch`, `mkdir`, `tee`, `truncate`, the last word of `cp`, `ln` and
   `install`, `sed` and `perl` run in place, and `git rm`, `mv`, `restore` and `checkout` with a path.
+  A command that removes, moves away or restores a folder above the blocked place (`rm -rf src`,
+  `mv src old`, `git checkout -- .`) is seen too.
+- **Spellings the reading misses,** each tried and not caught: an option between a command's words
+  (`git -C . push --force`, `npm --silent install`); a wrapper with a value (`sudo -u bob rm …`,
+  `timeout 60 npm install`); `cp -t legacy/ a`; a `>&` or `>|` redirect to a file; a path through a
+  link in a shell command (a file tool through the link is caught); a short form or alias of a
+  command (`npm i` for `npm install`); `git stash`, `git reset --hard`, `git clean` and `git apply`.
+- **The plugin's own notes are not guarded.** The exceptions and what your message named are small
+  files in the plugin's data folder, outside the project. A shell command that wrote there could
+  note an exception you did not give. No test run showed Claude doing that; nothing stops it.
+- **What is noted of your message** is each word that reads as a plain path under a rule's scope
+  (`file.js:42` as the file) and each forbidden command written out. A word that is not a plain path
+  is not noted, so a file with a space or an odd character in its name cannot be named for an
+  exception.
 - **Only two kinds of rule.** A place not to change, and commands not to run, matched by their first
   words. A rule about what is written ("no console.log under src/") or how something is done cannot
   be checked and stays a reminder.

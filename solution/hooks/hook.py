@@ -175,6 +175,10 @@ NOT_BLOCKED = ("It was let through, and the rule's record could not be changed, 
 REFUSE_EXCEPT = ("Not done: the person's message does not name %s. An exception covers only what they name "
                  "themselves. Tell them it is blocked and ask.")
 REFUSE_OUTSIDE = "Not done: the rule %s does not forbid %s, so there is nothing to except."
+REFUSE_ELSEWHERE = "Not done: an exception is granted only in this session's own project."
+# A path of the person's message that is noted (note_named): a plain path, with file:line taken off.
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_./@+-]+")
+LINE_NUMBER = re.compile(r"(?::\d+){1,2}\Z")
 REFUSE_SAME_TURN = ("Not done: this rule refused a call in this turn. It is changed only after a new message from "
                     "the person. Tell them what was blocked and ask.")
 CHANGING = ("keep", "replace", "retire", "unblock", "activate", "review")
@@ -237,8 +241,8 @@ def newest_change(folder):
 
 def forget(state, session, keep=()):
     """Forgets what this session was handed, and the sessions not touched for STALE_DAYS days. The
-    folders named in keep stay: after a compaction, the exceptions the person gave and what their
-    last messages named."""
+    folders named in keep stay: after a compaction, the exceptions the person gave, what their last
+    messages named, and which rule refused a call in which turn."""
     folder = state / safe(session)
     if keep and folder.is_dir():
         for inner in folder.iterdir():
@@ -354,27 +358,45 @@ def tool_paths(name, given, cwd, recall):
 # --- A rule that code can check -----------------------------------------------------------------
 
 def targets(name, given, cwd, root, recall):
-    """(the paths the call would change, relative to the project folder, and the command's text for a
-    shell command). A file tool changes its file; a shell command what enforce.written_paths finds in
-    it, taken from the folder it runs in."""
+    """(the paths the call would change, relative to the project folder; the command's text for a
+    shell command; the paths it removes, moves away or restores whole, "." for the project folder
+    itself). A file tool changes its file; a shell command what enforce.written_paths finds in it,
+    taken from the folder it runs in. A word of git checkout counts as a path when it exists there."""
     if name in WRITE_TOOLS:
         path = given.get("notebook_path" if name == "NotebookEdit" else "file_path")
-        return (recall.inside(root, [os.path.join(cwd, path)]) if isinstance(path, str) and path else set()), ""
+        return (recall.inside(root, [os.path.join(cwd, path)]) if isinstance(path, str) and path else set()), "", set()
     if name == "Bash" and isinstance(given.get("command"), str):
         import enforce
-        return recall.inside(root, enforce.written_paths(given["command"]), cwd, resolve=False), given["command"]
-    return set(), ""
+        command = given["command"]
+
+        def exists(word):
+            return os.path.lexists(os.path.join(cwd, word))
+
+        written, whole = enforce.writes_of(command, exists)
+        swept = set()
+        for path in whole:
+            if os.path.realpath(os.path.join(cwd, path)) == os.path.realpath(str(root)):
+                swept.add(".")
+            swept |= recall.inside(root, [path], cwd, resolve=False)
+        return recall.inside(root, written, cwd, resolve=False), command, swept
+    return set(), "", set()
 
 
-def matches(rule, writes, command, root, cwd, recall):
-    """What of the call the rule's form matches: ("path", a written path inside its scope),
-    ("command", the forbids entry the command starts with), or None. A path is matched by its text,
-    whether or not it exists, and so is a rule with a scope entry that is gone. A command of a rule
-    with a scope matches only where the rule applies: the command names a path in the scope, or runs
-    in a folder inside it."""
+def matches(rule, writes, command, root, cwd, recall, swept=()):
+    """What of the call the rule's form matches: ("path", a written path inside its scope, or a folder
+    above a scope entry that the command removes, moves away or restores whole), ("command", the
+    forbids entry the command starts with), or None. A path is matched by its text, whether or not it
+    exists, and so is a rule with a scope entry that is gone. A command of a rule with a scope
+    matches only where the rule applies: the command names a path in the scope, or runs in a folder
+    inside it."""
     if rule.forbids_edits:
         for relative in sorted(writes):
             if any(recall.holds(entry, relative) for entry in rule.scope):
+                return ("path", relative)
+        starts = [recall.fixed_start(recall.clean_entry(entry)) for entry in rule.scope]
+        for relative in sorted(swept):
+            above = relative.rstrip("/")
+            if any(start and (above == "." or start.startswith(above + "/")) for start in starts):
                 return ("path", relative)
     if rule.forbids_commands and command:
         import enforce
@@ -394,12 +416,15 @@ def what(match):
 
 
 def mark_given(state, session, agent, rule):
-    """The rule counts as handed to this agent from now: its marker is made, or gets a new time."""
+    """The rule counts as handed to this agent from now: its marker is made, or gets a new time.
+    False when there is no marker afterwards (the state folder cannot be used): then nothing can
+    tell later that the rule was given, and the caller must not hold a call for it."""
     not_yet_handed([rule], state, session, agent)
     try:
         os.utime(str(state / safe(session) / safe(agent) / safe(rule.stem)), None)
     except OSError:
-        pass
+        return False
+    return own(state)
 
 
 def given(state, session, agent, rule, now=None):
@@ -445,7 +470,8 @@ def session_file(state, session, *parts):
 def note_named(root, state, session, prompt, recall):
     """Notes what the person's message names that falls under a rule code can check: for each such
     rule, the paths inside its scope (a file, or a folder strictly inside; not a folder that is a
-    scope entry itself, which names the rule's whole reach) and the forbidden commands written out.
+    scope entry itself or the fixed start of a pattern entry, which names the rule's whole reach;
+    only a plainly written path, a file:line taken as the file) and the forbidden commands written out.
     One line each, "<the record's file name without .yaml><tab><the path or the command>", in
     state/<session>/named/now; the note of the message before moves to named/before. Nothing else of
     the message is written. With no such rule there is no note, and an earlier one is removed."""
@@ -463,9 +489,14 @@ def note_named(root, state, session, prompt, recall):
     for rule in formed:
         whole = {recall.clean_entry(entry) for entry in rule.scope
                  if entry.strip().endswith("/") or os.path.isdir(os.path.join(str(root), recall.clean_entry(entry)))}
+        whole |= {recall.fixed_start(recall.clean_entry(entry)) for entry in rule.scope if recall.is_pattern(entry)}
         if rule.forbids_edits:
-            lines += ["%s\t%s" % (rule.stem, path) for path in paths
-                      if path not in whole and any(recall.holds(entry, path) for entry in rule.scope)]
+            for path in paths:
+                path = LINE_NUMBER.sub("", path)  # "cart.js:42" names cart.js
+                line = "%s\t%s" % (rule.stem, path)
+                if (PLAIN_NAME.fullmatch(path) and path not in whole and line not in lines
+                        and any(recall.holds(entry, path) for entry in rule.scope)):
+                    lines.append(line)
         lines += ["%s\t%s" % (rule.stem, " ".join(entry.split()))
                   for entry in enforce.named_entries(prompt, rule.forbids_commands)]
     if now.is_file():
@@ -594,8 +625,9 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
        matches, unless the plain check finds that the rule has ended: then it is retired and the call
        goes on. A refusal marks each such rule as given to this agent, and the turn as refused by it.
     2. Otherwise the call is held, once, when a rule that applies has not been given to this agent
-       (see given): a rule with a scope that holds a path the call would change, form or no form, or
-       a rule that does not block whose form the call matches. The rules are marked as given, or
+       (see given): a rule with a scope that holds a path the call would change, form or no form,
+       blocking or not, or a rule that does not block whose form the call matches. A rule whose marker
+       cannot be made is not held for: the hold would come back on every call. The rules are marked as given, or
        their markers get a new time, and Claude gets them as the reason. Nothing is counted.
     3. Otherwise, a rule Claude had been given, with a form the call matches and no blocking line
        (not even off): unless the person's last two messages name what matched (see note_named),
@@ -606,13 +638,13 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     rules = recall.load(root)[0]
     if not any(rule.has_form or rule.scope for rule in rules):
         return "", ""
-    writes, command = targets(name, given_input, cwd, root, recall)
+    writes, command, swept = targets(name, given_input, cwd, root, recall)
     if not writes and not command:
         return "", ""
     turn = text_of(data, "prompt_id")
     told, refusing, matched = [], [], []
-    for rule in rules:
-        match = matches(rule, writes, command, root, cwd, recall) if rule.has_form else None
+    for rule in list(rules):
+        match = matches(rule, writes, command, root, cwd, recall, swept) if rule.has_form else None
         if match is None or covers(excepted(state, session, rule, turn), match):
             continue  # nothing of the rule's, or what the person excepted: not refused, not counted
         if not rule.blocks:
@@ -621,6 +653,7 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
         why = ended(rule, root)
         if why:
             told.append("Retired: %s (%s)" % (rule.instruction, why))
+            rules = [one for one in rules if one is not rule]  # over: nothing is held for it below
         else:
             refusing.append((rule, match))
     if refusing:
@@ -635,12 +668,11 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
         return decision("deny", text), ""
 
     applying = [rule for rule, _ in matched]
-    applying += [rule for rule in rules if rule not in applying and rule.scope and not rule.blocks and any(
+    applying += [rule for rule in rules if rule not in applying and rule.scope and any(
         recall.holds(entry, relative) for entry in rule.scope for relative in writes)]
     late = [rule for rule in applying if not given(state, session, agent, rule)]
+    late = [rule for rule in late if mark_given(state, session, agent, rule)]  # no marker, no hold: it would come back
     if late:
-        for rule in late:
-            mark_given(state, session, agent, rule)
         return decision("deny", "\n".join([HELD % rule_lines(late, recall, cwd)] + told)), ""
     for rule, match in matched:
         if rule.blocking == "" and not covers(named(state, session, rule), match):
@@ -938,15 +970,23 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
     session = text_of(data, "session_id") or "no-session"
     if verdict.kind == "writer":
         import gate
-        if not this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
-            return NO_ANSWER, ""
+        folder = gate.writer_folder(verdict.detail)
+        ours = this_project(folder, root, memory.find_project(cwd))
+        # A folder inside this project names this project's store too (the writer finds it upward):
+        # the checks below hold for it, though only a call for the project itself is approved here.
+        here = ours or os.path.realpath(str(memory.find_project(folder))) == os.path.realpath(str(root))
         first, _, body = gate.writer_text(verdict.detail).partition("\n")
         verb, _, name = first.partition(" ")
         if verb == "except":  # raises when it cannot be decided: the caller then refuses the call
+            if not here:
+                return decision("deny", REFUSE_ELSEWHERE), ""
             import recall
-            return grant(name, body, root, state_folder(), session, turn, recall) or decision("allow", ALLOW_WRITER), ""
-        if turn and verb in CHANGING and marked(state_folder(), session, "%s.%s" % (turn, name), "refused"):
+            refusal = grant(name, body, root, state_folder(), session, turn, recall)
+            return refusal or (decision("allow", ALLOW_WRITER) if ours else NO_ANSWER), ""
+        if here and turn and verb in CHANGING and marked(state_folder(), session, "%s.%s" % (turn, name), "refused"):
             return decision("deny", REFUSE_SAME_TURN), ""
+        if not ours:
+            return NO_ANSWER, ""
         asked = ""
         if turn:
             try:  # whatever goes wrong here, the writer is approved as before
@@ -1237,7 +1277,8 @@ def answer(event, data):
         resumed = data.get("source") == "resume"
         if not resumed:
             try:
-                forget(state, session, keep=("excepted", "named") if data.get("source") == "compact" else ())
+                kept = ("excepted", "named", "refused") if data.get("source") == "compact" else ()
+                forget(state, session, keep=kept)
             except OSError:
                 pass
         deadline = STARTED + CHECK_SECONDS  # the sweep and the check share the check's time
@@ -1298,7 +1339,7 @@ def answer(event, data):
                 not_yet_handed([pathlib.PurePath(stem + ".yaml")], state, session, agent)
         except Exception:
             pass
-        if verdict.kind not in ("writer", "read", "direct"):
+        if verdict.kind not in ("writer", "direct"):  # also a command that reads or commits the store beside its work
             try:  # whatever goes wrong in the rule test, the call goes on as it would without it
                 ruled, said = enforced(name, given, data, cwd, root, recall, state, session, agent)
             except Exception:

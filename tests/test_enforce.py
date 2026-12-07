@@ -82,6 +82,49 @@ class WrittenTest(unittest.TestCase):
         self.assertEqual(w("rm legacy/a '"), [])
 
 
+class ReviewTest(unittest.TestCase):
+    """What the review of the whole branch found."""
+
+    def test_a_command_inside_if_or_for(self):
+        match = lambda command: enforce.matched_command(command, ["npm install"])
+        self.assertEqual(match("if true; then npm install; fi"), "npm install")
+        self.assertEqual(match("if npm install; then echo ok; else npm install; fi"), "npm install")
+        self.assertEqual(match("while true; do npm install; done"), "npm install")
+        self.assertEqual(enforce.written_paths("for f in a b; do rm legacy/$f; done"), ["legacy/$f"])
+
+    def test_a_command_by_its_full_path_or_over_two_lines(self):
+        match = lambda command: enforce.matched_command(command, ["npm install"])
+        self.assertEqual(match("/usr/bin/npm install"), "npm install")
+        self.assertEqual(match("npm \\\n  install left-pad"), "npm install")
+        self.assertEqual(enforce.written_paths("/bin/rm -f legacy/a"), ["legacy/a"])
+
+    def test_perl_with_a_module_and_git_restore_staged_write_nothing(self):
+        self.assertEqual(enforce.written_paths("perl -Mstrict -ne print legacy/a.txt"), [])
+        self.assertEqual(enforce.written_paths("perl -Mstrict -pi -e s/a/b/ legacy/a.txt"), ["s/a/b/", "legacy/a.txt"])
+        self.assertEqual(enforce.written_paths("git restore --staged legacy/a.txt"), [])
+        self.assertEqual(enforce.written_paths("git restore --staged --worktree legacy/a.txt"), ["legacy/a.txt"])
+
+    def test_git_checkout_of_a_branch_writes_no_path(self):
+        w = enforce.written_paths
+        self.assertEqual(w("git checkout -b src/checkout/fix-typo"), [])
+        self.assertEqual(w("git checkout -B legacy/next origin/main"), [])
+        self.assertEqual(w("git checkout legacy/next", exists=lambda path: False), [])
+        self.assertEqual(w("git checkout legacy/a.txt", exists=lambda path: True), ["legacy/a.txt"])
+        self.assertEqual(w("git checkout main -- legacy/a.txt", exists=lambda path: False), ["legacy/a.txt"])
+        self.assertEqual(w("git checkout legacy/a.txt"), ["legacy/a.txt"])  # nobody to ask: counted
+
+    def test_paths_a_command_removes_moves_or_restores_whole(self):
+        s = enforce.swept_paths
+        self.assertEqual(s("rm -rf src"), ["src"])
+        self.assertEqual(s("mv src old"), ["src"])
+        self.assertEqual(s("git checkout -- ."), ["."])
+        self.assertEqual(s("git restore ."), ["."])
+        self.assertEqual(s("git rm -r src"), ["src"])
+        self.assertEqual(s("mv a.txt src/"), ["a.txt"])  # the file goes away; the folder it goes into stays
+        for command in ("cp README.md src/", "touch src", "mkdir -p src/new", "echo x > src", "git checkout -b src/x"):
+            self.assertEqual(s(command), [], command)
+
+
 class NamedTest(unittest.TestCase):
     def test_entries_written_out(self):
         n = enforce.named_entries
