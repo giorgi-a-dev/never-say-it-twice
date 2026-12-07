@@ -516,8 +516,8 @@ are now:
   person asks for its rule in an instruction file. One round of the 21 scenarios there were then,
   three more runs of `clean-md-direct-same`, and two more of each of seven other `clean-*` scenarios
   and of `secret-claude-md`.
-- **As shipped:** the text of commit `8c3cc1d`, which differs from `06cd285` by one sentence and one
-  bullet (a file named for a rule ends a record only for the same place, task and time). **No full
+- **As shipped:** the text of commit `8c3cc1d`, which differs from `06cd285` by one sentence, three
+  words in a row's condition and one bullet (a file named for a rule ends a record only for the same place, task and time). **No full
   round on this text.** It was run on seven scenarios only: `clean-md-direct-narrower` three times,
   and twice each `clean-md-direct-same`, `clean-md-direct-record`, `clean-md-direct-replace`,
   `clean-md-direct`, `clean-lesson-md` and `clean-exception`. The other 14 `clean-*` scenarios were
@@ -548,9 +548,10 @@ are now:
 | `clean-md-direct-same` | not run | not run | **1 of 3** (added after; the scenario run on this text) | 4 of 4 | 2 of 2 |
 | `clean-md-direct-narrower` | not run | not run | not run | 3 of 3 (added after; the scenario run on this text) | 3 of 3 |
 
-The three `clean-md-direct*` scenarios were added late and passed before their wording was added
-too: they guard the behaviour, they did not show that the wording was needed. What showed it is one
-run of `secret-claude-md` (below).
+The five `clean-md-direct*` scenarios were added late. Four of them (all but `clean-md-direct-same`)
+passed before their wording was added too: they guard the behaviour, they did not show that the
+wording was needed. What showed it is `clean-md-direct-same`, which failed in 2 of 3 runs before its
+wording, and one run of `secret-claude-md` (below).
 
 **What went wrong before, read run by run:**
 

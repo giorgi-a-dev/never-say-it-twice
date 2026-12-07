@@ -663,8 +663,8 @@ check. The numbers are in [testing.md](testing.md#timings).
   writer only catches the same instruction kept under a second name in the same words (spacing,
   capitals and closing punctuation aside), with the same scope and `applies_when`. In the last
   full round each of the 21 scenarios it then had passed, on a small test project with one or two
-  instruction files of a few lines. The text as shipped differs from that round's by one sentence
-  and one bullet, and was run on seven scenarios, all of which passed. The counts and what they do
+  instruction files of a few lines. The text as shipped differs from that round's by one sentence,
+  three words in a row's condition and one bullet, and was run on seven scenarios, all of which passed. The counts and what they do
   not cover are in
   [testing.md](testing.md#results-keeping-the-instructions-clean-2026-12-07).
 - **Only when something is said.** A contradiction that arrives another way (a git merge, a hand
