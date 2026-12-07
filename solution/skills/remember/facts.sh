@@ -42,12 +42,14 @@ echo "Author: $author"
 echo "Main branch: ${main:-unknown}"
 echo "Branches: $(git branch -a --format='%(refname:short)' 2>/dev/null | tr '\n' ' ')"
 
-# The instruction files: plain find, links not followed, errors from folders it may not read dropped.
+# The instruction files: plain find, links to folders not followed, a link to a file counts (CLAUDE.md ->
+# AGENTS.md), a dangling one does not; errors from folders it may not read dropped.
 files="$(find . -maxdepth 8 \( -type d \( -name .git -o -name .project-memory -o -name node_modules \
   -o -name vendor -o -name dist -o -name build -o -name target -o -name .venv -o -name venv \
   -o \( -name '.?*' ! -name .claude \) \) -prune \) -o \
-  -type f \( -iname CLAUDE.md -o -iname CLAUDE.local.md -o \( -path './.claude/rules/*' -iname '*.md' \) \) \
-  -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort 2>/dev/null)"
+  \( -type f -o -type l \) \( -iname CLAUDE.md -o -iname CLAUDE.local.md -o \( -path './.claude/rules/*' -iname '*.md' \) \) \
+  -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort 2>/dev/null |
+  while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done)"
 if [ -z "$files" ]; then
   echo "Instruction files in this project: (none)"
 else
@@ -56,7 +58,7 @@ else
   while IFS= read -r f; do
     count=$((count + 1))
     if [ "$count" -le 40 ]; then
-      lines="$(wc -l < "$f" 2>/dev/null | tr -d ' ')"
+      lines="$(wc -l 2>/dev/null < "$f" | tr -d ' ')"
       echo "- $f (${lines:-0} lines)"
     fi
   done <<LIST

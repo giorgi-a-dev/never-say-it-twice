@@ -1065,6 +1065,35 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual(lines[39], "- pkg39/CLAUDE.md (1 lines)")
         self.assertEqual(lines[40], "- and 5 more, not listed")
 
+    def test_facts_instruction_files_that_are_links_or_cannot_be_read(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        (shop.dir / "AGENTS.md").write_text("a\nb\n")
+        (shop.dir / "CLAUDE.md").symlink_to("AGENTS.md")
+        (shop.dir / "CLAUDE.local.md").symlink_to("missing.md")
+        (shop.dir / "real" / "inner").mkdir(parents=True)
+        (shop.dir / "real" / "inner" / "CLAUDE.md").write_text("x\n")
+        (shop.dir / "linked").symlink_to("real")
+        (shop.dir / "src" / "CLAUDE.md").symlink_to("../real")  # a link to a folder
+
+        def out():
+            done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+            return done.stdout.decode("utf-8")
+
+        self.assertIn("Instruction files in this project:\n- CLAUDE.md (2 lines)\n"
+                      "- real/inner/CLAUDE.md (1 lines)\nRecords already kept:\n", out())
+
+        if os.geteuid() != 0:
+            (shop.dir / "src" / "CLAUDE.md").unlink()
+            (shop.dir / "src" / "CLAUDE.md").write_text("q\n")
+            (shop.dir / "src" / "CLAUDE.md").chmod(0)
+            (shop.dir / "real" / "inner").chmod(0)
+            try:
+                self.assertIn("- src/CLAUDE.md (0 lines)\n", out())
+            finally:
+                (shop.dir / "real" / "inner").chmod(0o755)
+
     def test_facts_prints_cleaned_records(self):
         facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
         shop = Shop(self)
