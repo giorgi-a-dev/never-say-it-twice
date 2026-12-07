@@ -48,6 +48,8 @@ edit one by hand (see [Changing a record](#changing-a-record)).
 | `created` | The day it was recorded |
 | `status` | `active`, `needs-review` or `retired` |
 | `expiration` | How the rule ends. See below |
+| `forbids` | Optional, after `expiration`. What plain code can check of the rule: a place that must not be changed, or commands that must not be run. See [What code checks](#what-code-checks-forbids) |
+| `blocking`, `blocking_reason` | Optional, right after `forbids`. Whether a call that `forbids` matches is refused, since when and why. Without them the rule is a reminder |
 
 `scope` and `applies_when` together decide when Claude is given the rule:
 
@@ -62,6 +64,47 @@ the database). A rule everyday work runs into (which package manager, how the te
 commit messages are written, a coding principle such as "follow the SOLID principles" or "prefer
 composition over inheritance") stays project-wide. In doubt, leave the line out: a rule wrongly made a
 task rule can be missed, one wrongly made project-wide costs a line.
+
+## What code checks: `forbids`
+
+Most rules are guidance that only Claude can judge ("commit messages in English", "prefer composition
+over inheritance"). Some are restrictions that plain code can test against a call Claude is about to
+make. Such a rule carries that test in its record:
+
+```yaml
+scope:
+  - legacy/
+...
+forbids:
+  edits: true
+```
+
+```yaml
+forbids:
+  commands:
+    - npm install
+    - git push --force
+```
+
+| Line | Means |
+|---|---|
+| `edits: true` | No file inside the rule's `scope` may be changed. It needs a scope; without one the line does nothing |
+| `commands:` | Shell commands that may not be run, each written as the command's first words, with an option after them when the option is what is forbidden |
+
+A lesson of Claude's own (`author: Claude`) has no form, whatever its record says: only a rule a
+person stated can block. A `forbids` block that cannot be read (no lines under it, a value that is
+no list) is passed over, and the rest of the record is used as before.
+
+When Claude is given the rule, the line with who, when and the ending also says what code checks,
+and whether the rule blocks:
+
+```
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-12-07. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-07: Dana Tester said it keeps being broken.)
+```
+
+`blocking:` holds the day the rule became blocking, or `off` when a person set it back to a reminder
+for good. A value written by hand that is neither `off` nor empty blocks.
 
 ## The three states
 

@@ -68,6 +68,62 @@ class RecallTest(unittest.TestCase):
         self.assertIn("Directory-specific rules will be provided automatically when you work with relevant files.", text)
         self.assertIn("Do not look through the project memory store for rules yourself", text)
 
+    FORM = "forbids:\n  edits: true\n  commands:\n    - npm install\n    - npm ci\n"
+
+    def kept(self, *records):
+        """A shop with these records kept, each under its id."""
+        shop = Shop(self)
+        for text in records:
+            shop.keep(text.split("\n", 1)[0][len("id: "):], text)
+        return shop
+
+    def test_a_rule_carries_its_form(self):
+        shop = self.kept(rule("legacy-freeze", scope="\n  - src/checkout/") + self.FORM)
+        one = recall.load(shop.dir)[0][0]
+        self.assertTrue(one.forbids_edits and one.has_form)
+        self.assertEqual(one.forbids_commands, ["npm install", "npm ci"])
+        self.assertEqual(one.blocking, "")
+        text = recall.rule_text(one)
+        self.assertIn("Code checks: changes here and the commands npm install, npm ci.", text)
+        self.assertNotIn("Blocking", text)
+
+    def test_a_form_of_one_kind_is_shown_alone(self):
+        shop = self.kept(rule("a", scope="\n  - src/checkout/") + "forbids:\n  edits: true\n",
+                         rule("b") + "forbids:\n  commands: [npm install]\n", rule("c"))
+        texts = {one.id: recall.rule_text(one) for one in recall.load(shop.dir)[0]}
+        self.assertIn("Scope: src/checkout/. Code checks: changes here.)", texts["a"])
+        self.assertIn("No ending. Code checks: the commands npm install.)", texts["b"])
+        self.assertNotIn("Code checks", texts["c"])
+
+    def test_blocking_is_shown_with_its_reason(self):
+        shop = self.kept(rule("legacy-freeze", scope="\n  - src/checkout/") + "forbids:\n  edits: true\n"
+                         "blocking: 2026-12-07\nblocking_reason: Dana Tester said it keeps being broken.\n")
+        one = recall.load(shop.dir)[0][0]
+        self.assertEqual(one.blocking, "2026-12-07")
+        self.assertIn("Blocking since 2026-12-07: Dana Tester said it keeps being broken.)", recall.rule_text(one))
+
+    def test_edits_without_a_scope_and_a_lesson_have_no_form(self):
+        lesson = (rule("tests", scope="\n  - src/") + self.FORM).replace("author: Dana Tester", "author: claude")
+        shop = self.kept(rule("wide") + "forbids:\n  edits: true\n", lesson)
+        by_id = {one.id: one for one in recall.load(shop.dir)[0]}
+        self.assertFalse(by_id["wide"].has_form)
+        self.assertTrue(by_id["tests"].lesson)
+        self.assertFalse(by_id["tests"].has_form)
+        self.assertNotIn("Code checks", recall.rule_text(by_id["tests"]))
+
+    def test_damaged_form_lines_stop_nothing(self):
+        shop = self.kept(rule("a") + "forbids:\n", rule("b") + "forbids:\n  commands: 7\n  edits: maybe\nblocking: yes\n",
+                         rule("c", scope="\n  - src/") + "forbids:\n  edits: true\nblocking: off\n")
+        rules, unreadable = recall.load(shop.dir)
+        self.assertEqual(unreadable, [])
+        by_id = {one.id: one for one in rules}
+        self.assertFalse(by_id["a"].has_form)
+        self.assertEqual(by_id["b"].forbids_commands, ["7"])
+        self.assertFalse(by_id["b"].forbids_edits)
+        self.assertEqual(by_id["b"].blocking, "yes")
+        self.assertEqual(by_id["c"].blocking, "off")
+        self.assertNotIn("Blocking", recall.rule_text(by_id["c"]))
+
     def test_no_folder_is_named_but_a_task_record(self):
         shop = Shop(self)
         shop.keep("package-manager", rule("package-manager", instruction="Use pnpm."))

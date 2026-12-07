@@ -74,7 +74,20 @@ class Rule:
         self.scope = list(record.scope)
         self.applies_when = get("applies_when", "")
         self.expiration = dict(record.expiration)
+        # What code can check, and whether it blocks (see hook.py). A lesson of Claude's own has no
+        # form whatever its record says: only a rule a person stated can block. edits needs a scope.
+        self.lesson = self.author.strip().casefold() == "claude"
+        self.forbids_edits = bool(record.forbids["edits"]) and bool(self.scope) and not self.lesson
+        self.forbids_commands = [] if self.lesson else list(record.forbids["commands"])
+        self.has_form = self.forbids_edits or bool(self.forbids_commands)
+        self.blocking = get("blocking", "")  # "": advisory; "off": a reminder for good; else it blocks
+        self.blocking_reason = get("blocking_reason", "")
         self._tier = None if self.scope else ("task" if self.applies_when else "project")
+
+    @property
+    def blocks(self):
+        """Whether a call that matches the rule's form is refused."""
+        return self.has_form and self.blocking not in ("", "off")
 
     @property
     def tier(self):
@@ -146,6 +159,12 @@ def rule_text(rule, reasons=True, instruction_only=False):
         facts.append("Scope: " + ", ".join(rule.scope))
     if rule.applies_when:
         facts.append("For: " + rule.applies_when)
+    if rule.has_form:
+        checks = (["changes here"] if rule.forbids_edits else []) + (
+            ["the commands " + ", ".join(rule.forbids_commands)] if rule.forbids_commands else [])
+        facts.append("Code checks: " + " and ".join(checks))
+        if rule.blocks:
+            facts.append("Blocking since %s: %s" % (rule.blocking, rule.blocking_reason.rstrip(".") or "no reason written"))
     lines = [line, "  (%s.)" % ". ".join(([who] if who else []) + facts)]
     if rule.status == "needs-review":
         lines.append("  Needs review: " + (rule.review_reason or "no reason written"))

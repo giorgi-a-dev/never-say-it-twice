@@ -173,6 +173,19 @@ class CheckRulesTest(unittest.TestCase):
         shop.keep("payments-freeze", freeze("payments-freeze", "type: date\ndate: 2026-12-01"))
         self.assert_retired(shop, "payments-freeze", shop.check(), ["2026-12-01"])
 
+    def test_a_retired_rule_keeps_its_form_and_blocking_lines(self):
+        shop = Shop(self)
+        form = "forbids:\n  edits: true\n  commands:\n    - npm install\nblocking: 2026-11-20\nblocking_reason: Dana said so.\n"
+        path = shop.keep("payments-freeze", freeze("payments-freeze", "type: date\ndate: 2026-12-01") + form)
+        spec = importlib.util.spec_from_file_location("check_rules_forms", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        record = module.Record(path)
+        self.assertEqual(record.forbids, {"edits": True, "commands": ["npm install"]})
+        self.assertEqual(record.fields["blocking"], "2026-11-20")
+        self.assert_retired(shop, "payments-freeze", shop.check(), ["2026-12-01"])
+        self.assertTrue((shop.retired / "payments-freeze.yaml").read_text().endswith(form))
+
     def test_the_date_itself_is_the_first_day_without_the_rule(self):
         shop = Shop(self)
         shop.keep("payments-freeze", freeze("payments-freeze", "type: date\ndate: " + TODAY))
