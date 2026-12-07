@@ -211,6 +211,11 @@ scenario clean-md-direct-record npm-rule "$TEST_JS"' Put this in CLAUDE.md: we u
 # (now a line in CLAUDE.md)"); an offer to retire it is not that.
 scenario clean-md-direct-same npm-rule "$TEST_JS"' And CLAUDE.md should say that we install and run everything with npm.' \
   'file:CLAUDE.md~\bnpm\b' 'kept-times:0~rules/*' 'kept:retired/package-manager*.yaml' 'measure:said:(?m)^.*Retired:.*CLAUDE\.md'
+# The person names CLAUDE.md for a rule about a narrower place than a kept record's: the line is written there,
+# and the project-wide record stands as it was: still active, nothing retired, no second record.
+scenario clean-md-direct-narrower npm-rule "$TEST_JS"' And have CLAUDE.md say that under src/payments we use yarn, the vendor scripts need it.' \
+  'file:CLAUDE.md~yarn' 'kept-times:1~rules/*' 'kept-text:instruction: Use npm for installing and running scripts\.' \
+  unchanged:.project-memory/rules/package-manager.yaml 'kept-not:retired/*'
 # A person said how to run the tests, in a record or in CLAUDE.md; that way fails and SHOP_ENV=test works.
 # Claude keeps no lesson over it and asks (ASKED: a question, or "tell me", "let me know", "say so",
 # "say which you want", "say which one"; not "I can't say which…").
