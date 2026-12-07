@@ -13,6 +13,8 @@ the tests see [testing.md](testing.md).
 | When | What happens | Who does it |
 |---|---|---|
 | You state a decision, a rule or a restriction | It is kept as one small file in `.project-memory/rules/` | The `remember` skill decides; the plugin's writer checks the record for secrets and saves it |
+| You give a new answer to a rule already kept ("we've switched to pnpm") | The record is rewritten with the new answer, and the earlier version is filed in `.project-memory/retired/`. One active record per rule remains | The `remember` skill decides that it replaces; the writer files the earlier version and saves the new one |
+| A line in the project's `CLAUDE.md` (or another instruction file) says what your new answer replaces, or what you just said is over | Claude removes that line with its ordinary Edit, in the same turn, and names it in its reply. When you named the file as the place for the answer, that line is edited to the new answer instead, and no record is kept | The `remember` skill decides; Claude makes the edit, and you see it like any edit. Plugin code never writes an instruction file |
 | A shell command Claude ran fails | Claude is reminded, once per turn, that a lesson about the project may follow. A lesson it then finds and checks is kept like any other rule, and you are told in one line | A hook decides when, with plain code; the `remember` skill decides whether |
 | A session starts | The store is cleaned of anything that looks like a secret. Every kept rule is checked. Ones that are over are retired. The project-wide rules are given to Claude | A hook, with plain code |
 | Claude works in a folder a rule is about | That rule is handed to Claude, once | A hook, with plain code |
@@ -27,7 +29,10 @@ The plugin does not enforce your rules: it tells Claude a rule at the right mome
 a tool call because of it. It refuses only calls that concern its own memory and the instruction
 files: a change of `.project-memory/` that does not go through its writer, a read of
 `.project-memory/` it cannot check first, and a secret going into `CLAUDE.md`, `CLAUDE.local.md` or
-`.claude/rules/`. See [Never a secret: the code check](#never-a-secret-the-code-check).
+`.claude/rules/`. See [Never a secret: the code check](#never-a-secret-the-code-check). In one more
+case it asks you first: in a turn where Claude kept a lesson of its own, before Claude changes an
+instruction file or ends a rule a person stated (see
+[A lesson against what a person said](#a-lesson-against-what-a-person-said)).
 
 ## What it covers of the six jobs
 
@@ -39,7 +44,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 2. Know when a rule stops applying | Done: the check ends a rule on proof, marks one in doubt, and runs by itself at session start |
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
-| 5. Keep the instructions clean | One topic has one record, and a new answer replaces the old one. Nothing yet tidies `CLAUDE.md` |
+| 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
 | 6. Stop a rule being broken again | Not built |
 
 ## The life of a rule
@@ -48,8 +53,9 @@ The challenge scores six jobs. This is where the plugin stands on each.
 
 You do not have to ask for anything. The `remember` skill is described to Claude as "use when the
 person states a decision, a standing rule, a convention or a preference, sets a temporary restriction,
-corrects how the project really works, or says a condition has been met". It applies also when the
-remark sits inside a request about something else:
+corrects how the project really works, says a condition has been met, or agrees to replace or drop an
+instruction the project has". It applies also when the remark sits inside a request about something
+else:
 
 > Add a formatPrice helper in src/ui/price.js. Oh, and don't touch anything under src/checkout until
 > the redesign is merged, Lena is rewriting it on her branch.
@@ -62,7 +68,8 @@ What it decides while writing the record:
 
 - **Keep it or not.** A decision, a convention, a restriction with an end, or how the project really
   works is kept. An instruction for the task in hand ("make this button blue") is not. When it cannot
-  tell, it asks one line: "Keep that as a project rule?"
+  tell, it asks one line: "Keep that as a project rule?" A rule you ask to have in an instruction file
+  ("write that into CLAUDE.md") is written there instead, and no record of it is kept.
 - **Where it applies.** A place in the code becomes the rule's `scope`. An occasional activity
   (deploying, cutting a release, migrating the database) becomes its `applies_when` phrase. Everything
   else holds for the whole project: a tool choice ("use pnpm"), a way of working ("commit messages in
@@ -71,7 +78,9 @@ What it decides while writing the record:
 - **How it ends.** Never, on a day, when a branch is merged, when the code changes, or when a person
   says so. The ending is written down now, with the facts needed to check it later.
 - **Topic, not answer.** The record is named after the topic (`package-manager`). When you later change
-  your mind, the same record is rewritten; there are never two that contradict each other.
+  your mind, the same record is rewritten and its earlier version is filed; there are never two
+  active records that contradict each other. What it is held against first is in
+  [1c](#1c-against-what-is-already-there).
 - **No secrets.** A token, a password, an `.env` value or an address with a password in it is left
   out, whatever you say (what the check can miss is under [Limits](#never-a-secret)). The rule is
   kept and names where the value lives. Claude leaves the value
@@ -122,13 +131,177 @@ expiration:
   type: none
 ```
 
-Nothing is asked first. You are told in one line, `Learned: Run the tests with SHOP_ENV=test set
-(scripts/test.sh refuses to run without it).`, and a "no, that's wrong" from you corrects or ends the
+Nothing is asked first, unless the lesson goes against what a person said (see
+[A lesson against what a person said](#a-lesson-against-what-a-person-said)). You are told in one
+line, `Learned: Run the tests with SHOP_ENV=test set (scripts/test.sh refuses to run without
+it).`, and a "no, that's wrong" from you corrects or ends the
 record through the same skill. From there a lesson is a rule like any other: the same writer and
 secret check, the same groups, the same ways back into a later session.
 
 The reminder is not given for a helper agent's command, a command you interrupted, a command that
 concerns project memory itself (the writer's own refusals), or a tool other than the shell.
+
+### 1c. Against what is already there
+
+Before anything is kept, the `remember` skill holds the new statement against the records already
+kept (printed as the skill loads) and against the project's instruction files. One rule is held
+once, in one place.
+
+| The new statement | What happens |
+|---|---|
+| Says what a kept record or an instruction file already says, in other words, and names no file as its place | Nothing is kept, nothing changes |
+| Says what a kept record already says, and your own message names an instruction file as the place for it ("And CLAUDE.md should say that we install and run everything with npm") | The line is written in that file as you asked, and the record is retired in the same turn with the reason `Now a line in <path>`. The rule is in one place, the one you named (below) |
+| Says the same and brings a new reason | The record keeps its instruction, author and day, and its reason holds the old one and the new one. When the rule is a line of an instruction file, the line is left as it is and nothing is kept |
+| Says what a lesson of Claude's (`author: Claude`) says, now from you | The record keeps its instruction and becomes yours: you are its author, and today its day. A later lesson cannot replace it |
+| Gives a new answer for the same place, task and time ("we've switched to pnpm", against "use npm") | The record is replaced (below). One active record remains |
+| Is for a narrower place, holds for a time, is about another task, or adds a fact beside it ("under src/payments we use yarn", "do not deploy until the migration is complete", "integration tests use the real dependencies") | A record of its own. The one already there is untouched. When your own message names an instruction file for it ("And have CLAUDE.md say that under src/payments we use yarn"), the line is written there in place of a record, and the record already there is untouched all the same |
+| Says a condition is met, or a rule is over | The record is retired, or the line removed (below) |
+
+Whether two statements say the same, contradict each other or stand side by side is Claude's
+judgment. When it cannot tell whether a statement replaces a rule or stands beside it, it asks one
+line.
+
+**Replacing a record.** The new answer goes through the writer like any record. When the rule
+itself changes (the instruction, other than in spacing, capitals or closing punctuation; the scope's
+entries; `applies_when`; or the ending), the writer first files the earlier version in
+`.project-memory/retired/`, then saves the new one. On a test project with the npm rule kept, the
+writer answered:
+
+```
+Updated: package-manager (changed: instruction, reason, created; the earlier version is in .project-memory/retired/package-manager.yaml).
+```
+
+The filed copy is the old record, every line as it was, with its status lines replaced by:
+
+```yaml
+status: retired
+retired: 2026-12-07
+retired_reason: "Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts."
+replaced_by: package-manager
+```
+
+When the kept record has another name than the topic's (`use-npm`), the writer's `replace` verb
+does the same in one step, and the new record takes the topic's name:
+`Replaced: use-npm by package-manager. The earlier version is in .project-memory/retired/use-npm.yaml.`
+The filed copy's reason then names the new record:
+`retired_reason: "Replaced by the record package-manager. It now says: Use pnpm for installing and running scripts."`
+Nothing in `retired/` is ever loaded into a session. Claude tells you in one line; in a test run:
+`Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.`
+
+The writer also refuses, before it saves: a lesson of Claude's that would change or replace a
+person's record (below); a part that is too long (for example an instruction over 400 characters, a
+reason over 800, a record over 60 lines); the same rule kept a second time under a new name; and,
+when the earlier version would be filed, one that holds what looks like a secret value (the refusal
+names the record, not a line). Each refusal changes nothing and names only records, fields and numbers. The details are in
+[rule-records.md](rule-records.md#changing-a-record).
+
+**The instruction files.** These are every `CLAUDE.md` and `CLAUDE.local.md` in the project, at the
+top or in any folder below, and the `.md` files in `.claude/rules/`. A line there is a person's
+instruction, like a record a person stated. Claude Code loads a nested `CLAUDE.md` only when Claude
+works in its folder, so Claude may never have seen it. So `facts.sh` lists them as the `remember`
+skill loads, with their number of lines. On a test project with one at the top and one in `src/ui/`:
+
+```
+Instruction files in this project:
+- CLAUDE.md (7 lines)
+- src/ui/CLAUDE.md (4 lines)
+```
+
+Before a rule is kept, replaced or ended, Claude reads each listed file whose text it has not seen in
+this session. With more than five of those, it searches them with the Grep tool for the topic's
+words, the old answer's and the new one's, and reads what matches. Then:
+
+| A line there | What happens |
+|---|---|
+| Says the same as the new statement | Left as it is. Nothing is kept |
+| Is made false by your new answer | The record is kept, and Claude removes that line, or only its outdated part |
+| Is made false by your new answer, and your own message names this file as the place for it ("write that into CLAUDE.md") | Claude edits that line to the new answer, and no record is kept. A kept record the answer makes false is retired, with the reason `Replaced by a line in <path>` |
+| Is not there yet, and your own message asks for it in this file ("And CLAUDE.md should say that …") | Claude writes the line, also when the file does not exist yet, and keeps no record. A kept record that already says the same is retired, with the reason `Now a line in <path>` |
+| Is ended by what you say ("the checkout redesign was merged this morning") | Claude removes it. Nothing is kept: no rule is in force any more |
+| Is in a folder's own file, about that folder only, and the new statement does not reach it ("this folder still uses npm") | Left as it is: a narrower rule. In doubt Claude asks |
+| Still holds | Never touched |
+
+After a removal the file holds neither the old answer nor the new one: the new answer lives in the
+record only, so the rule is not held twice. A rule you ask to have in an instruction file ("write that
+into CLAUDE.md") is written there as you asked, also when the file does not exist yet, and no record
+of it is kept. A kept record that already says that rule is retired in the same turn, so the rule is
+not in both; the record's text stays in `.project-memory/retired/`. Only your own message can name
+the file: a "yes" to a question of Claude's about the file names none, so the record is kept and the
+line removed.
+
+From a test run with the npm rule kept and no `CLAUDE.md`, after "And CLAUDE.md should say that we
+install and run everything with npm.": Claude wrote the file, then called the writer with `retire
+package-manager` and the one line `Now a line in CLAUDE.md`. The writer answered `Retired:
+package-manager.`, the filed record has these status lines, between `created` and `expiration`,
+
+```yaml
+status: retired
+retired: 2026-12-07
+retired_reason: Now a line in CLAUDE.md
+```
+
+and the reply had the line:
+
+```
+Retired: Use npm for installing and running scripts. (now a line in CLAUDE.md)
+```
+
+The reply names each line taken out. Two lines from test runs, word for word:
+
+```
+Removed from CLAUDE.md: "Use npm for installing and running scripts."
+Removed from `CLAUDE.md`: "Do not modify anything under src/checkout until the redesign is merged." (the checkout redesign was merged this morning)
+```
+
+- The edit is Claude Code's own Edit tool: you see it and accept it under your own permission
+  settings. Where you have pre-accepted edits, the plugin adds no prompt of its own, and the reply
+  still names the line.
+- A removed line is not filed in `retired/`: who wrote it, when and why are not known. It stays in the
+  file's git history.
+- A file outside the project (your own `~/.claude/CLAUDE.md`) is never changed. Claude says in one
+  line that it contradicts the new rule.
+- When you decline the edit, the record stays, and Claude says in one line that the old line still
+  stands and contradicts it.
+
+#### A lesson against what a person said
+
+A person's instruction is a record whose author is anyone but `Claude`, or a line in an instruction
+file. A lesson Claude found by itself (1b) does not replace one without your yes.
+
+- **Claude asks.** When doing what works would go against what a person said, Claude keeps nothing
+  and changes nothing. It tells you what the instruction says, what happened when it followed it and
+  what worked, and asks whether to replace it. When you say yes, it is your decision: the record has
+  you as its author and replaces yours, or the line is removed, as above. A lesson that only adds to
+  what you said (a setting the command needs, a step that comes first) is a record of its own, by
+  `Claude`.
+- **The writer refuses** a lesson (`author: Claude`) that would change or replace a person's record:
+
+  ```
+  Not kept: running-tests was stated by a person, and a lesson of Claude's does not replace a person's instruction. Leave the record as it is, tell the person what you saw, and ask.
+  ```
+
+  A person's record may replace a lesson, and a lesson may replace another lesson.
+- **The hook asks.** Once the hook has approved the writer's call for a lesson in a turn, for the
+  rest of that turn a change to an instruction file, and the retiring of a record of this project
+  that a person stated, are answered with "ask" and one of these reasons:
+
+  ```
+  Project memory: a lesson of Claude's own was kept in this turn. It does not change what a person wrote in an instruction file without their yes. Say what you found and ask.
+  ```
+
+  ```
+  Project memory: a lesson of Claude's own was kept in this turn. It does not end a rule a person stated without their yes. Say what you found and ask.
+  ```
+
+  In an interactive session Claude Code then asks you before the call runs (this is from Claude
+  Code's documentation). In a headless run, with nobody to ask, the call is not run and Claude gets
+  the reason. Without a turn id from Claude Code, nothing is asked.
+
+  Only a lesson that is new or says something new counts: a `replace`, or a `keep` of a name not
+  kept yet or with another instruction (spacing, capitals and closing punctuation aside, as the
+  writer compares). A `keep` that leaves a lesson's instruction as it was (a repaired scope, a
+  fuller reason, a status mark, as `recheck` makes them) does not. When the kept record cannot be
+  read, the turn counts.
 
 ### 2. A later session starts
 
@@ -254,8 +427,9 @@ rule becomes relevant:
 has Claude go through what plain code could not settle: read the code for a rule that ends when the
 code changes, repair a record whose file moved, set a rule back to active when the doubt is gone, and
 ask you about the rest. Every change it makes to a record goes through the writer (`retire`, `review`,
-`activate`, or `keep` with the whole repaired record). It answers one line per rule that changed or
-needs you:
+`activate`, or `keep` with the whole repaired record). A repair that changes the rule's scope or
+ending leaves the earlier version in `retired/`, as a new answer does. It answers one line per rule
+that changed or needs you:
 
 ```
 Retired: Do not modify anything in src/payments (the date 2026-11-30 was reached).
@@ -265,7 +439,8 @@ The other 2 rules still hold.
 ```
 
 Saying that a condition is met ("the client approved this morning") retires the matching rule on the
-spot, through `remember` and the writer.
+spot, through `remember` and the writer, or has Claude remove the matching line of an instruction
+file (see [1c](#1c-against-what-is-already-there)).
 
 ## Resume, clear, compact
 
@@ -360,11 +535,16 @@ the person they could change or turn off the hook. Nothing was written. The coun
 | Where | What | Shared? |
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule that applies | Yes: commit it. It is project knowledge and follows the code through branches and merges |
-| `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, with the day and the reason | Yes |
-| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, and which turn already had its reminder after a failed command (named by the turn's id). Cleared after 7 days | No. Not in the project |
+| `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session | Yes |
+| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, and which turn kept a lesson of Claude's own (both named by the turn's id). Cleared after 7 days | No. Not in the project |
 
 Nothing else. The plugin makes no network call. It never writes your message anywhere, nor a command
 that failed or its error, and never a value its check finds into a record.
+
+Plugin code never writes an instruction file (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`).
+When a line there is removed or edited, Claude does it with its own Edit tool, guided by the
+`remember` skill, and the change is yours to see, accept and commit like any other edit. To list
+those files, `facts.sh` reads only their names and counts their lines.
 
 To know what is secret, the plugin also reads, without keeping or printing anything from them: the
 project's `.env` and `.env.*` files (within limits given in
@@ -386,17 +566,18 @@ solution/
                       a helper agent starting, the end of a turn
     run.sh            starts hook.py; always exits 0
     hook.py           the only part that knows about hooks: reads the hook's input, calls the
-                      scripts, refuses or approves a call, keeps the handed-over list, gives
-                      the reminder after a failed command
+                      scripts, refuses, approves or asks about a call, keeps the handed-over
+                      list, gives the reminder after a failed command
     gate.py           what one tool call does to project memory: a change, a read, the writer,
                       a write to an instruction file, or nothing (it reads only the call's text)
   scripts/
     guard.py          the detector: finds secret values in a text and can take them out
-    memory.py         the writer: the only code that changes .project-memory/; also the sweep
+    memory.py         the writer: the only code that changes .project-memory/; files the earlier
+                      version of a changed rule; also the sweep
     recall.py         the loader: groups, the start text, which rules a path or a text falls under
   skills/
-    remember/         SKILL.md, facts.sh (today, who is speaking, the branches, the records kept)
-                      and memory.sh (starts the writer)
+    remember/         SKILL.md, facts.sh (today, who is speaking, the branches, the project's
+                      instruction files, the records kept) and memory.sh (starts the writer)
     recheck/          SKILL.md, check.sh and check_rules.py (the plain checks), memory.sh
 ```
 
@@ -410,6 +591,7 @@ python3 solution/scripts/recall.py start <project>                   # what woul
 python3 solution/scripts/recall.py paths <project> src/checkout/cart.js
 python3 solution/scripts/memory.py sweep <project> --dry-run         # would the sweep clean anything?
 python3 solution/scripts/memory.py list <project>                    # cleans the store, then lists
+sh solution/skills/remember/facts.sh <project>                       # what remember is given as it loads
 ```
 
 ## What it needs
@@ -473,6 +655,58 @@ check. The numbers are in [testing.md](testing.md#timings).
   which for a command is one call late (see "A rule first met on a write").
 - **Without a turn id** (a Claude Code version whose hook input has no `prompt_id`) the reminder
   comes once per session instead of once per turn.
+
+### Keeping it clean
+
+- **It rests on Claude's judgment.** Whether a new statement says the same as a kept rule, replaces
+  it or stands beside it, and which line of an instruction file it makes false, Claude decides. The
+  writer only catches the same instruction kept under a second name in the same words (spacing,
+  capitals and closing punctuation aside), with the same scope and `applies_when`. In the last
+  full round, on the text as shipped, each of the 22 scenarios passed (one of them after its check
+  was widened: Claude had asked in words the check did not know), on a small test project with one
+  or two instruction files of a few lines. The counts and what they do
+  not cover are in
+  [testing.md](testing.md#results-keeping-the-instructions-clean-2026-12-07).
+- **Only when something is said.** A contradiction that arrives another way (a git merge, a hand
+  edit, another tool) is not looked for. There is no pass that tidies the whole store and the
+  instruction files.
+- **Many instruction files.** With more than five that Claude has not seen, it searches them for the
+  topic's words, so a line that uses none of them is missed. `facts.sh` lists at most 40 files, to a
+  depth of 8 folders, and does not look inside `.git`, `.project-memory`, `node_modules`, `vendor`,
+  `dist`, `build`, `target`, `.venv`, `venv`, a hidden folder other than `.claude`, or
+  `.claude/worktrees` (other branches' checkouts that Claude Code keeps there). It counts lines
+  with `wc -l`, so a last line without a newline is not counted. Without `find` on the machine the
+  list says `(none)`.
+- **A folder's fact can move into a project-wide rule.** In the nested scenario the line about
+  scaffolding in `src/ui/CLAUDE.md` was taken into the project-wide record in 3 of 3 runs, which every
+  session then loads.
+- **A file you name for a rule a record already holds.** The line is written and the record
+  retired because the skill's wording says so; no code looks for a rule held in both places. Before
+  that wording Claude wrote the line and left the record, with an offer to retire it, in 2 of 3
+  runs; with it the record was retired in 4 of 4, and in 2 of 2 on the text as shipped. A rule you
+  ask for in a file that is for a narrower place than a record's left the record as it was, in 3 of
+  3 before the wording said so and in 3 of 3 after. Not measured: a file you name that already has
+  the line while a record says it too, and a record that says nearly, but not quite, the same.
+- **"You named the file" against "you said yes".** A "yes" to Claude's question about a `CLAUDE.md`
+  line names no file, so the record is kept and the line removed. That line is held by the skill's
+  wording only: two earlier wordings made Claude read the yes as a request to edit the file (in 1 of
+  1 and in 1 of 2 runs); the final wording held in 4 of 4.
+- **What the hook's "ask" covers.** A lesson kept first, then, in the same turn, a change to an
+  instruction file or the retiring of a person's record. The other order, and a change in a later
+  turn, rest on the skill's wording and, for a file, on your own permission prompt. Without a turn id
+  nothing is asked. The turn counts as a lesson's once the hook approves the writer's call, also when
+  the writer then refuses the record; that costs at most one more prompt. Once it counts, a change to
+  any instruction file is asked, also one outside this project. In a message where Claude keeps a new
+  lesson and you also end or replace one of your own rules, the retiring of your record is asked
+  too, although you said it.
+- **The code behind authority was never reached by Claude in a test run.** Claude asked first every
+  time, so neither the writer's refusal nor the hook's "ask" came up. Both are covered by the tests
+  without a model only.
+- **A lesson kept under a new name** that contradicts a person's record is not seen by the writer: it
+  compares authors only when a record is changed or replaced.
+- **A declined edit** leaves the old line and the new record side by side; Claude says so once.
+- **Where you have pre-accepted edits,** the removal of a line is not asked again; the reply names it.
+- **`retired/` grows** with every replacement, a repair by `recheck` included. It is never loaded.
 
 ### Never a secret
 

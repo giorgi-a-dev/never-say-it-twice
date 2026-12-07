@@ -45,7 +45,16 @@ For every other call it only adds context; for project memory and the instructio
   - a read of the store cleans the store first; a file that could not be checked is not read
     (the refusal names it), and neither is a store the call could reach that the hook cannot
     tell from its text;
-  - a change of an instruction file is refused when it adds a secret value.
+  - a change of an instruction file is refused when it adds a secret value;
+  - in a turn where the writer was approved to keep a lesson of Claude's own (author: Claude) that
+    is new or says something new (by replace; by keep, when rules/<name>.yaml does not exist or its
+    instruction differs by the writer's own comparison, or cannot be read), a change of an
+    instruction file that holds no secret, and the retiring of a record of this project that is a
+    person's (another author, or none), are asked: they wait for the person's yes. A keep that
+    leaves a lesson's instruction as it was (a repaired scope, a status mark) does not mark the
+    turn. The turn is told by its id (prompt_id); without one, nothing is asked. The
+    lesson's turn is kept as an empty file named by the turn's id, in the session's lesson folder
+    next to the reminded one; what goes wrong in this leaves the usual answer.
 
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
@@ -87,6 +96,11 @@ REFUSE_PROBLEM = ("Not done: %s in project memory could not be checked for secre
 REFUSE_PROBLEMS = ("Not done: %s and %d more %s in project memory could not be checked for secrets (%s). Ask the "
                    "person to remove them or move them out of .project-memory, then try again.")
 ALLOW_WRITER = "The project memory writer, checked."
+# In a turn where a lesson of Claude's own (author: Claude) was kept, what a person wrote waits for their yes.
+LESSON_ASK_FILE = ("Project memory: a lesson of Claude's own was kept in this turn. It does not change what a person "
+                   "wrote in an instruction file without their yes. Say what you found and ask.")
+LESSON_ASK_RECORD = ("Project memory: a lesson of Claude's own was kept in this turn. It does not end a rule a person "
+                     "stated without their yes. Say what you found and ask.")
 HELD_BACK = "Held back, could not be checked: %s"
 FAILED_SWEEP = "Project memory could not be checked for secrets, so no rule was loaded. Say so to the person."
 STOP_REASON = ("Project memory: a value that looked like a secret was removed from %s. Tell the person in one "
@@ -200,11 +214,13 @@ def not_yet_handed(rules, state, session, agent):
     return fresh
 
 
-def first_in_turn(state, session, turn):
-    """Whether this turn of the session had no reminder yet; it is marked as reminded now, by an empty
-    file named after the turn, made with O_EXCL like the handed-over markers. When the marker cannot
-    be made for another reason, the answer is yes: a reminder twice is better than never."""
-    folder = state / safe(session) / "reminded"
+def first_in_turn(state, session, turn, kind="reminded"):
+    """Whether this turn of the session had no marker of this kind yet ("reminded": the reminder after
+    a failed command; "lesson": a lesson of Claude's own was kept); it is marked now, by an empty
+    file named after the turn in state/<session>/<kind>/, made with O_EXCL like the handed-over
+    markers. When the marker cannot be made for another reason, the answer is yes: a reminder twice
+    is better than never."""
+    folder = state / safe(session) / kind
     try:
         state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # only the user may look in
     except OSError:
@@ -222,6 +238,15 @@ def first_in_turn(state, session, turn):
     except OSError:
         pass
     return True
+
+
+def marked(state, session, turn, kind):
+    """Whether first_in_turn left this kind of marker for this turn of the session. Makes nothing; a
+    state folder that is not the user's own holds no marker."""
+    try:
+        return own(state) and (state / safe(session) / kind / safe(turn)).is_file()
+    except OSError:
+        return False
 
 
 # --- Where a tool call is aimed -----------------------------------------------------------------
@@ -248,7 +273,8 @@ def tool_paths(name, given, cwd, recall):
 # --- Project memory and the instruction files ---------------------------------------------------
 
 def decision(kind, reason):
-    """The PreToolUse answer that allows ("allow") or refuses ("deny") the call, with the reason."""
+    """The PreToolUse answer that allows ("allow"), refuses ("deny") or leaves to the person ("ask")
+    the call, with the reason."""
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": kind,
                                               "permissionDecisionReason": reason}})
 
@@ -530,12 +556,71 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
         found = first_finding(verdict.detail, known, said)
     if found:
         return decision("deny", REFUSE_FOUND % (found, memory.INSTEAD)), ""
+    turn = text_of(data, "prompt_id")
+    session = text_of(data, "session_id") or "no-session"
     if verdict.kind == "writer":
         import gate
-        if this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
-            return decision("allow", ALLOW_WRITER), ""
-        return NO_ANSWER, ""
+        if not this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
+            return NO_ANSWER, ""
+        asked = ""
+        if turn:
+            try:  # whatever goes wrong here, the writer is approved as before
+                asked = lesson_turn(verdict.detail, root, session, turn)
+            except Exception:
+                pass
+        return asked or decision("allow", ALLOW_WRITER), ""
+    try:  # "instruction" or "instruction-shell"; whatever goes wrong here, the change goes on as before
+        if turn and marked(state_folder(), session, turn, "lesson"):
+            return decision("ask", LESSON_ASK_FILE), ""
+    except Exception:
+        pass
     return "", ""
+
+
+def lesson_turn(command, root, session, turn):
+    """For a writer call of this project, approved, in a turn with an id: a keep or replace of a
+    lesson of Claude's own (a top-level author line of Claude, in any case) that is new or changes
+    what it says marks the turn, and gives ""; a retire, in a marked turn, of a record in rules/
+    that is a person's (any other author, or none) gives the ask. Otherwise "". The record is read
+    the way the writer reads it."""
+    import gate
+    import memory
+    first, _, body = gate.writer_text(command).partition("\n")
+    verb, _, name = first.partition(" ")
+    state = state_folder()
+    if verb in ("keep", "replace"):
+        blocks = memory._blocks(body)
+        if memory._is_lesson(blocks) and (verb == "replace" or new_words(command, root, name, blocks)):
+            first_in_turn(state, session, turn, "lesson")
+    elif verb == "retire" and marked(state, session, turn, "lesson"):
+        path = rule_file(command, root, name)
+        if path.is_file() and not memory._is_lesson(memory._blocks(path.read_text(encoding="utf-8"))):
+            return decision("ask", LESSON_ASK_RECORD)
+    return ""
+
+
+def rule_file(command, root, name):
+    """rules/<name>.yaml of the project a writer call names, or of root when it names none."""
+    import gate
+    import memory
+    folder = gate.writer_folder(command)
+    return pathlib.Path(memory.find_project(folder) if folder else root) / memory.STORE / "rules" / (name + ".yaml")
+
+
+def new_words(command, root, name, blocks):
+    """Whether a keep of a record with these blocks makes a new record or changes the instruction of
+    the one kept, by the writer's own comparison (spacing, case and closing punctuation alone are no
+    change). Whatever goes wrong in reading the record, it counts as changed: the turn is marked."""
+    import memory
+    try:
+        path = rule_file(command, root, name)
+        if not path.is_file():
+            return True
+        old = memory._blocks(path.read_text(encoding="utf-8"))
+        return not memory._same_words(memory._words(old.get("instruction", [])),
+                                      memory._words(blocks.get("instruction", [])))
+    except Exception:
+        return True
 
 
 def refuse_problem(unchecked, store_root, root, guard, known):

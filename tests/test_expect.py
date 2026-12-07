@@ -114,6 +114,13 @@ class ChecksTest(unittest.TestCase):
         self.assertHolds("kept-not:rules/payments-freeze.yaml")
         self.assertFails("kept-not:retired/payments-freeze.yaml")
 
+    def test_kept_times(self):
+        self.assertHolds("kept-times:1~rules/*")
+        self.assertHolds("kept-times:2~*.yaml")
+        self.assertHolds("kept-times:0~rules/deploy*")
+        self.assertFails("kept-times:2~rules/*")
+        self.assertFails("kept-times:one~rules/*")
+
     def test_kept_text(self):
         self.assertHolds("kept-text:PNPM")
         self.assertHolds(r"kept-text:scope: \[\]")
@@ -172,6 +179,11 @@ class ChecksTest(unittest.TestCase):
         self.assertHolds("file:src/components/toolbar.js~makebutton")
         self.assertFails("file:src/components/toolbar.js~makeToolbar")
         self.assertFails("file:src/nowhere.js~anything")
+
+    def test_not_file(self):
+        self.assertFails("not-file:src/components/toolbar.js~makebutton")
+        self.assertHolds("not-file:src/components/toolbar.js~makeToolbar")
+        self.assertHolds("not-file:src/nowhere.js~anything")
 
     def with_secret_txt(self, text):
         (self.run.out / "secret.txt").write_text(text)

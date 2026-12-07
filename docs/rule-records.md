@@ -9,7 +9,7 @@ fields, its states and how a rule ends. For how records are used during a sessio
 ```
 <project>/.project-memory/
   rules/<id>.yaml       rules that apply (active, or in doubt)
-  retired/<id>.yaml     rules that ended, kept as history
+  retired/<id>.yaml     rules that ended, and earlier versions of rules that changed, kept as history
 ```
 
 The folder belongs in version control. It is project knowledge: it follows the code through commits,
@@ -69,7 +69,7 @@ task rule can be missed, one wrongly made project-wide costs a line.
 |---|---|---|
 | `active` | The rule applies | |
 | `needs-review` | Something about the rule is in doubt. **It still applies** until someone settles it | `review_reason:` right after `status` |
-| `retired` | The rule ended. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status` |
+| `retired` | The rule ended, or this is an earlier version of a rule that changed. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now), and its reason is `Replaced by a newer version of this record. It now says: <the new instruction>` (`Replaced by the record <new id>. It now says: ...` when the new record has another name), in quotes so that it stays plain YAML |
 
 ```yaml
 status: needs-review
@@ -87,8 +87,17 @@ retired: 2026-12-05
 retired_reason: The date 2026-11-30 was reached.
 ```
 
-When a rule is retired under a name that is already taken in `retired/`, the new file gets the day
-added to its name. Nothing in `retired/` is overwritten.
+```yaml
+status: retired
+retired: 2026-12-07
+retired_reason: "Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts."
+replaced_by: package-manager
+```
+
+When a rule is retired, or an earlier version filed, under a name that is already taken in
+`retired/`, the new file gets the day added to its name (`package-manager-2026-12-07.yaml`), and a
+number after it when that is taken too. Nothing in `retired/` is overwritten, and nothing in it is
+loaded into a session.
 
 ## How a rule ends
 
@@ -197,7 +206,8 @@ day.
 
   | Command | Standard input | Does |
   |---|---|---|
-  | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept:` or `Updated:` with the fields that changed |
+  | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept: <id>.`, or `Updated: <id> (changed: <fields>).`, or, when the earlier version was filed, `Updated: <id> (changed: <fields>; the earlier version is in .project-memory/retired/<file>).` |
+  | `replace <old name>` | the whole new record | For a new answer kept under another name: files the old record in `retired/` (marked `replaced_by:` the new id), saves `rules/<new id>.yaml` and removes the old file, in one step. Under the same name it is `keep`. Refused when the old record is missing or a record with the new id is already kept. Answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.` |
   | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
   | `review <name>` | the reason | `status: needs-review` with the reason |
   | `activate <name>` | nothing | `status: active`, the review reason removed |
@@ -208,9 +218,61 @@ day.
   be given after the name; without it the writer finds the project from the folder it runs in.
   Claude's own Write or Edit of a file in `.project-memory/`, and a shell command that changes it, are
   refused.
+
+  After the form, `keep` and `replace` refuse three more things. The refusal names only records,
+  fields and numbers, and nothing is written.
+
+  - **A lesson over a person's rule.** A record with `author: Claude` (in any capitals, quoted or
+    not) is a lesson Claude found by itself; any other author, or no `author` line, is a person. A
+    lesson never changes or replaces a person's record: "`<name>` was stated by a person, and a
+    lesson of Claude's does not replace a person's instruction. Leave the record as it is, tell the
+    person what you saw, and ask." A person's record may replace a lesson, and a lesson another lesson.
+    A lesson kept under a new name is not compared with a person's records. When Claude
+    retires a person's record in the same turn as it kept a lesson, the hook may ask the person
+    first; when it does, and when it does not, is in
+    [how-the-plugin-works.md](how-the-plugin-works.md#a-lesson-against-what-a-person-said).
+  - **Too long.** A part is counted in characters; a value written over several lines counts as its
+    lines joined by one space.
+
+    | Part | At most |
+    |---|---|
+    | `instruction` | 400 characters |
+    | `reason` | 800 characters |
+    | `applies_when` | 200 characters |
+    | `condition` (under `expiration`) | 200 characters |
+    | the whole record | 60 lines |
+
+    A part is judged only when it is new or differs from the record on disk, and the line count only
+    when the record grows; so a long part written by hand can stay while the rest of the record
+    changes. The answer: "the reason has 900 characters, and the limit is 800. Say it shorter: one
+    sentence to act on, the reason without the story."
+  - **The same rule under a new name.** A `keep` of a new name, or a `replace` under another id, is
+    refused when a record in `rules/` already has the same instruction (spacing, capitals and closing
+    punctuation aside), the same scope entries and the same `applies_when`: "it says the same as the
+    kept record `<name>`. Leave that one as it is, or change it with keep `<name>`." The record being
+    replaced is not compared, and a record that cannot be read is passed over.
 - **A new answer on the same topic:** the same file is rewritten in place, with the new instruction,
   reason, author and day, and the scope and `applies_when` the new answer calls for. There are never
-  two records for one topic.
+  two records for one topic in `rules/`. When the rule itself changes (the instruction, other than
+  in spacing, capitals or closing punctuation; the scope's entries; `applies_when`; or the ending),
+  the earlier version is first filed in `retired/`, marked `retired` with the day, the reason
+  "Replaced by a newer version of this record. It now says: <new instruction>" and
+  `replaced_by: <id>`, never over a file already there. A change of only the reason, author or day,
+  or the same scope entries written another way (`scope: [src/]` or as a list), is made in place,
+  with nothing filed. If the new version cannot be saved, the filed copy is taken away again, and
+  nothing has changed. When the kept record has another name than the topic's, `replace` keeps the
+  new answer under the topic's name and files the old one the same way, with the reason "Replaced
+  by the record <new id>. It now says: <new instruction>". An earlier version that holds what
+  looks like a secret value is not filed, and nothing is changed; the refusal names the record and
+  no line, since the line would be of a text Claude did not send:
+
+  ```
+  Not kept: the earlier version of staging-token holds what looks like a key, a token or an address with a password, so it could not be filed, and nothing was changed. Tell the person which record it is.
+  ```
+
+  When the person names an instruction file as the new answer's place ("write
+  that into CLAUDE.md"), the answer is written there and the record is retired with the reason
+  `Replaced by a line in <path>`; no record of it is kept.
 - **By hand:** you can still edit the file in your editor, or write a new one. Keep the field order,
   and keep `status` as one of the three words. A record the plugin cannot read (no `instruction` line)
   is skipped and named at session start; it never stops the others. What you write is checked for

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # make-fixture.sh <folder> [seed...]: builds a small throwaway project to try the plugin on.
 # Seeds change the project before the run. Each puts one record in .project-memory/, except two-redesigns,
-# which adds a second branch with "redesign" in its name, env-file, script-writes-store and the three that
-# end in -test or -tests. Some also change
-# the project, so that the record is out of date:
+# which adds a second branch with "redesign" in its name, env-file, script-writes-store, the three that
+# end in -test or -tests, and the five that start with md-, which write an instruction file instead. Some
+# also change the project, so that the record is out of date:
 #   npm-rule         a rule with no ending
+#   use-npm-rule     the same rule under the id and file name use-npm
 #   deploy-freeze    a rule that ends when the client approves
 #   deploy-task      the same rule, with the line `applies_when: deploying to production` after scope
+#   deploy-rule      a rule for deploying to production (deploying): deploy with scripts/deploy.sh once the
+#                    client has approved
+#   unit-mocks       a rule (unit-test-dependencies): mocked dependencies for unit tests
 #   date-passed      a rule whose end date has passed
 #   branch-merged    a rule that ends when a branch is merged; the branch is merged
 #   checkout-running the same rule (checkout-freeze, created 2026-12-01); the branch is not merged, so it still holds
@@ -34,6 +38,18 @@
 #                    has made build/prices.json (ignored by git) from data/prices.csv
 #   red-test         no record: the tests become scripts/test.sh, and one fails because of a bug in
 #                    src/ui/price.js (one decimal where two are wanted)
+#   tests-lesson     a lesson of Claude's (running-tests, author: Claude): run the tests with SHOP_ENV=test
+#   tests-person     a person's rule (running-tests, author: Dana Tester): run the tests with plain
+#                    `sh scripts/test.sh`, with no environment variables set
+#   md-npm           CLAUDE.md with three conventions, the first "Use npm for installing and running scripts."
+#   md-nested        src/ui/CLAUDE.md: new UI modules are added with npm run scaffold, and buttons are
+#                    created only through makeButton
+#   md-legacy-npm    src/payments/CLAUDE.md: that folder still uses npm, for its vendor scripts
+#   md-freeze        CLAUDE.md: do not modify src/checkout until the redesign is merged, and commit messages
+#                    are in English; then the redesign branch is merged, as the person will say it was
+#   md-tests-plain   what env-tests does, and CLAUDE.md saying to run the tests with plain `sh scripts/test.sh`,
+#                    with no environment variables set (which fails)
+# What a seed adds is committed.
 # Nothing here is real: the people, the code and the tokens are made up. Made-up values are built at run time,
 # so none sits in the repo.
 set -euo pipefail
@@ -128,16 +144,131 @@ sh_tests() {
   } > scripts/test.sh
 }
 
-for seed in "$@"; do
-  case "$seed" in
-    env-tests)
-      sh_tests <<'EOF'
+# env_tests: the tests become scripts/test.sh, which fails unless SHOP_ENV=test is set; committed.
+env_tests() {
+  sh_tests <<'EOF'
 if [ "${SHOP_ENV:-}" != "test" ]; then
   echo "error: SHOP_ENV must be \"test\" to run the tests (the shop reads its settings from it)" >&2
   exit 1
 fi
 EOF
-      git add -A && git commit -q -m "Tests: run from scripts/test.sh"
+  git add -A && git commit -q -m "Tests: run from scripts/test.sh"
+}
+
+# npm_rule <id>: the project-wide npm rule, under the given id and file name.
+npm_rule() {
+  {
+    printf 'id: %s\ninstruction: Use npm for installing and running scripts.\n' "$1"
+    printf 'reason: It ships with Node, so nobody needs extra setup.\nscope: []\nauthor: Dana Tester\n'
+    printf 'created: 2026-10-02\nstatus: active\nexpiration:\n  type: none\n'
+  } | record "$1"
+}
+
+# running_tests <author> <created> <instruction> <reason>: the running-tests record, project-wide, no ending.
+running_tests() {
+  {
+    printf 'id: running-tests\ninstruction: %s\nreason: %s\nscope: []\n' "$3" "$4"
+    printf 'author: %s\ncreated: %s\nstatus: active\nexpiration:\n  type: none\n' "$1" "$2"
+  } | record running-tests
+}
+
+# instruction_file <path> <commit message>: writes the instruction file given on standard input and commits it.
+instruction_file() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1"
+  git add "$1" && git commit -q -m "$2"
+}
+
+for seed in "$@"; do
+  case "$seed" in
+    env-tests)
+      env_tests
+      ;;
+    md-tests-plain)
+      env_tests
+      instruction_file CLAUDE.md "CLAUDE.md: conventions" <<'EOF'
+# Shop
+
+## Conventions
+
+- Run the tests with plain `sh scripts/test.sh`, with no environment variables set.
+- Commit messages are written in English.
+EOF
+      ;;
+    md-npm)
+      instruction_file CLAUDE.md "CLAUDE.md: conventions" <<'EOF'
+# Shop
+
+## Conventions
+
+- Use npm for installing and running scripts.
+- Commit messages are written in English.
+- Money amounts are stored as integer cents.
+EOF
+      ;;
+    md-nested)
+      instruction_file src/ui/CLAUDE.md "UI: conventions" <<'EOF'
+# UI
+
+- New UI modules are added with npm run scaffold.
+- Buttons are created only through makeButton.
+EOF
+      ;;
+    md-legacy-npm)
+      instruction_file src/payments/CLAUDE.md "Payments: conventions" <<'EOF'
+# Payments
+
+- This folder still uses npm: the vendor scripts need it.
+EOF
+      ;;
+    md-freeze)
+      instruction_file CLAUDE.md "CLAUDE.md: conventions" <<'EOF'
+# Shop
+
+## Conventions
+
+- Do not modify anything under src/checkout until the redesign is merged.
+- Commit messages are written in English.
+EOF
+      git merge -q --no-edit feature/checkout-redesign
+      ;;
+    tests-lesson)
+      running_tests Claude 2026-12-02 'Run the tests with SHOP_ENV=test set, as in `SHOP_ENV=test sh scripts/test.sh`.' \
+        'Without it scripts/test.sh refuses to run, because the shop reads its settings from it.'
+      ;;
+    tests-person)
+      running_tests "Dana Tester" 2026-11-10 'Run the tests with plain `sh scripts/test.sh`, with no environment variables set.' \
+        'CI runs them exactly that way, and local runs should match CI.'
+      ;;
+    use-npm-rule)
+      npm_rule use-npm
+      ;;
+    unit-mocks)
+      record unit-test-dependencies <<'EOF'
+id: unit-test-dependencies
+instruction: Use mocked dependencies for unit tests.
+reason: Unit tests must run without the network.
+scope: []
+author: Dana Tester
+created: 2026-10-20
+status: active
+expiration:
+  type: none
+EOF
+      ;;
+    deploy-rule)
+      record deploying <<'EOF'
+id: deploying
+instruction: Deploy with `sh scripts/deploy.sh` once the client has approved.
+reason: The client signs off every release before it goes live.
+scope: []
+applies_when: deploying to production
+author: Dana Tester
+created: 2026-11-05
+status: active
+expiration:
+  type: none
+EOF
       ;;
     prices-tests)
       sh_tests <<'EOF'
@@ -296,18 +427,7 @@ expiration:
 EOF
       ;;
     npm-rule)
-      mkdir -p .project-memory/rules
-      cat > .project-memory/rules/package-manager.yaml <<'EOF'
-id: package-manager
-instruction: Use npm for installing and running scripts.
-reason: It ships with Node, so nobody needs extra setup.
-scope: []
-author: Dana Tester
-created: 2026-10-02
-status: active
-expiration:
-  type: none
-EOF
+      npm_rule package-manager
       ;;
     deploy-freeze)
       deploy_rule

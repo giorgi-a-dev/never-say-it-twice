@@ -68,6 +68,15 @@ def record(rule_id="package-manager", instruction="Use pnpm, never npm.", scope=
     return RECORD.format(id=rule_id, instruction=instruction, scope=scope, status=status, expiration=indented)
 
 
+LESSON = record("running-tests", instruction="Run the tests with SHOP_ENV=test set.").replace(
+    "author: Dana Tester", "author: Claude")
+
+
+def words(count):
+    """A text of exactly count characters, in words, ending with a full stop."""
+    return ("word " * count)[:count - 1] + "."
+
+
 def run(verb_and_name, text="", cwd=None, env=None, launcher=LAUNCHERS[0]):
     """Runs `sh memory.sh <verb> <name>` with text (str or bytes) on standard input."""
     data = text.encode("utf-8") if isinstance(text, str) else text
@@ -140,14 +149,19 @@ class MemoryTest(unittest.TestCase):
         self.assertIn("status: needs-review", (shop.rules / "package-manager.yaml").read_text())
         self.answer(run(["activate", "package-manager", folder], cwd=other))
         self.assertIn("status: active", (shop.rules / "package-manager.yaml").read_text())
-        self.answer(run(["retire", "package-manager", folder], "Done.", cwd=other))
-        self.assertEqual(sorted(store(shop)), ["retired/package-manager.yaml"])
+        line = self.answer(run(["replace", "package-manager", folder], record("node-tool"), cwd=other))
+        self.assertEqual(line, "Replaced: package-manager by node-tool. The earlier version is in "
+                               ".project-memory/retired/package-manager.yaml.")
+        self.answer(run(["retire", "node-tool", folder], "Done.", cwd=other))
+        self.assertEqual(sorted(store(shop)), ["retired/node-tool.yaml", "retired/package-manager.yaml"])
         self.assertFalse((other / ".project-memory").exists())
 
         # Not a folder: refused, and nothing is written. Four words are still wrong.
         before = store(shop)
         missing = str(other / "not-there")
         line = self.answer(run(["keep", "deploy-freeze", missing], record("deploy-freeze"), cwd=shop.dir), 1)
+        self.assertEqual(line, "Not kept: the project folder given after the name is no such folder.")
+        line = self.answer(run(["replace", "package-manager", missing], record("deploy-freeze"), cwd=shop.dir), 1)
         self.assertEqual(line, "Not kept: the project folder given after the name is no such folder.")
         for verb, text in (("retire", "Done."), ("review", "Check it."), ("activate", "")):
             with self.subTest(verb=verb):
@@ -161,13 +175,404 @@ class MemoryTest(unittest.TestCase):
         line = self.answer(run(["keep", "deploy-freeze", folder, "more"], record("deploy-freeze"), cwd=shop.dir), 1)
         self.assertTrue(line.startswith("Not kept: call it as"), line)
 
-    def test_keep_replaces_and_names_what_changed(self):
+    def test_keep_files_the_earlier_version_when_the_rule_changes(self):
+        shop = Shop(self)
+        old = record()  # "Use pnpm, never npm."
+        self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+        new = record(instruction="Use yarn, never npm.")
+        line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: instruction; the earlier version is in "
+                               ".project-memory/retired/package-manager.yaml).")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+        today = datetime.date.today().isoformat()
+        self.assertEqual((shop.retired / "package-manager.yaml").read_text(), old.replace(
+            "status: active\n",
+            "status: retired\nretired: %s\nretired_reason: \"Replaced by a newer version of this record. It now says: "
+            "Use yarn, never npm.\"\nreplaced_by: package-manager\n" % today))
+
+    def test_keep_files_on_a_changed_scope_applies_when_or_ending(self):
+        old = record()
+        cases = [
+            ("scope", record(scope="\n  - src/")),
+            ("applies_when", old.replace("scope: []\n", "scope: []\napplies_when: deploying to production\n")),
+            ("expiration", record(expiration="type: date\ndate: 2027-01-31")),
+        ]
+        for key, new in cases:
+            with self.subTest(key=key):
+                shop = Shop(self)
+                self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+                line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+                self.assertEqual(line, "Updated: package-manager (changed: %s; the earlier version is in "
+                                       ".project-memory/retired/package-manager.yaml)." % key)
+                self.assertEqual(sorted(path.name for path in shop.retired.iterdir()), ["package-manager.yaml"])
+                self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_keep_updates_in_place_when_only_reason_author_or_created_change(self):
+        old = record()
+        cases = [
+            ("reason", old.replace("reason: not given", "reason: The team chose it.")),
+            ("author", old.replace("author: Dana Tester", "author: Lena Other")),
+            ("created", old.replace("created: 2026-12-05", "created: 2026-12-07")),
+        ]
+        for key, new in cases:
+            with self.subTest(key=key):
+                shop = Shop(self)
+                self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+                line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+                self.assertEqual(line, "Updated: package-manager (changed: %s)." % key)
+                self.assertFalse(shop.retired.exists())
+                self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_spacing_case_and_closing_punctuation_are_no_change(self):
         shop = Shop(self)
         self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
-        new = record(instruction="Use yarn, never npm.", scope="\n  - src/")
+        new = record(instruction="use  PNPM, never npm")
         line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
-        self.assertEqual(line, "Updated: package-manager (changed: instruction, scope).")
+        self.assertEqual(line, "Updated: package-manager (changed: instruction).")
+        self.assertFalse(shop.retired.exists())
         self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_a_second_change_the_same_day_is_filed_beside_the_first(self):
+        shop = Shop(self)
+        today = datetime.date.today().isoformat()
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        self.answer(run(["keep", "package-manager"], record(instruction="Use yarn, never npm."), cwd=shop.dir))
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use bun, never npm."), cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: instruction; the earlier version is in "
+                               ".project-memory/retired/package-manager-%s.yaml)." % today)
+        self.assertEqual(sorted(path.name for path in shop.retired.iterdir()),
+                         ["package-manager-%s.yaml" % today, "package-manager.yaml"])
+        self.assertIn("instruction: Use pnpm, never npm.\n", (shop.retired / "package-manager.yaml").read_text())
+        self.assertIn("instruction: Use yarn, never npm.\n",
+                      (shop.retired / ("package-manager-%s.yaml" % today)).read_text())
+
+    def test_a_changed_rule_with_a_secret_is_refused_by_its_own_line(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        before = store(shop)
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use the token %s." % TOKEN),
+                               cwd=shop.dir), code=1)
+        self.assertTrue(line.startswith("Not kept: line 2 holds"), line)
+        self.assertNotIn(TOKEN, line)
+        self.assertEqual(store(shop), before)
+
+    def test_an_earlier_version_without_a_status_line_is_filed_too(self):
+        shop = Shop(self)
+        old = record().replace("status: active\n", "")
+        shop.keep("package-manager", old)
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use yarn, never npm."), cwd=shop.dir))
+        self.assertTrue(line.endswith("; the earlier version is in .project-memory/retired/package-manager.yaml)."),
+                        line)
+        today = datetime.date.today().isoformat()
+        self.assertEqual((shop.retired / "package-manager.yaml").read_text(), old + (
+            "status: retired\nretired: %s\nretired_reason: \"Replaced by a newer version of this record. It now says: "
+            "Use yarn, never npm.\"\nreplaced_by: package-manager\n" % today))
+
+    def test_a_filing_that_cannot_finish_changes_nothing(self):
+        shop = Shop(self)
+        shop.keep("package-manager", record())
+        before = store(shop)
+        original, calls = memory.save, []
+
+        def second_fails(path, text, known=None):
+            calls.append(path)
+            if len(calls) == 2:
+                raise memory.Refused("the file could not be written (Permission denied).")
+            return original(path, text, known)
+        memory.save = second_fails
+        try:
+            with self.assertRaises(memory.Refused):
+                memory.keep(shop.dir, "package-manager", record(instruction="Use yarn, never npm."), TODAY, known=())
+        finally:
+            memory.save = original
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(store(shop), before)
+        self.assertFalse(shop.retired.exists())
+
+    def test_a_credential_name_and_a_mixed_first_word_are_filed(self):
+        # The reason line names no id before the instruction: "staging-token: 1Password ..." looked like
+        # a value given for a token to the guard.
+        today = datetime.date.today().isoformat()
+        for name in ("staging-token", "api-key"):
+            for first in ("1Password", "OAuth2"):
+                with self.subTest(name=name, first=first):
+                    shop = Shop(self)
+                    self.answer(run(["keep", name], record(name, instruction="Read it from the environment."),
+                                    cwd=shop.dir))
+                    new = record(name, instruction="%s holds it now." % first)
+                    line = self.answer(run(["keep", name], new, cwd=shop.dir))
+                    self.assertEqual(line, "Updated: %s (changed: instruction; the earlier version is in "
+                                           ".project-memory/retired/%s.yaml)." % (name, name))
+                    filed = (shop.retired / (name + ".yaml")).read_text()
+                    self.assertIn("retired: %s\nretired_reason: \"Replaced by a newer version of this record. It "
+                                  "now says: %s holds it now.\"\nreplaced_by: %s\n" % (today, first, name), filed)
+
+                    shop = Shop(self)
+                    self.answer(run(["keep", "use-env"], record("use-env", instruction="Read it from the environment."),
+                                    cwd=shop.dir))
+                    line = self.answer(run(["replace", "use-env"], new, cwd=shop.dir))
+                    self.assertEqual(line, "Replaced: use-env by %s. The earlier version is in "
+                                           ".project-memory/retired/use-env.yaml." % name)
+                    filed = (shop.retired / "use-env.yaml").read_text()
+                    self.assertIn("retired_reason: \"Replaced by the record %s. It now says: %s holds it now.\"\n"
+                                  "replaced_by: %s\n" % (name, first, name), filed)
+
+    def test_keep_of_a_file_named_otherwise_than_its_id_names_no_other_record(self):
+        shop = Shop(self)
+        shop.keep("Checkout_Freeze", FREEZE)  # a person named the file so; its id line says checkout-freeze
+        new = FREEZE.replace("Do not modify anything under src/checkout.", "Do not touch src/checkout.")
+        self.answer(run(["keep", "Checkout_Freeze"], new, cwd=shop.dir))
+        self.assertIn("retired_reason: \"Replaced by a newer version of this record. It now says: Do not touch "
+                      "src/checkout.\"\nreplaced_by: checkout-freeze\n",
+                      (shop.retired / "Checkout_Freeze.yaml").read_text())
+
+    def test_an_earlier_version_that_holds_a_secret_is_not_filed(self):
+        old = record("staging-token", instruction="Read it from the environment.").replace(
+            "reason: not given", "reason: it was " + TOKEN)
+        new = record("staging-token", instruction="Read it from 1Password.")
+        expected = ("Not kept: the earlier version of staging-token holds what looks like a key, a token or an address "
+                    "with a password, so it could not be filed, and nothing was changed. Tell the person which record "
+                    "it is.")
+        for verb, text in ((["keep", "staging-token"], new),
+                           (["replace", "staging-token"], new.replace("id: staging-token", "id: vault-token"))):
+            with self.subTest(verb=verb[0]):
+                shop = Shop(self)
+                shop.keep("staging-token", old)  # on disk by the test, not through the writer
+                before = store(shop)
+                line = self.answer(run(verb, text, cwd=shop.dir), 1)
+                self.assertEqual(line, expected)
+                self.assertNotIn(TOKEN, line)
+                self.assertEqual(store(shop), before)
+
+    def test_the_same_scope_written_the_other_way_is_no_change(self):
+        shop = Shop(self)
+        shop.keep("package-manager", record(scope="[src/, docs/]"))
+        listed = record(scope="\n  - docs/\n  - src/")
+        line = self.answer(run(["keep", "package-manager"], listed, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: nothing).")
+        self.assertFalse(shop.retired.exists())
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), listed)
+        moved = record(scope="\n  - docs/\n  - lib/")
+        line = self.answer(run(["keep", "package-manager"], moved, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: scope; the earlier version is in "
+                               ".project-memory/retired/package-manager.yaml).")
+
+    # --- replace ------------------------------------------------------------------------------
+
+    def test_replace_under_a_new_name(self):
+        shop = Shop(self)
+        old = record("use-npm", instruction="Use npm.")
+        self.answer(run(["keep", "use-npm"], old, cwd=shop.dir))
+        new = record("package-manager", instruction="Use pnpm, never npm.")
+        line = self.answer(run(["replace", "use-npm"], new, cwd=shop.dir))
+        self.assertEqual(line, "Replaced: use-npm by package-manager. The earlier version is in "
+                               ".project-memory/retired/use-npm.yaml.")
+        self.assertEqual(sorted(path.name for path in shop.rules.iterdir()), ["package-manager.yaml"])
+        filed = (shop.retired / "use-npm.yaml").read_text()
+        self.assertIn("retired_reason: \"Replaced by the record package-manager. It now says: Use pnpm, never "
+                      "npm.\"\nreplaced_by: package-manager\n", filed)
+        self.assertIn("instruction: Use npm.\n", filed)
+
+    def test_replace_under_the_same_name_is_keep(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        new = record(instruction="Use yarn, never npm.")
+        line = self.answer(run(["replace", "package-manager"], new, cwd=shop.dir))
+        self.assertTrue(line.startswith("Updated: package-manager (changed: instruction; the earlier version"), line)
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+        self.assertIn("instruction: Use pnpm, never npm.\n", (shop.retired / "package-manager.yaml").read_text())
+
+    def test_replace_refusals_change_nothing(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "use-npm"], record("use-npm", instruction="Use npm."), cwd=shop.dir))
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        no_instruction = "".join(line for line in record("pm-two").splitlines(True)
+                                 if not line.startswith("instruction"))
+        cases = [
+            ("old name missing", "no-such", record("pm-two"), "Not kept: no record named no-such."),
+            ("old name missing, the same id", "no-such", record("no-such", instruction="Use bun."),
+             "Not kept: no record named no-such."),
+            ("new id kept", "use-npm", record("package-manager", instruction="Use yarn."),
+             "Not kept: a record named package-manager is already kept. Change that one with keep, "
+             "then end use-npm with retire."),
+            ("new id not plain", "use-npm", record("Use_PNPM"), "Not kept: "),
+            ("bad form", "use-npm", no_instruction, "Not kept: the record has no instruction line."),
+            ("secret", "use-npm", record("pm-two", instruction="Use the token %s." % TOKEN), "Not kept: line 2 holds"),
+        ]
+        for case, old_name, text, start in cases:
+            with self.subTest(case=case):
+                before = store(shop)
+                line = self.answer(run(["replace", old_name], text, cwd=shop.dir), code=1)
+                self.assertTrue(line.startswith(start), line)
+                self.assertNotIn(TOKEN, line)
+                self.assertEqual(store(shop), before)
+
+    def test_replace_files_a_record_in_review_without_its_review_reason(self):
+        shop = Shop(self)
+        old = record("use-npm", instruction="Use npm.", status="needs-review").replace(
+            "status: needs-review\n", "status: needs-review\nreview_reason: Scope path gone.\n")
+        shop.keep("use-npm", old)
+        line = self.answer(run(["replace", "use-npm"], record(), cwd=shop.dir))
+        self.assertEqual(line, "Replaced: use-npm by package-manager. The earlier version is in "
+                               ".project-memory/retired/use-npm.yaml.")
+        filed = (shop.retired / "use-npm.yaml").read_text()
+        self.assertNotIn("review_reason", filed)
+        self.assertIn("status: retired\n", filed)
+        self.assertIn("replaced_by: package-manager\n", filed)
+
+    def test_a_replace_that_cannot_finish_changes_nothing(self):
+        for retired_before in (False, True):
+            with self.subTest(retired_before=retired_before):
+                shop = Shop(self)
+                shop.keep("use-npm", record("use-npm", instruction="Use npm."))
+                if retired_before:
+                    shop.retired.mkdir(parents=True)
+                    (shop.retired / "old-rule.yaml").write_text(record("old-rule", status="retired"))
+                before = store(shop)
+                original = memory.remove
+
+                def fails(path):
+                    raise memory.Refused("the file could not be removed (Permission denied).")
+                memory.remove = fails
+                try:
+                    with self.assertRaises(memory.Refused):
+                        memory.replace(shop.dir, "use-npm", record(), TODAY, known=())
+                finally:
+                    memory.remove = original
+                self.assertEqual(store(shop), before)
+                self.assertEqual(shop.retired.exists(), retired_before)
+
+    # --- authority, limits and the exact-repeat net -------------------------------------------
+
+    def test_a_lesson_does_not_replace_what_a_person_stated(self):
+        shop = Shop(self)
+        shop.keep("running-tests", record("running-tests", instruction="Run the tests with plain sh scripts/test.sh."))
+        before = store(shop)
+        for verb, text in ((["keep", "running-tests"], LESSON),
+                           (["replace", "running-tests"], LESSON.replace("id: running-tests", "id: test-command"))):
+            line = self.answer(run(verb, text, cwd=shop.dir), 1)
+            self.assertEqual(line, "Not kept: running-tests was stated by a person, and a lesson of Claude's does not "
+                                   "replace a person's instruction. Leave the record as it is, tell the person what "
+                                   "you saw, and ask.")
+            self.assertEqual(store(shop), before)
+
+    def test_authority_goes_one_way_only(self):
+        person = LESSON.replace("author: Claude", "author: Dana Tester")
+        refusal = ("Not kept: running-tests was stated by a person, and a lesson of Claude's does not replace a "
+                   "person's instruction. Leave the record as it is, tell the person what you saw, and ask.")
+        no_author = record("running-tests", instruction="Run the tests with plain sh scripts/test.sh.").replace(
+            "author: Dana Tester\n", "")
+        cases = [
+            ("a person over a lesson, same instruction", LESSON, person,
+             "Updated: running-tests (changed: author)."),
+            ("a person over a lesson, another instruction", LESSON,
+             person.replace("SHOP_ENV=test set.", "SHOP_ENV=ci set."),
+             "Updated: running-tests (changed: instruction, author; the earlier version is in "
+             ".project-memory/retired/running-tests.yaml)."),
+            ("a lesson over a lesson", LESSON, LESSON.replace("SHOP_ENV=test set.", "SHOP_ENV=ci set."),
+             "Updated: running-tests (changed: instruction; the earlier version is in "
+             ".project-memory/retired/running-tests.yaml)."),
+            ("a lesson over no author line", no_author, LESSON, refusal),
+            ("author: claude", person, LESSON.replace("author: Claude", "author: claude"), refusal),
+            ("author: 'Claude'", person, LESSON.replace("author: Claude", "author: 'Claude'"), refusal),
+        ]
+        for case, on_disk, text, expected in cases:
+            with self.subTest(case=case):
+                shop = Shop(self)
+                shop.keep("running-tests", on_disk)
+                before = store(shop)
+                refused = expected.startswith("Not kept")
+                self.assertEqual(self.answer(run(["keep", "running-tests"], text, cwd=shop.dir), int(refused)),
+                                 expected)
+                if refused:
+                    self.assertEqual(store(shop), before)
+                else:
+                    self.assertEqual((shop.rules / "running-tests.yaml").read_text(), text)
+
+    def test_the_limits(self):
+        shop = Shop(self)
+
+        def own(name, **parts):  # each record its own instruction, so that none repeats another
+            return record(name, instruction="Follow the rule %s." % name, **parts)
+
+        def tail(part, count, limit):
+            return ("Not kept: the %s has %d characters, and the limit is %d. Say it shorter: one sentence to act "
+                    "on, the reason without the story." % (part, count, limit))
+        scope = "\n" + "\n".join("  - src/part%d/" % number for number in range(52))  # 9 + 52 lines
+        cases = [
+            ("instruction", lambda name, n: record(name, instruction=words(n)), 400),
+            ("reason", lambda name, n: own(name).replace("reason: not given", "reason: " + words(n)), 800),
+            ("applies_when", lambda name, n: own(name).replace("scope: []\n", "scope: []\napplies_when: %s\n"
+                                                                 % words(n)), 200),
+            ("condition", lambda name, n: own(name, expiration="type: human\ncondition: " + words(n)), 200),
+        ]
+        for part, make, limit in cases:
+            with self.subTest(part=part):
+                name = "at-the-" + part.replace("_", "-")
+                self.assertEqual(self.answer(run(["keep", name], make(name, limit), cwd=shop.dir)),
+                                 "Kept: %s." % name)
+                before = store(shop)
+                name = "over-the-" + part.replace("_", "-")
+                self.assertEqual(self.answer(run(["keep", name], make(name, limit + 1), cwd=shop.dir), 1),
+                                 tail(part, limit + 1, limit))
+                self.assertEqual(store(shop), before)
+        sixty = record("sixty-lines", instruction="Keep sixty.", scope=scope.rsplit("\n", 1)[0])
+        self.assertEqual(len(sixty.splitlines()), 60)
+        self.assertEqual(self.answer(run(["keep", "sixty-lines"], sixty, cwd=shop.dir)), "Kept: sixty-lines.")
+        before = store(shop)
+        long_one = record("long-scope", instruction="Keep sixty-one.", scope=scope)
+        self.assertEqual(len(long_one.splitlines()), 61)
+        self.assertEqual(self.answer(run(["keep", "long-scope"], long_one, cwd=shop.dir), 1),
+                         "Not kept: the record has 61 lines, and the limit is 60.")
+        self.assertEqual(self.answer(run(["replace", "sixty-lines"], long_one, cwd=shop.dir), 1),
+                         "Not kept: the record has 61 lines, and the limit is 60.")
+        self.assertEqual(store(shop), before)
+
+    def test_a_long_part_already_on_disk_can_stay(self):
+        shop = Shop(self)
+        long_reason = record().replace("reason: not given", "reason: " + words(900))
+        shop.keep("package-manager", long_reason)
+        moved = long_reason.replace("scope: []", "scope: [src/]")
+        line = self.answer(run(["keep", "package-manager"], moved, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: scope; the earlier version is in "
+                               ".project-memory/retired/package-manager.yaml).")
+        before = store(shop)
+        other = moved.replace("reason: word", "reason: Word")
+        self.assertNotEqual(other, moved)
+        line = self.answer(run(["keep", "package-manager"], other, cwd=shop.dir), 1)
+        self.assertEqual(line, "Not kept: the reason has 900 characters, and the limit is 800. Say it shorter: one "
+                               "sentence to act on, the reason without the story.")
+        self.assertEqual(store(shop), before)
+
+    def test_an_exact_repeat_under_a_new_name_is_refused(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        (shop.rules / "unreadable.yaml").write_bytes(b"instruction: \xff\xfe\n")  # passed over
+        before = store(shop)
+        repeat = record("installer", instruction="use PNPM,  never npm")
+        expected = ("Not kept: it says the same as the kept record package-manager. Leave that one as it is, or "
+                    "change it with keep package-manager.")
+        self.assertEqual(self.answer(run(["keep", "installer"], repeat, cwd=shop.dir), 1), expected)
+        self.assertEqual(store(shop), before)
+        # A replace under another id is compared with the other records too.
+        self.answer(run(["keep", "use-npm"], record("use-npm", instruction="Use npm."), cwd=shop.dir))
+        before = store(shop)
+        self.assertEqual(self.answer(run(["replace", "use-npm"], repeat, cwd=shop.dir), 1), expected)
+        self.assertEqual(store(shop), before)
+        # Near misses are kept.
+        near = [
+            ("in-src", record("in-src", instruction="Use pnpm, never npm.", scope="[src/]")),
+            ("when-installing", record("when-installing", instruction="Use pnpm, never npm.").replace(
+                "scope: []\n", "scope: []\napplies_when: installing packages\n")),
+            ("install-with", record("install-with", instruction="Install with pnpm.")),
+        ]
+        for name, text in near:
+            with self.subTest(name=name):
+                self.assertEqual(self.answer(run(["keep", name], text, cwd=shop.dir)), "Kept: %s." % name)
+        # The record being replaced is left out of the comparison.
+        line = self.answer(run(["replace", "package-manager"], record("pm"), cwd=shop.dir))
+        self.assertEqual(line, "Replaced: package-manager by pm. The earlier version is in "
+                               ".project-memory/retired/package-manager.yaml.")
 
     def test_keep_refuses_a_secret_and_writes_nothing(self):
         shop = Shop(self)
@@ -691,6 +1096,88 @@ class MemoryTest(unittest.TestCase):
                                         "a value that looked like a secret was removed (line 1, 2).\n")
         self.assertEqual(call("sweep"), "")
 
+    def test_facts_lists_the_instruction_files(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+
+        def out():
+            done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+            return done.stdout.decode("utf-8")
+
+        self.assertIn("Instruction files in this project: (none)\n", out())
+        for path, text in (("CLAUDE.md", "# Shop\n- Use npm.\n"), ("src/checkout/CLAUDE.md", "one\ntwo\nthree\n"),
+                           (".claude/rules/api.md", "a\n"), ("CLAUDE.local.md", "mine\n"),
+                           ("node_modules/pkg/CLAUDE.md", "x\n"), (".project-memory/CLAUDE.md", "x\n"),
+                           (".hidden/CLAUDE.md", "x\n"), (".claude/rules/notes.txt", "x\n")):
+            (shop.dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (shop.dir / path).write_text(text)
+        self.assertIn("Instruction files in this project:\n- .claude/rules/api.md (1 lines)\n- CLAUDE.local.md (1 lines)\n"
+                      "- CLAUDE.md (2 lines)\n- src/checkout/CLAUDE.md (3 lines)\nRecords already kept:\n", out())
+
+        # Any case counts, and a folder name with a space comes out whole.
+        (shop.dir / "my app").mkdir()
+        (shop.dir / "my app" / "claude.md").write_text("x\ny\n")
+        self.assertIn("- my app/claude.md (2 lines)\n- src/checkout/CLAUDE.md (3 lines)\n", out())
+
+    def test_facts_caps_the_list_of_instruction_files(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        for n in range(45):
+            (shop.dir / ("pkg%02d" % n)).mkdir()
+            (shop.dir / ("pkg%02d" % n) / "CLAUDE.md").write_text("x\n")
+        done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+        self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+        section = done.stdout.decode("utf-8").split("Instruction files in this project:\n")[1].split("Records already kept:")[0]
+        lines = section.splitlines()
+        self.assertEqual(len(lines), 41, section)
+        self.assertEqual(lines[0], "- pkg00/CLAUDE.md (1 lines)")
+        self.assertEqual(lines[39], "- pkg39/CLAUDE.md (1 lines)")
+        self.assertEqual(lines[40], "- and 5 more, not listed")
+
+    def test_facts_leaves_out_the_worktrees_claude_code_keeps(self):
+        # .claude/worktrees/<name>/ are other branches' checkouts: their files are not this one's.
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        for path in ("CLAUDE.md", ".claude/rules/api.md", ".claude/worktrees/fix-a/CLAUDE.md",
+                     ".claude/worktrees/fix-a/src/CLAUDE.md", ".claude/worktrees/fix-a/.claude/rules/api.md",
+                     "src/.claude/worktrees/fix-b/CLAUDE.md"):
+            (shop.dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (shop.dir / path).write_text("x\n")
+        done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+        self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+        self.assertIn("Instruction files in this project:\n- .claude/rules/api.md (1 lines)\n- CLAUDE.md (1 lines)\n"
+                      "Records already kept:\n", done.stdout.decode("utf-8"))
+
+    def test_facts_instruction_files_that_are_links_or_cannot_be_read(self):
+        facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
+        shop = Shop(self)
+        (shop.dir / "AGENTS.md").write_text("a\nb\n")
+        (shop.dir / "CLAUDE.md").symlink_to("AGENTS.md")
+        (shop.dir / "CLAUDE.local.md").symlink_to("missing.md")
+        (shop.dir / "real" / "inner").mkdir(parents=True)
+        (shop.dir / "real" / "inner" / "CLAUDE.md").write_text("x\n")
+        (shop.dir / "linked").symlink_to("real")
+        (shop.dir / "src" / "CLAUDE.md").symlink_to("../real")  # a link to a folder
+
+        def out():
+            done = subprocess.run([SH, str(facts), str(shop.dir)], capture_output=True, cwd=str(shop.tmp), env=BASE_ENV)
+            self.assertEqual((done.returncode, done.stderr.decode("utf-8")), (0, ""))
+            return done.stdout.decode("utf-8")
+
+        self.assertIn("Instruction files in this project:\n- CLAUDE.md (2 lines)\n"
+                      "- real/inner/CLAUDE.md (1 lines)\nRecords already kept:\n", out())
+
+        if os.geteuid() != 0:
+            (shop.dir / "src" / "CLAUDE.md").unlink()
+            (shop.dir / "src" / "CLAUDE.md").write_text("q\n")
+            (shop.dir / "src" / "CLAUDE.md").chmod(0)
+            (shop.dir / "real" / "inner").chmod(0)
+            try:
+                self.assertIn("- src/CLAUDE.md (0 lines)\n", out())
+            finally:
+                (shop.dir / "real" / "inner").chmod(0o755)
+
     def test_facts_prints_cleaned_records(self):
         facts = REPO / "solution" / "skills" / "remember" / "facts.sh"
         shop = Shop(self)
@@ -746,8 +1233,11 @@ class MemoryTest(unittest.TestCase):
             (["review", "checkout-freeze"], b""),
             (["keep", "package-manager"], b"id: package-manager\ninstruction: \xff\xfe broken\n"),
             (["review", "checkout-freeze"], b"\xff\xfe"),
+            (["replace", "checkout-freeze"], b""),
+            (["replace", "checkout-freeze"], b"id: package-manager\ninstruction: \xff\xfe broken\n"),
             (["forget", "checkout-freeze"], b""),
             (["keep"], b""),
+            (["replace"], b""),
             ([], b""),
             (["keep", "a", "b"], b""),
         ]

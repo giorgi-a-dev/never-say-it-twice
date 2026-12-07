@@ -45,11 +45,11 @@ BLOB = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v"
 WRITER = REPO / "solution" / "skills" / "remember" / "memory.sh"
 
 
-def writer_command(body, launcher=WRITER, name="some-id", folder=None):
+def writer_command(body, launcher=WRITER, name="some-id", folder=None, verb="keep"):
     """The writer's own call, the way the remember skill makes it: the record in a quoted heredoc,
     and the project folder after the name when one is given."""
     name = '%s "%s"' % (name, folder) if folder else name
-    return "sh \"%s\" keep %s <<'EOF'\n%sEOF\n" % (launcher, name, body)
+    return "sh \"%s\" %s %s <<'EOF'\n%sEOF\n" % (launcher, verb, name, body)
 
 
 def decided(done):
@@ -670,6 +670,9 @@ class HookTest(unittest.TestCase):
         done = self.tool(shop, "Bash", {"command": writer_command(rule("some-id", instruction="Use pnpm."))})
         self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
         self.assertNotIn("additionalContext", done.stdout)
+        command = writer_command(rule("package-manager", instruction="Use pnpm."), name="some-id", verb="replace")
+        done = self.tool(shop, "Bash", {"command": command}, session="r1")
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
 
     def test_the_writer_naming_this_project_is_approved(self):
         shop = self.shop(PNPM)
@@ -1140,6 +1143,133 @@ class HookTest(unittest.TestCase):
         self.assertNotEqual(decided(done)[0], "deny")
         done = self.tool(shop, "Bash", {"command": "echo \"token " + TOKEN + "\" >> CLAUDE.md"})
         self.assertNotIn(TOKEN, self.assert_denied(done))
+
+    # --- A lesson's turn ---
+
+    def lesson(self, shop, turn="t1", verb="keep", name="running-tests", author="Claude", **more):
+        """The writer keeping a lesson of Claude's own (author: Claude) in the turn `turn`."""
+        body = rule(name, instruction="Run the tests with SHOP_ENV=test set.").replace(
+            "author: Dana Tester", "author: " + author)
+        return self.tool(shop, "Bash", {"command": writer_command(body, name=name, verb=verb)}, prompt_id=turn, **more)
+
+    def edit_claude_md(self, shop, turn="t1"):
+        path = shop.dir / "CLAUDE.md"
+        path.write_text("# Shop\n- Run the tests with npm test.\n")
+        return self.tool(shop, "Edit", {"file_path": str(path), "old_string": "- Run the tests with npm test.\n",
+                                        "new_string": ""}, prompt_id=turn)
+
+    def retire_call(self, shop, name, turn="t1"):
+        command = writer_command("The project moved on.\n", name=name, verb="retire")
+        return self.tool(shop, "Bash", {"command": command}, prompt_id=turn)
+
+    def test_after_a_lesson_a_change_to_an_instruction_file_is_asked(self):
+        shop = self.shop(PNPM)
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")  # no lesson yet
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.edit_claude_md(shop)), ("ask", adapter.LESSON_ASK_FILE))
+        done = self.tool(shop, "Bash", {"command": "sed -i 1d CLAUDE.md"}, prompt_id="t1")
+        self.assertEqual(decided(done), ("ask", adapter.LESSON_ASK_FILE))
+        self.assertEqual(decided(self.edit_claude_md(shop, turn="t2"))[0], "")  # the next turn
+        self.assertEqual(decided(self.edit_claude_md(shop, turn=None))[0], "")  # no turn id
+
+    def test_a_lesson_by_replace_and_in_any_case_or_quotes_marks_the_turn(self):
+        for number, (verb, author) in enumerate([("replace", "Claude"), ("keep", '"claude"'), ("keep", "'CLAUDE'")]):
+            shop = self.shop(PNPM)
+            turn = "t%d" % number
+            self.assertEqual(decided(self.lesson(shop, turn=turn, verb=verb, author=author)),
+                             ("allow", adapter.ALLOW_WRITER))
+            self.assertEqual(decided(self.edit_claude_md(shop, turn=turn)), ("ask", adapter.LESSON_ASK_FILE))
+
+    def test_a_persons_record_kept_leaves_no_lesson_marker(self):
+        shop = self.shop(PNPM)
+        self.assertEqual(decided(self.lesson(shop, author="Dana Tester")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")
+        self.assertEqual(decided(self.lesson(shop, turn=None)), ("allow", adapter.ALLOW_WRITER))  # no turn id
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "lesson").exists())
+
+    def test_a_lesson_for_another_project_leaves_no_lesson_marker(self):
+        shop = self.shop(PNPM)
+        other = shop.tmp / "other"
+        other.mkdir()
+        body = rule("running-tests", instruction="Run the tests.").replace("author: Dana Tester", "author: Claude")
+        command = writer_command(body, name="running-tests", folder=other)
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": command}, prompt_id="t1"))[0], "")
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")
+
+    def test_after_a_lesson_retiring_a_persons_record_is_asked(self):
+        old = rule("old-lesson", instruction="Run the tests twice.").replace("author: Dana Tester", "author: Claude")
+        shop = self.shop(PNPM, old)
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("ask", adapter.LESSON_ASK_RECORD))
+        self.assertEqual(decided(self.retire_call(shop, "old-lesson")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "package-manager", turn="t2")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "package-manager", turn=None)), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "no-such-record")), ("allow", adapter.ALLOW_WRITER))
+
+    def test_a_lesson_kept_again_with_the_same_instruction_leaves_no_marker(self):
+        # recheck repairing a lesson's scope, or a status mark: what the lesson says does not change.
+        lesson = rule("running-tests", instruction="Run the tests with SHOP_ENV=test set.").replace(
+            "author: Dana Tester", "author: Claude")
+        shop = self.shop(PNPM, lesson)
+        repaired = lesson.replace("scope: []", "scope: [src/]").replace("SHOP_ENV=test set.", "SHOP_ENV=test  set")
+        command = writer_command(repaired, name="running-tests")
+        self.assertEqual(decided(self.tool(shop, "Bash", {"command": command}, prompt_id="t1")),
+                         ("allow", adapter.ALLOW_WRITER))
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "lesson").exists())
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.edit_claude_md(shop))[0], "")
+
+    def test_a_lesson_whose_instruction_changes_marks_the_turn(self):
+        lesson = rule("running-tests", instruction="Run the tests with SHOP_ENV=ci set.").replace(
+            "author: Dana Tester", "author: Claude")
+        shop = self.shop(PNPM, lesson)
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))  # SHOP_ENV=test now
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("ask", adapter.LESSON_ASK_RECORD))
+
+    def test_a_lesson_over_a_record_that_cannot_be_read_marks_the_turn(self):
+        shop = self.shop(PNPM)
+        (shop.rules / "running-tests.yaml").write_bytes(b"instruction: \xff\xfe not text\n")
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(decided(self.retire_call(shop, "package-manager")), ("ask", adapter.LESSON_ASK_RECORD))
+
+    def test_a_record_without_an_author_is_a_persons(self):
+        unsigned = "\n".join(line for line in rule("unsigned").splitlines() if not line.startswith("author:")) + "\n"
+        shop = self.shop(unsigned)
+        self.lesson(shop)
+        self.assertEqual(decided(self.retire_call(shop, "unsigned")), ("ask", adapter.LESSON_ASK_RECORD))
+
+    def test_a_record_that_cannot_be_read_is_retired_as_before(self):
+        shop = self.shop(PNPM)
+        (shop.rules / "broken.yaml").write_bytes(b"\xff\xfe not text\n")
+        self.lesson(shop)
+        self.assertEqual(decided(self.retire_call(shop, "broken")), ("allow", adapter.ALLOW_WRITER))
+
+    def test_a_secret_in_the_change_is_refused_before_it_is_asked(self):
+        shop = self.shop(PNPM)
+        self.lesson(shop)
+        done = self.tool(shop, "Write", {"file_path": str(shop.dir / "CLAUDE.md"), "content": "The token " + TOKEN + "\n"},
+                         prompt_id="t1")
+        self.assertNotIn(TOKEN, self.assert_denied(done))
+
+    def test_the_lesson_marker_is_an_empty_file_and_nothing_else_is_written(self):
+        shop = self.shop(PNPM)
+        state = shop.tmp / "state"
+        before = files_under(state) if state.exists() else set()
+        self.assertEqual(decided(self.lesson(shop)), ("allow", adapter.ALLOW_WRITER))
+        gained = sorted(files_under(state) - before)
+        self.assertEqual([path.relative_to(state).as_posix() for path in gained], ["delivered/s1/lesson/t1"])
+        self.assertEqual(gained[0].read_bytes(), b"")
+        self.assertFalse((shop.rules / "running-tests.yaml").exists())  # the hook only decides; the writer keeps
+
+    def test_a_lesson_is_approved_when_no_marker_can_be_made(self):
+        shop = self.shop(PNPM)
+        blocked = shop.tmp / "blocked"
+        blocked.write_text("")  # a file where the state folder should be
+        done = self.lesson(shop, state=blocked)
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
+        self.assertEqual(done.stderr, "")
 
     def test_a_dirty_path_rule_is_handed_over_cleaned(self):
         shop = self.shop(CHECKOUT)

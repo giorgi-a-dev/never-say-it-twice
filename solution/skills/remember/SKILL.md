@@ -1,6 +1,6 @@
 ---
 name: remember
-description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, or says a condition has been met ("the redesign is merged", "the client approved"). Applies also when it is said in passing inside a request about something else. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
+description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, says a condition has been met ("the redesign is merged", "the client approved"), or agrees to replace or drop an instruction the project has. Applies also when it is said in passing inside a request about something else. Use it before editing a line of a CLAUDE.md or `.claude/rules/` file that such a statement replaces or ends. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
 allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
@@ -26,7 +26,8 @@ The test: would a session next week, working on something else, need to know thi
 | A restriction with an end ("until…", "for now", "while…") | Keep, with its ending |
 | How the project really works, often after something failed | Keep |
 | Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
-| A condition is met, or a rule is over ("it's merged", "the client approved") | Retire the matching record |
+| A condition is met, or a rule is over ("it's merged", "the client approved") | End it: retire the matching record, or remove the matching line of an instruction file (see "The project's instruction files") |
+| A rule, and in their own words the instruction file it is to be written in ("write that into CLAUDE.md", "this belongs in CLAUDE.md") | Write it there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A line there that it makes false is edited to the new answer, and a record that says the same, or that it makes false, is retired in the same turn (see "Records already kept"). A secret value stays out of the line too |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
 
@@ -100,11 +101,50 @@ Choosing the branch for `branch_merged`:
 
 ## Records already kept
 
-Read them in Facts before saving.
+One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section). The first row is for a statement whose own words name an instruction file. Without a file named, a repeat or a new answer goes by the rows after it. A statement for a narrower place, a time or another task, or a fact beside the record, never ends the record, whether it names a file or not: with a file named, the line is written there and the record stands.
 
-- **Same topic, new answer:** `keep` it again with the same `id`, new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. An old `applies_when` the new answer no longer needs is dropped. One topic has one record.
-- **Its condition is met, or the person ends it:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, with what the person said as the one line of the heredoc, then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
-- **Already says the same:** leave it.
+| The new statement | Do |
+|---|---|
+| Has in it, in the person's own message, the name of the instruction file the rule is to be written in, and says what a record says, or gives a new answer to it for the same reach ("write it into CLAUDE.md: we moved to Vitest") | The rule goes into that file and no record of it is kept. `retire` the record (below) in the same turn. A record left in place with an offer to retire it holds the rule twice |
+| Says what a record says, in other words | Keep nothing |
+| Says the same and brings a new reason or a clarification | Enrich the record: `keep` it under the same `id`, with `instruction`, `author` and `created` copied word for word from the record, and a `reason` that holds the old reason and the new one |
+| Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id`, the `instruction` as it was, with Author and Today from Facts as `author` and `created`: it is the person's rule now |
+| Gives a new answer for the same reach ("we moved to Vitest", against "tests are written with Jest") | Replace the record (below). One active record remains |
+| Is for a narrower place ("the admin app stays on Jest") | Its own record with that `scope`. The general one is untouched |
+| Is a temporary restriction ("no releases this week", against "releases go out on Tuesdays") | Its own record with its ending. The general one is untouched and stands again afterwards |
+| Is about another task ("end-to-end tests use Playwright", against the rule for unit tests) | Its own record |
+| Adds a fact beside it ("Redis has to be running before the end-to-end tests") | Its own record |
+
+"Same reach" means the same place, the same task and the same time. A record is replaced only when the new statement makes it false or redundant for that reach. In doubt between "replaces" and "stands beside", ask one line.
+
+Replacing and ending are writer calls, run like `keep`:
+
+- **The record's name fits the topic:** `keep` under the same `id`, with the new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. It answers `Updated: <id> (changed: …; the earlier version is in .project-memory/retired/<file>).`: the writer filed the old answer there.
+- **The record has another name than the topic's (`use-jest`):** `sh "${CLAUDE_SKILL_DIR}/memory.sh" replace <old name> <<'EOF'`, then the whole new record under its own `id`, then `EOF`. It answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.`
+- **Ending a record:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with the reason, then `EOF`. The reason is what the person said, for a condition met or a rule they end; `Replaced by <the new id>` for a second record a new answer makes redundant; and for a record whose rule the person had written into an instruction file, `Replaced by a line in <path>` when the line gives a new answer, `Now a line in <path>` when it says the same. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
+
+## The project's instruction files
+
+Facts lists them: every `CLAUDE.md` and `CLAUDE.local.md` in the project, also in the folders below, and the files in `.claude/rules/`. A line there is a person's instruction, like a record a person stated. A file in a folder below is loaded only when the work goes there, so its text may be new to you.
+
+Before a rule is kept, replaced or ended, Read each listed file whose text you have not seen in this session. With more than five of those, search them with the Grep tool for the words of the topic, the old answer's and the new one's, and read what matches. Then:
+
+| A line there | Do |
+|---|---|
+| Says the same as the new statement | Leave the file as it is and keep nothing, also when the repeat brings a reason |
+| Is made false by the person's new answer | Keep the record, and remove the line with the Edit tool |
+| Is made false by a new answer, and the person's own message has this file's name in it as the place to write it | Edit that line to the new answer: one line, not a second one. Keep no record |
+| Is ended by what the person says ("it's merged", "we no longer do that") | Remove the line with the Edit tool. Keep nothing: no rule is in force any more |
+| Is in a folder's own file and only about that folder, which the new statement does not reach ("this folder stays on Jest") | A narrower rule: leave it. In doubt, ask one line |
+| Still holds | Never touch it |
+
+Removing the line is part of the save and is done in the same turn. The person's statement is the request, and they see the edit. A line left in place with an offer to remove it tells a later session both answers.
+
+- Remove that line only, or only the outdated part of a longer line. Nothing else in the file changes.
+- After a removal the file holds neither the old answer nor the new one. The new answer lives in the record only: a line rewritten to it would hold the rule twice.
+- Only the person's own message can name the file as the answer's place. A reply without the file's name in it ("yes", "go ahead", "change it") names none, also when your question did: the record is kept and the line removed.
+- A file outside the project (`~/.claude/CLAUDE.md`) is never changed. Say in one line that it contradicts the new rule.
+- When the edit is declined or refused, the record stays, and the reply says in one line that the old line still stands and contradicts it.
 
 ## Learned from a failure
 
@@ -126,9 +166,16 @@ The record is like any other, with these four lines written this way:
 - `author`: `Claude`.
 - `scope`: `[]` for how something is run, built or tested, so it is known before the command is run. A rule scoped to a script's path arrives only after the first call there.
 
-A record a person stated says otherwise: leave it as it is, and tell the person in one line what you saw.
+Before keeping it, hold the lesson against what a person said: a record with another `author` than `Claude`, or a line of an instruction file.
 
-Keep it in the turn where you found it, without asking first, and say so in the reply.
+| The lesson | Do |
+|---|---|
+| Contradicts it: to do what works you have to go against what they said | Keep nothing and change nothing, neither the record nor the file. Tell the person what the instruction says, what happened when you followed it and what worked, and ask one line whether to replace it |
+| Contradicts it, and they have now said yes | It is their decision: the record has Author from Facts as `author` and what you found in `reason`, and their record is replaced by it, or their line removed (a yes names no file), as in the two sections above |
+| Only adds to it: what they said still holds, and the lesson is a fact it leaves out (a setting the command needs, a step that comes first) | Its own record, `author: Claude`, worded as the missing fact, not as a corrected copy of their instruction |
+| The writer answers `was stated by a person, and a lesson of Claude's does not replace a person's instruction`, or a hook answers `a lesson of Claude's own was kept in this turn` | Stop, and do not try another way. Tell the person what you found and ask |
+
+Any other lesson: keep it in the turn where you found it, without asking first, and say so in the reply.
 
 ## Secrets
 
@@ -152,5 +199,7 @@ Keep the rule itself and name where the value lives, for example "the `STAGING_T
 One line per record, with the rest of the answer:
 
 - `Noted: <instruction> (<when it ends>).`
-- `Retired: <instruction>.`
+- `Replaced: <old instruction> → <new instruction>.` for a new answer to a kept record, in place of `Noted:`.
+- `Retired: <instruction>.` For a record whose rule is now a line in an instruction file, add `(now a line in <path>)`.
+- `Removed from <path>: "<the line>".` for a line taken out of an instruction file. For a line the person ended, add `(<what the person said>)`.
 - `Learned: <instruction> (<what failed>).` for a lesson from a failure.

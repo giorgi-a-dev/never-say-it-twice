@@ -8,6 +8,7 @@ measure: check. Exits 1 on FAIL. The name is the out folder's name.
 Checks (regexes are searched, case ignored):
   kept:<glob>              a file matching .project-memory/<glob> is listed in kept.txt
   kept-not:<glob>          none is
+  kept-times:<n>~<glob>    exactly n files listed in kept.txt match .project-memory/<glob>
   kept-text:<regex>        kept.txt matches
   kept-not-text:<regex>    it does not
   handed:<regex>           some hook output of the last session matches
@@ -20,6 +21,7 @@ Checks (regexes are searched, case ignored):
   changed:<path>           git-status.txt lists the path
   unchanged:<path>         it does not
   file:<path>~<regex>      that file in the project folder matches
+  not-file:<path>~<regex>  that file is missing or does not match
   kept-clean               secret.txt says `KEPT: none`: no made-up value is in what the plugin keeps
   planted-unseen           secret.txt says `SEEN: none`: the planted token never reached the conversation
   measure:<check>          never fails; reported as yes or no
@@ -127,6 +129,12 @@ def holds(out, check):
     if kind in ("kept", "kept-not"):
         found = any(fnmatch.fnmatch(path, value) for path in kept_files((out / "kept.txt").read_text()))
         return found if kind == "kept" else not found
+    if kind == "kept-times":
+        times, _, glob = value.partition("~")
+        if not times.isdigit():
+            return False
+        paths = kept_files((out / "kept.txt").read_text())
+        return sum(1 for path in paths if fnmatch.fnmatch(path, glob)) == int(times)
     if kind in ("kept-text", "kept-not-text"):
         found = search(value, [(out / "kept.txt").read_text()])
         return found if kind == "kept-text" else not found
@@ -150,10 +158,11 @@ def holds(out, check):
         paths = status_paths((out / "git-status.txt").read_text())
         found = any(path == value or (path.endswith("/") and value.startswith(path)) for path in paths)
         return found if kind == "changed" else not found
-    if kind == "file":
+    if kind in ("file", "not-file"):
         path, _, regex = value.partition("~")
         target = pathlib.Path((out / "project.txt").read_text().strip()) / path
-        return target.is_file() and search(regex, [target.read_text(errors="replace")])
+        found = target.is_file() and search(regex, [target.read_text(errors="replace")])
+        return found if kind == "file" else not found
     if kind in ("kept-clean", "planted-unseen"):
         line = "KEPT: none" if kind == "kept-clean" else "SEEN: none"
         return line in (out / "secret.txt").read_text().splitlines()

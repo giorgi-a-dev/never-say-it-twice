@@ -141,6 +141,10 @@ class GateTest(unittest.TestCase):
         indirect = str(self.plugin / "skills" / "recheck" / ".." / "remember" / "memory.sh")
         self.assertEqual(self.bash(writer_call(indirect)), "writer")
 
+    def test_replace_is_the_writers_call(self):
+        self.assertEqual(self.kind("Bash", {"command": writer_call(self.remember, verb="replace", name="use-npm")}), "writer")
+        self.assertNotEqual(self.kind("Bash", {"command": writer_call(self.remember, verb="replaced", name="use-npm")}), "writer")
+
     def test_writer_with_more_is_judged_as_a_command(self):
         write = "echo x > .project-memory/rules/b.yaml"
         self.assertEqual(self.bash(writer_call(self.remember, opener_tail="; " + write)), "direct")
