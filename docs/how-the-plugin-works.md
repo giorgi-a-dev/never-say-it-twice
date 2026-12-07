@@ -161,8 +161,8 @@ judgment. When it cannot tell whether a statement replaces a rule or stands besi
 line.
 
 **Replacing a record.** The new answer goes through the writer like any record. When the rule
-itself changes (the instruction, other than in spacing, capitals or closing punctuation; the scope;
-`applies_when`; or the ending), the writer first files the earlier version in
+itself changes (the instruction, other than in spacing, capitals or closing punctuation; the scope's
+entries; `applies_when`; or the ending), the writer first files the earlier version in
 `.project-memory/retired/`, then saves the new one. On a test project with the npm rule kept, the
 writer answered:
 
@@ -175,20 +175,23 @@ The filed copy is the old record, every line as it was, with its status lines re
 ```yaml
 status: retired
 retired: 2026-12-07
-retired_reason: "Replaced by package-manager: Use pnpm for installing and running scripts."
+retired_reason: "Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts."
 replaced_by: package-manager
 ```
 
 When the kept record has another name than the topic's (`use-npm`), the writer's `replace` verb
 does the same in one step, and the new record takes the topic's name:
 `Replaced: use-npm by package-manager. The earlier version is in .project-memory/retired/use-npm.yaml.`
+The filed copy's reason then names the new record:
+`retired_reason: "Replaced by the record package-manager. It now says: Use pnpm for installing and running scripts."`
 Nothing in `retired/` is ever loaded into a session. Claude tells you in one line; in a test run:
 `Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.`
 
 The writer also refuses, before it saves: a lesson of Claude's that would change or replace a
 person's record (below); a part that is too long (for example an instruction over 400 characters, a
-reason over 800, a record over 60 lines); and the same rule kept a second time under a new name.
-Each refusal changes nothing and names only records, fields and numbers. The details are in
+reason over 800, a record over 60 lines); the same rule kept a second time under a new name; and,
+when the earlier version would be filed, one that holds what looks like a secret value (the refusal
+names the record, not a line). Each refusal changes nothing and names only records, fields and numbers. The details are in
 [rule-records.md](rule-records.md#changing-a-record).
 
 **The instruction files.** These are every `CLAUDE.md` and `CLAUDE.local.md` in the project, at the
@@ -272,6 +275,12 @@ file. A lesson Claude found by itself (1b) does not replace one without your yes
   In an interactive session Claude Code then asks you before the call runs (this is from Claude
   Code's documentation). In a headless run, with nobody to ask, the call is not run and Claude gets
   the reason. Without a turn id from Claude Code, nothing is asked.
+
+  Only a lesson that is new or says something new counts: a `replace`, or a `keep` of a name not
+  kept yet or with another instruction (spacing, capitals and closing punctuation aside, as the
+  writer compares). A `keep` that leaves a lesson's instruction as it was (a repaired scope, a
+  fuller reason, a status mark, as `recheck` makes them) does not. When the kept record cannot be
+  read, the turn counts.
 
 ### 2. A later session starts
 
@@ -641,7 +650,8 @@ check. The numbers are in [testing.md](testing.md#timings).
 - **Many instruction files.** With more than five that Claude has not seen, it searches them for the
   topic's words, so a line that uses none of them is missed. `facts.sh` lists at most 40 files, to a
   depth of 8 folders, and does not look inside `.git`, `.project-memory`, `node_modules`, `vendor`,
-  `dist`, `build`, `target`, `.venv`, `venv` or a hidden folder other than `.claude`. It counts lines
+  `dist`, `build`, `target`, `.venv`, `venv`, a hidden folder other than `.claude`, or
+  `.claude/worktrees` (other branches' checkouts that Claude Code keeps there). It counts lines
   with `wc -l`, so a last line without a newline is not counted. Without `find` on the machine the
   list says `(none)`.
 - **A folder's fact can move into a project-wide rule.** In the nested scenario the line about
@@ -656,7 +666,9 @@ check. The numbers are in [testing.md](testing.md#timings).
   turn, rest on the skill's wording and, for a file, on your own permission prompt. Without a turn id
   nothing is asked. The turn counts as a lesson's once the hook approves the writer's call, also when
   the writer then refuses the record; that costs at most one more prompt. Once it counts, a change to
-  any instruction file is asked, also one outside this project.
+  any instruction file is asked, also one outside this project. In a message where Claude keeps a new
+  lesson and you also end or replace one of your own rules, the retiring of your record is asked
+  too, although you said it.
 - **The code behind authority was never reached by Claude in a test run.** Claude asked first every
   time, so neither the writer's refusal nor the hook's "ask" came up. Both are covered by the tests
   without a model only.

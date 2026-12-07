@@ -390,7 +390,7 @@ Settled by the builder while building, not by the person. Where this list and th
 differ, the list says what was built.
 
 1. The filed copy's reason line is quoted, so that it stays valid YAML:
-   `retired_reason: "Replaced by package-manager: Use pnpm for installing and running scripts."`.
+   `retired_reason: "Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts."`.
 2. `facts.sh` bounds its search for instruction files by depth (8 folders), the folders it leaves
    out and a cap of 40 listed files; there is no time limit. A `CLAUDE.md` that is a link to a file
    is listed; a link to a folder is not entered.
@@ -406,3 +406,9 @@ differ, the list says what was built.
    retired with the reason that a line in that file replaced it, and no record is kept. Where the
    person does not name the file, the outdated line is removed and the answer lives in the record
    only. A "yes" to Claude's question about the file does not name it.
+7. The reason's wording changed after the whole-branch review: it no longer puts the id before the
+   new instruction (`Replaced by <id>: <instruction>`), because an id ending in a credential word
+   followed by a first word that mixes letters and digits (`staging-token: 1Password`) read to the
+   secret guard as a value given for a token, and the update was refused. It is now `Replaced by a
+   newer version of this record. It now says: <instruction>`, or `Replaced by the record <new id>.
+   It now says: <instruction>` under another name.

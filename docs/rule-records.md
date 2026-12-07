@@ -69,7 +69,7 @@ task rule can be missed, one wrongly made project-wide costs a line.
 |---|---|---|
 | `active` | The rule applies | |
 | `needs-review` | Something about the rule is in doubt. **It still applies** until someone settles it | `review_reason:` right after `status` |
-| `retired` | The rule ended, or this is an earlier version of a rule that changed. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now), and its reason is `Replaced by <id>: <the new instruction>`, in quotes so that it stays plain YAML |
+| `retired` | The rule ended, or this is an earlier version of a rule that changed. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now), and its reason is `Replaced by a newer version of this record. It now says: <the new instruction>` (`Replaced by the record <new id>. It now says: ...` when the new record has another name), in quotes so that it stays plain YAML |
 
 ```yaml
 status: needs-review
@@ -90,7 +90,7 @@ retired_reason: The date 2026-11-30 was reached.
 ```yaml
 status: retired
 retired: 2026-12-07
-retired_reason: "Replaced by package-manager: Use pnpm for installing and running scripts."
+retired_reason: "Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts."
 replaced_by: package-manager
 ```
 
@@ -254,13 +254,23 @@ day.
 - **A new answer on the same topic:** the same file is rewritten in place, with the new instruction,
   reason, author and day, and the scope and `applies_when` the new answer calls for. There are never
   two records for one topic in `rules/`. When the rule itself changes (the instruction, other than
-  in spacing, capitals or closing punctuation; the scope; `applies_when`; or the ending), the earlier
-  version is first filed in `retired/`, marked `retired` with the day, the reason "Replaced by <id>:
-  <new instruction>" and `replaced_by: <id>`, never over a file already there. A change of only the
-  reason, author or day is made in place, with nothing filed. If the new version cannot be saved,
-  the filed copy is taken away again, and nothing has changed. When the kept record has another
-  name than the topic's, `replace` keeps the new answer under the topic's name and files the old
-  one the same way. When the person names an instruction file as the new answer's place ("write
+  in spacing, capitals or closing punctuation; the scope's entries; `applies_when`; or the ending),
+  the earlier version is first filed in `retired/`, marked `retired` with the day, the reason
+  "Replaced by a newer version of this record. It now says: <new instruction>" and
+  `replaced_by: <id>`, never over a file already there. A change of only the reason, author or day,
+  or the same scope entries written another way (`scope: [src/]` or as a list), is made in place,
+  with nothing filed. If the new version cannot be saved, the filed copy is taken away again, and
+  nothing has changed. When the kept record has another name than the topic's, `replace` keeps the
+  new answer under the topic's name and files the old one the same way, with the reason "Replaced
+  by the record <new id>. It now says: <new instruction>". An earlier version that holds what
+  looks like a secret value is not filed, and nothing is changed; the refusal names the record and
+  no line, since the line would be of a text Claude did not send:
+
+  ```
+  Not kept: the earlier version of staging-token holds what looks like a key, a token or an address with a password, so it could not be filed, and nothing was changed. Tell the person which record it is.
+  ```
+
+  When the person names an instruction file as the new answer's place ("write
   that into CLAUDE.md"), the answer is written there and the record is retired with the reason
   `Replaced by a line in <path>`; no record of it is kept.
 - **By hand:** you can still edit the file in your editor, or write a new one. Keep the field order,
