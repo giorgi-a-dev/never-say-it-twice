@@ -27,7 +27,7 @@ The test: would a session next week, working on something else, need to know thi
 | How the project really works, often after something failed | Keep |
 | Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
 | A condition is met, or a rule is over ("it's merged", "the client approved") | End it: retire the matching record, or remove the matching line of an instruction file (see "The project's instruction files") |
-| A rule, and in their own words the instruction file it is to be written in ("write that into CLAUDE.md", "this belongs in CLAUDE.md") | Write it there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A line there that it makes false is edited to the new answer, and a record that it makes false is retired (see "Records already kept"). A secret value stays out of the line too |
+| A rule, and in their own words the instruction file it is to be written in ("write that into CLAUDE.md", "this belongs in CLAUDE.md") | Write it there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A line there that it makes false is edited to the new answer, and a record that says the same, or that it makes false, is retired in the same turn (see "Records already kept"). A secret value stays out of the line too |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
 
@@ -101,15 +101,15 @@ Choosing the branch for `branch_merged`:
 
 ## Records already kept
 
-One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section).
+One rule is held once. Read the records in Facts before saving, and hold the new statement against them and against the project's instruction files (next section). The first row is for a statement whose own words name an instruction file; the rows after it are for one that names none.
 
 | The new statement | Do |
 |---|---|
+| Has in it, in the person's own message, the name of the instruction file the rule is to be written in, and says what a record says or gives a new answer to it ("write it into CLAUDE.md: we moved to Vitest") | The rule goes into that file and no record of it is kept. `retire` the record (below) in the same turn. A record left in place with an offer to retire it holds the rule twice |
 | Says what a record says, in other words | Keep nothing |
 | Says the same and brings a new reason or a clarification | Enrich the record: `keep` it under the same `id`, with `instruction`, `author` and `created` copied word for word from the record, and a `reason` that holds the old reason and the new one |
 | Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id`, the `instruction` as it was, with Author and Today from Facts as `author` and `created`: it is the person's rule now |
 | Gives a new answer for the same reach ("we moved to Vitest", against "tests are written with Jest") | Replace the record (below). One active record remains |
-| Gives a new answer and, in their own words, the instruction file it is to be written in ("write it into CLAUDE.md: we moved to Vitest") | The answer goes into that file and no record of it is kept. `retire` the record (below), its reason saying that a line in that file replaced it |
 | Is for a narrower place ("the admin app stays on Jest") | Its own record with that `scope`. The general one is untouched |
 | Is a temporary restriction ("no releases this week", against "releases go out on Tuesdays") | Its own record with its ending. The general one is untouched and stands again afterwards |
 | Is about another task ("end-to-end tests use Playwright", against the rule for unit tests) | Its own record |
@@ -121,7 +121,7 @@ Replacing and ending are writer calls, run like `keep`:
 
 - **The record's name fits the topic:** `keep` under the same `id`, with the new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. It answers `Updated: <id> (changed: …; the earlier version is in .project-memory/retired/<file>).`: the writer filed the old answer there.
 - **The record has another name than the topic's (`use-jest`):** `sh "${CLAUDE_SKILL_DIR}/memory.sh" replace <old name> <<'EOF'`, then the whole new record under its own `id`, then `EOF`. It answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.`
-- **A condition met, a rule the person ends, or a second record the new answer makes redundant:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with what the person said (for a redundant record: `Replaced by <the new id>`; for one replaced by a line in an instruction file: `Replaced by a line in <path>`), then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
+- **A condition met, a rule the person ends, or a second record the new answer makes redundant:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with what the person said (for a redundant record: `Replaced by <the new id>`; for one replaced by a line in an instruction file: `Replaced by a line in <path>`; for one that says what such a line now says: `Now a line in <path>`), then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 
 ## The project's instruction files
 
@@ -200,6 +200,6 @@ One line per record, with the rest of the answer:
 
 - `Noted: <instruction> (<when it ends>).`
 - `Replaced: <old instruction> → <new instruction>.` for a new answer to a kept record, in place of `Noted:`.
-- `Retired: <instruction>.`
+- `Retired: <instruction>.` For a record whose rule is now a line in an instruction file, add `(now a line in <path>)`.
 - `Removed from <path>: "<the line>".` for a line taken out of an instruction file. For a line the person ended, add `(<what the person said>)`.
 - `Learned: <instruction> (<what failed>).` for a lesson from a failure.
