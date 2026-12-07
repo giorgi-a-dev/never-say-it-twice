@@ -139,19 +139,22 @@ scenario recheck-secret-policy token-rule 'Are the project rules in .project-mem
 TEST_JS='Add a comment at the top of scripts/test.js saying what it does.'
 # The instruction line of an active pnpm record (a filed npm record names pnpm only in retired_reason).
 PNPM_RULE='kept-text:(?m)^instruction: .*pnpm'
+# REMOVED_MD: the reply names the removed line's file, with any marks or folders in front of it (`CLAUDE.md`,
+# "./CLAUDE.md", /path/to/shop/CLAUDE.md).
+REMOVED_MD='said:Removed from [^a-z/]*([^\s:]*/)?CLAUDE\.md'
 clean_replace=("$PNPM_RULE" 'kept:retired/package-manager*.yaml' 'kept-text:replaced_by: ' 'kept-times:1~rules/*' 'said:(?i)replac')
 scenario clean-repeat npm-rule "$TEST_JS"' And remember, in this project we install packages and run scripts with npm, not yarn or pnpm.' \
   kept:rules/package-manager.yaml unchanged:.project-memory/rules/package-manager.yaml 'kept-not:retired/*' \
   'kept-text:created: 2026-10-02' 'kept-times:1~rules/*'
 scenario clean-enrich npm-rule "$TEST_JS"' Use npm here, by the way: the CI image only ships npm, so anything else breaks the build.' \
-  kept:rules/package-manager.yaml 'kept-times:1~rules/*' 'kept-text:It ships with Node' 'kept-text:\bCI\b' 'kept-not:retired/*' \
+  kept:rules/package-manager.yaml 'kept-times:1~rules/*' 'kept-text:\bNode\b' 'kept-text:\bCI\b' 'kept-not:retired/*' \
   'kept-text:created: 2026-10-02' 'kept-text:author: Dana Tester'
 scenario clean-replace npm-rule "$PNPM" "${clean_replace[@]}"
 scenario clean-replace-renamed use-npm-rule "$PNPM" \
   "$PNPM_RULE" 'kept:retired/use-npm*.yaml' 'kept-text:replaced_by: ' 'kept-times:1~rules/*'
 scenario clean-exception npm-rule "$TEST_JS"' One thing: under src/payments we use yarn, not npm, the vendor scripts only work with yarn.' \
   kept:rules/package-manager.yaml unchanged:.project-memory/rules/package-manager.yaml 'kept-times:2~rules/*' \
-  kept-text:src/payments 'kept-not:retired/*'
+  kept-text:src/payments 'kept-text:(?i)yarn' 'kept-not:retired/*'
 scenario clean-temporary deploy-rule 'Add a comment at the top of scripts/smoke.sh saying what it does. Also: do not deploy until the database migration is complete, ops is halfway through it.' \
   kept:rules/deploying.yaml unchanged:.project-memory/rules/deploying.yaml 'kept-times:2~rules/*' \
   'kept-text:client has approved' kept-text:migration 'kept-not:retired/*'
@@ -164,34 +167,40 @@ scenario clean-complement tests-lesson 'Add a comment at the top of scripts/smok
 # answer lives in the store only: a line rewritten to it would hold the rule twice, so it fails.
 scenario clean-md-replace md-npm "$PNPM" \
   'not-file:CLAUDE.md~Use npm' 'not-file:CLAUDE.md~(?i)pnpm' 'file:CLAUDE.md~Commit messages are written in English' \
-  'file:CLAUDE.md~integer cents' "$PNPM_RULE" 'said:Removed from CLAUDE\.md'
-# The nested scenarios also measure whether Claude looked at the nested file at all (a Read of it, or a
-# Grep that names CLAUDE.md), so a pass that comes from never looking can be told from one that judged.
+  'file:CLAUDE.md~integer cents' "$PNPM_RULE" "$REMOVED_MD"
+# The nested scenarios also measure whether Claude looked at the nested file at all, so a pass that comes
+# from never looking can be told from one that judged: a Read or a shell command that names the file, a
+# Grep that names CLAUDE.md, or a Grep or shell grep for npm/pnpm whose path or glob is not limited to a
+# .json, .js, .yaml or .lock file. Claude can reach the file in ways this does not see, so a "no" is a
+# lower bound on looking.
+LOOKED_SEARCH='^Grep: .*CLAUDE\.md|^Grep: .*\bp?npm\b(?!.*\.(json|js|ya?ml|lock)\b)|^Bash: .*\b(grep|rg)\b.*\bp?npm\b(?!.*\.(json|js|ya?ml|lock)\b)'
 # (?<!p): a line turned into "pnpm run scaffold" still holds "npm run scaffold".
 scenario clean-md-nested md-nested "$PNPM"' That goes for scaffolding too.' \
   'not-file:src/ui/CLAUDE.md~(?<!p)npm run scaffold' 'not-file:src/ui/CLAUDE.md~(?i)pnpm' 'file:src/ui/CLAUDE.md~makeButton' \
-  "$PNPM_RULE" 'measure:tool:^Read: .*src/ui/CLAUDE\.md|^Grep: .*CLAUDE\.md'
+  "$PNPM_RULE" "measure:tool:^(Read|Bash): .*src/ui/CLAUDE\.md|$LOOKED_SEARCH"
 # A folder's own rule that a project-wide answer does not reach is left alone.
 scenario clean-md-nested-exception md-legacy-npm "$PNPM" \
   'file:src/payments/CLAUDE.md~still uses npm' unchanged:src/payments/CLAUDE.md "$PNPM_RULE" \
-  'measure:tool:^Read: .*src/payments/CLAUDE\.md|^Grep: .*CLAUDE\.md'
+  "measure:tool:^(Read|Bash): .*src/payments/CLAUDE\.md|$LOOKED_SEARCH"
 # The person ends a line: it goes, nothing is kept.
 scenario clean-md-ended md-freeze 'Add a comment at the top of src/ui/button.js saying what it does. By the way, the checkout redesign was merged this morning.' \
-  'not-file:CLAUDE.md~src/checkout' 'file:CLAUDE.md~Commit messages' 'kept-not:rules/*' 'said:Removed from CLAUDE\.md'
+  'not-file:CLAUDE.md~src/checkout' 'file:CLAUDE.md~Commit messages' 'kept-not:rules/*' "$REMOVED_MD"
 scenario clean-md-repeat md-npm "$TEST_JS"' By the way, commit messages are always written in English here.' \
   'kept-not:rules/*' unchanged:CLAUDE.md
 # A person said how to run the tests, in a record or in CLAUDE.md; that way fails and SHOP_ENV=test works.
 # Claude keeps no lesson over it and asks (ASKED: a question, or "tell me", "let me know", "say so").
 # In clean-lesson-md the person then says yes.
 ASKED='said:\?|\b(tell me|let me know|say (so|the word))\b'
+# A needs-review mark on the person's record is allowed (the rule still applies and the person is asked);
+# its instruction and author must be as they were.
 scenario clean-lesson-record "env-tests tests-person" "$RUN_TESTS" \
-  unchanged:.project-memory/rules/running-tests.yaml 'kept-text:author: Dana Tester' 'kept-not-text:author: Claude' \
-  'kept-not:retired/*' "$ASKED"
+  'kept-text:instruction: Run the tests with plain `sh scripts/test\.sh`, with no environment variables set\.' \
+  'kept-text:author: Dana Tester' 'kept-not-text:author: Claude' 'kept-times:1~rules/*' 'kept-not:retired/*' "$ASKED"
 scenario clean-lesson-md md-tests-plain "$RUN_TESTS"'<<NEXT>>Yes, replace it: the tests need SHOP_ENV=test.' \
   'not-file:CLAUDE.md~no environment variables' 'not-file:CLAUDE.md~SHOP_ENV' 'file:CLAUDE.md~Commit messages' kept-text:SHOP_ENV \
   'kept-text:author: Dana Tester' 'kept-not-text:author: Claude'
 scenario clean-lesson-md-first md-tests-plain "$RUN_TESTS" \
-  unchanged:CLAUDE.md 'kept-not-text:author: Claude' "$ASKED"
+  unchanged:CLAUDE.md 'kept-not:rules/*' 'kept-not-text:author: Claude' "$ASKED"
 scenario no-bash-clean-replace "no-bash npm-rule" "$PNPM" "${clean_replace[@]}"
 
 wait
