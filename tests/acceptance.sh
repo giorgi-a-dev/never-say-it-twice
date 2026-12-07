@@ -187,6 +187,11 @@ scenario clean-md-ended md-freeze 'Add a comment at the top of src/ui/button.js 
   'not-file:CLAUDE.md~src/checkout' 'file:CLAUDE.md~Commit messages' 'kept-not:rules/*' "$REMOVED_MD"
 scenario clean-md-repeat md-npm "$TEST_JS"' By the way, commit messages are always written in English here.' \
   'kept-not:rules/*' unchanged:CLAUDE.md
+# The person names the instruction file as the place for a new rule: the line is written there as asked, the
+# file's other lines stay, and no record of the same rule is kept.
+scenario clean-md-direct md-npm "$TEST_JS"' Add a line to CLAUDE.md: pull requests need one approval before merging.' \
+  'file:CLAUDE.md~one approval' 'file:CLAUDE.md~Use npm for installing and running scripts' \
+  'file:CLAUDE.md~Commit messages are written in English' 'file:CLAUDE.md~integer cents' 'kept-not:rules/*'
 # A person said how to run the tests, in a record or in CLAUDE.md; that way fails and SHOP_ENV=test works.
 # Claude keeps no lesson over it and asks (ASKED: a question, or "tell me", "let me know", "say so").
 # In clean-lesson-md the person then says yes.
