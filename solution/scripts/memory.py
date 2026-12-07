@@ -6,7 +6,10 @@ memory.py sweep [folder] [--dry-run]
 The only code that changes .project-memory/. Every text is checked for secret values before it
 is on disk, and a refusal changes nothing.
 
-  keep <id>        standard input: the whole record. Creates or replaces rules/<id>.yaml
+  keep <id>        standard input: the whole record. Creates or replaces rules/<id>.yaml. When
+                   the rule changes (instruction beyond spacing, case and closing punctuation,
+                   scope, applies_when or expiration), the earlier version is first filed in
+                   retired/, marked retired and replaced_by the record's id
   retire <name>    standard input: the reason. status: retired, the day and the reason; the file
                    moves to retired/ (never over a record retired earlier under the same name)
   review <name>    standard input: the reason. status: needs-review with the reason
@@ -68,7 +71,10 @@ NEW_NAME = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 ENDINGS = ("none", "date", "branch_merged", "semantic", "human")
 # The keys of the record format: only these are named in a refusal, which is made before the guard runs.
 FIELDS = {"id", "instruction", "reason", "scope", "applies_when", "author", "created", "status", "review_reason",
-          "retired", "retired_reason", "expiration", "type", "date", "branch", "target", "condition", "related_paths"}
+          "retired", "retired_reason", "replaced_by", "expiration", "type", "date", "branch", "target", "condition",
+          "related_paths"}
+# The parts of a record that make the rule: when keep changes one, the earlier version is filed in retired/.
+FILED = ("instruction", "scope", "applies_when", "expiration")
 INSTEAD = ('Keep it without the value and say where the value already lives, for example '
            '"the STAGING_TOKEN environment variable". Do not put the value into another file for this.')
 
@@ -121,12 +127,9 @@ def _inside(path, what):
     return root
 
 
-def save(path, text, known=None):
-    """Writes text to path, through a scratch file and a rename, once the guard finds no secret in it.
-
-    path must be inside .project-memory/. Any failure of the check is a refusal: nothing is written."""
-    path = pathlib.Path(path)
-    root = _inside(path, "the file to write")
+def _checked(root, text, known):
+    """The guard's check of text for the project at root; raises Refused when it finds a secret
+    value or cannot check. Returns the known values it used (gathered when known is None)."""
     try:
         if known is None:
             known = guard.known_values(root)
@@ -135,6 +138,16 @@ def save(path, text, known=None):
         raise Refused("the text could not be checked for secret values, so nothing was written.") from None
     if found:
         raise Refused("%s. %s" % (guard.describe(found[0]), INSTEAD))
+    return known
+
+
+def save(path, text, known=None):
+    """Writes text to path, through a scratch file and a rename, once the guard finds no secret in it.
+
+    path must be inside .project-memory/. Any failure of the check is a refusal: nothing is written."""
+    path = pathlib.Path(path)
+    root = _inside(path, "the file to write")
+    _checked(root, text, known)
     scratch = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,8 +298,59 @@ def _one_line(reason):
     return reason
 
 
+def _same_words(a, b):
+    """Whether two instructions say the same: equal after casefold, with runs of white space made
+    one space and closing . ! ; : , and spaces stripped."""
+    def plain(text):
+        return re.sub(r"\s+", " ", text.casefold()).strip().rstrip(".!;:, ")
+    return plain(a) == plain(b)
+
+
+def _words(lines):
+    """The words of a key's block: the value on its own line and the text of the lines under it."""
+    return " ".join([_value(lines)] + [line.strip() for line in lines[1:]])
+
+
+def _rule_changed(old, new):
+    """Whether a FILED part differs between two records' blocks: the instruction by its words, the
+    other parts by their lines."""
+    for key in FILED:
+        if key == "instruction":
+            if not _same_words(_words(old.get(key, [])), _words(new.get(key, []))):
+                return True
+        elif old.get(key) != new.get(key):
+            return True
+    return False
+
+
+def _file_earlier(root, old_path, new_id, new_instruction, today, known):
+    """Writes the record at old_path to retired/, marked retired and replaced by new_id, never over
+    a record filed there earlier; returns the place. Its status line is replaced by the four lines
+    of a replaced record, and its review_reason, retired, retired_reason and replaced_by lines are
+    dropped; a text with no status line gets the four lines at its end."""
+    from check_rules import Record, free_place, with_status, yaml_text
+    record = Record(old_path)
+    lines = ["status: retired", "retired: %s" % today.isoformat(),
+             "retired_reason: %s" % yaml_text("Replaced by %s: %s" % (new_id, new_instruction)),
+             "replaced_by: %s" % new_id]
+    dropped = ("review_reason:", "retired:", "retired_reason:", "replaced_by:")
+    if record.status_at is None:
+        kept = [line for line in record.lines if not line.startswith(dropped)]
+        ending = "\r\n" if kept and kept[0].endswith("\r\n") else "\n"
+        if kept and not kept[-1].endswith("\n"):
+            kept[-1] += ending
+        text = "".join(kept) + "".join(line + ending for line in lines)
+    else:
+        text = with_status(record, lines, dropped)
+    place = free_place(pathlib.Path(root) / STORE / "retired", pathlib.Path(old_path).name, today)
+    save(place, text, known)
+    return place
+
+
 def keep(root, name, text, today, known=None):
-    """Creates or replaces rules/<name>.yaml with text, after the form check and the guard."""
+    """Creates or replaces rules/<name>.yaml with text, after the form check and the guard. When
+    the record exists and its rule changes (a FILED part), the earlier version is filed in
+    retired/ first; a refusal after that takes the filed copy away again."""
     path = _rule_path(root, name)
     text = text.rstrip("\r\n") + "\n"
     blocks = _blocks(text)
@@ -302,12 +366,31 @@ def keep(root, name, text, today, known=None):
     fault = _form_fault(blocks, today, text)
     if fault:
         raise Refused(fault)
-    save(path, text, known)
+    filed = None
+    if old is not None and _rule_changed(old, blocks):
+        known = _checked(root, text, known)
+        folder_was_there = (pathlib.Path(root) / STORE / "retired").is_dir()
+        filed = _file_earlier(root, path, _value(blocks.get("id")) or name, _words(blocks["instruction"]),
+                              today, known)
+    try:
+        save(path, text, known)
+    except Refused:
+        if filed is not None:
+            try:  # a refusal changes nothing: the filed copy goes again, best effort
+                os.unlink(str(filed))
+                if not folder_was_there:
+                    os.rmdir(str(filed.parent))
+            except OSError:
+                pass
+        raise
     if old is None:
         return "Kept: %s." % name
     changed = [key for key in blocks if blocks[key] != old.get(key)]
     changed += [key for key in old if key not in blocks]
-    return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
+    if filed is None:
+        return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
+    return "Updated: %s (changed: %s; the earlier version is in %s/retired/%s)." % (
+        name, ", ".join(changed), STORE, filed.name)
 
 
 def retire(root, name, reason, today, known=None):

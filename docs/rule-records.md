@@ -69,7 +69,7 @@ task rule can be missed, one wrongly made project-wide costs a line.
 |---|---|---|
 | `active` | The rule applies | |
 | `needs-review` | Something about the rule is in doubt. **It still applies** until someone settles it | `review_reason:` right after `status` |
-| `retired` | The rule ended. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status` |
+| `retired` | The rule ended. The file is in `retired/` | `retired:` (the day) and `retired_reason:` (the proof, or what the person said), right after `status`. An earlier version filed when its rule changed also has `replaced_by:` (the id of the record that holds the rule now) |
 
 ```yaml
 status: needs-review
@@ -85,6 +85,13 @@ review_reason: A value that looked like a secret was removed on 2026-12-06. Say 
 status: retired
 retired: 2026-12-05
 retired_reason: The date 2026-11-30 was reached.
+```
+
+```yaml
+status: retired
+retired: 2026-12-07
+retired_reason: "Replaced by package-manager: Use yarn, never npm."
+replaced_by: package-manager
 ```
 
 When a rule is retired under a name that is already taken in `retired/`, the new file gets the day
@@ -197,7 +204,7 @@ day.
 
   | Command | Standard input | Does |
   |---|---|---|
-  | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept:` or `Updated:` with the fields that changed |
+  | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept: <id>.`, or `Updated: <id> (changed: <fields>).`, or, when the earlier version was filed, `Updated: <id> (changed: <fields>; the earlier version is in .project-memory/retired/<file>).` |
   | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
   | `review <name>` | the reason | `status: needs-review` with the reason |
   | `activate <name>` | nothing | `status: active`, the review reason removed |
@@ -210,7 +217,12 @@ day.
   refused.
 - **A new answer on the same topic:** the same file is rewritten in place, with the new instruction,
   reason, author and day, and the scope and `applies_when` the new answer calls for. There are never
-  two records for one topic.
+  two records for one topic in `rules/`. When the rule itself changes (the instruction, other than
+  in spacing, capitals or closing punctuation; the scope; `applies_when`; or the ending), the earlier
+  version is first filed in `retired/`, marked `retired` with the day, the reason "Replaced by <id>:
+  <new instruction>" and `replaced_by: <id>`, never over a file already there. A change of only the
+  reason, author or day is made in place, with nothing filed. If the new version cannot be saved,
+  the filed copy is taken away again, and nothing has changed.
 - **By hand:** you can still edit the file in your editor, or write a new one. Keep the field order,
   and keep `status` as one of the three words. A record the plugin cannot read (no `instruction` line)
   is skipped and named at session start; it never stops the others. What you write is checked for

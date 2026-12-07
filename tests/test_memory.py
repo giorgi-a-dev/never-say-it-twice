@@ -161,13 +161,119 @@ class MemoryTest(unittest.TestCase):
         line = self.answer(run(["keep", "deploy-freeze", folder, "more"], record("deploy-freeze"), cwd=shop.dir), 1)
         self.assertTrue(line.startswith("Not kept: call it as"), line)
 
-    def test_keep_replaces_and_names_what_changed(self):
+    def test_keep_files_the_earlier_version_when_the_rule_changes(self):
+        shop = Shop(self)
+        old = record()  # "Use pnpm, never npm."
+        self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+        new = record(instruction="Use yarn, never npm.")
+        line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: instruction; the earlier version is in "
+                               ".project-memory/retired/package-manager.yaml).")
+        self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+        today = datetime.date.today().isoformat()
+        self.assertEqual((shop.retired / "package-manager.yaml").read_text(), old.replace(
+            "status: active\n",
+            "status: retired\nretired: %s\nretired_reason: \"Replaced by package-manager: Use yarn, never npm.\"\n"
+            "replaced_by: package-manager\n" % today))
+
+    def test_keep_files_on_a_changed_scope_applies_when_or_ending(self):
+        old = record()
+        cases = [
+            ("scope", record(scope="\n  - src/")),
+            ("applies_when", old.replace("scope: []\n", "scope: []\napplies_when: deploying to production\n")),
+            ("expiration", record(expiration="type: date\ndate: 2027-01-31")),
+        ]
+        for key, new in cases:
+            with self.subTest(key=key):
+                shop = Shop(self)
+                self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+                line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+                self.assertEqual(line, "Updated: package-manager (changed: %s; the earlier version is in "
+                                       ".project-memory/retired/package-manager.yaml)." % key)
+                self.assertEqual(sorted(path.name for path in shop.retired.iterdir()), ["package-manager.yaml"])
+                self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_keep_updates_in_place_when_only_reason_author_or_created_change(self):
+        old = record()
+        cases = [
+            ("reason", old.replace("reason: not given", "reason: The team chose it.")),
+            ("author", old.replace("author: Dana Tester", "author: Lena Other")),
+            ("created", old.replace("created: 2026-12-05", "created: 2026-12-07")),
+        ]
+        for key, new in cases:
+            with self.subTest(key=key):
+                shop = Shop(self)
+                self.answer(run(["keep", "package-manager"], old, cwd=shop.dir))
+                line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
+                self.assertEqual(line, "Updated: package-manager (changed: %s)." % key)
+                self.assertFalse(shop.retired.exists())
+                self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_spacing_case_and_closing_punctuation_are_no_change(self):
         shop = Shop(self)
         self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
-        new = record(instruction="Use yarn, never npm.", scope="\n  - src/")
+        new = record(instruction="use  PNPM, never npm")
         line = self.answer(run(["keep", "package-manager"], new, cwd=shop.dir))
-        self.assertEqual(line, "Updated: package-manager (changed: instruction, scope).")
+        self.assertEqual(line, "Updated: package-manager (changed: instruction).")
+        self.assertFalse(shop.retired.exists())
         self.assertEqual((shop.rules / "package-manager.yaml").read_text(), new)
+
+    def test_a_second_change_the_same_day_is_filed_beside_the_first(self):
+        shop = Shop(self)
+        today = datetime.date.today().isoformat()
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        self.answer(run(["keep", "package-manager"], record(instruction="Use yarn, never npm."), cwd=shop.dir))
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use bun, never npm."), cwd=shop.dir))
+        self.assertEqual(line, "Updated: package-manager (changed: instruction; the earlier version is in "
+                               ".project-memory/retired/package-manager-%s.yaml)." % today)
+        self.assertEqual(sorted(path.name for path in shop.retired.iterdir()),
+                         ["package-manager-%s.yaml" % today, "package-manager.yaml"])
+        self.assertIn("instruction: Use pnpm, never npm.\n", (shop.retired / "package-manager.yaml").read_text())
+        self.assertIn("instruction: Use yarn, never npm.\n",
+                      (shop.retired / ("package-manager-%s.yaml" % today)).read_text())
+
+    def test_a_changed_rule_with_a_secret_is_refused_by_its_own_line(self):
+        shop = Shop(self)
+        self.answer(run(["keep", "package-manager"], record(), cwd=shop.dir))
+        before = store(shop)
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use the token %s." % TOKEN),
+                               cwd=shop.dir), code=1)
+        self.assertTrue(line.startswith("Not kept: line 2 holds"), line)
+        self.assertNotIn(TOKEN, line)
+        self.assertEqual(store(shop), before)
+
+    def test_an_earlier_version_without_a_status_line_is_filed_too(self):
+        shop = Shop(self)
+        old = record().replace("status: active\n", "")
+        shop.keep("package-manager", old)
+        line = self.answer(run(["keep", "package-manager"], record(instruction="Use yarn, never npm."), cwd=shop.dir))
+        self.assertTrue(line.endswith("; the earlier version is in .project-memory/retired/package-manager.yaml)."),
+                        line)
+        today = datetime.date.today().isoformat()
+        self.assertEqual((shop.retired / "package-manager.yaml").read_text(), old + (
+            "status: retired\nretired: %s\nretired_reason: \"Replaced by package-manager: Use yarn, never npm.\"\n"
+            "replaced_by: package-manager\n" % today))
+
+    def test_a_filing_that_cannot_finish_changes_nothing(self):
+        shop = Shop(self)
+        shop.keep("package-manager", record())
+        before = store(shop)
+        original, calls = memory.save, []
+
+        def second_fails(path, text, known=None):
+            calls.append(path)
+            if len(calls) == 2:
+                raise memory.Refused("the file could not be written (Permission denied).")
+            return original(path, text, known)
+        memory.save = second_fails
+        try:
+            with self.assertRaises(memory.Refused):
+                memory.keep(shop.dir, "package-manager", record(instruction="Use yarn, never npm."), TODAY, known=())
+        finally:
+            memory.save = original
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(store(shop), before)
+        self.assertFalse(shop.retired.exists())
 
     def test_keep_refuses_a_secret_and_writes_nothing(self):
         shop = Shop(self)
