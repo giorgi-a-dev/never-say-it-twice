@@ -61,8 +61,14 @@ A rule that code can check (a forbids block in its record, see scripts/enforce.p
 file tool or a plainly writing shell command, or a shell command that starts with one of its
 forbidden commands. The refusal names the rule, why, who, what matched and how it ends. Before it
 refuses, the plain check is asked whether the rule's day was reached or its branch merged; then the
-rule is retired instead and the call goes on. A lesson of Claude's own never blocks. Whatever goes
-wrong in this, the call goes on as it would without it.
+rule is retired instead and the call goes on. A lesson of Claude's own never blocks.
+
+Apart from that, a call is held once when a rule that applies has not reached this agent yet: a
+write into a rule's scope (form or no form), or a call that matches the form of a rule that does not
+block. Claude gets the rule as the reason and may make the call again; a held call counts for
+nothing. A rule has reached the agent when it is in the start text (project-wide, or in doubt for a
+missing place), or when its handed-over marker is at least WINDOW seconds old; reading a task rule's
+record makes its marker. Whatever goes wrong in all this, the call goes on as it would without it.
 
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
@@ -129,6 +135,10 @@ BLOCKED = ("Blocked by a project rule, so this call was not run.\n%s\nWhat match
            "another tool or command. Only the person lifts this, in a message of their own: they can allow it once "
            "by naming %s, say a reminder is enough, correct what the rule catches, or end the rule.")
 UNSHOWN = "- The rule %s (it could not be checked for secrets, so it is not shown)."
+# A write, or a call a rule's form matches, made before the rule reached Claude: % the rules' lines.
+# This is about delivery, not about a rule being broken: the call is withheld once and nothing is counted.
+HELD = ("Not run yet: project rules apply here that you had not been given.\n%s\n"
+        "Look at the call again with them in mind. If it fits them, make it again: it is not held a second time.")
 WINDOW = 1.5  # seconds: a marker younger than this was made in the step the call was sent in
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
@@ -339,6 +349,32 @@ def mark_given(state, session, agent, rule):
         pass
 
 
+def given(state, session, agent, rule, now=None):
+    """Whether the rule has reached this agent of this session, so that Claude could have seen it
+    before the call in hand was sent. A project-wide rule and one in doubt for a missing place are in
+    the start text. Any other counts once its handed-over marker is WINDOW seconds old: a younger
+    marker was made in the step the call was sent in, by a read or a hold beside it."""
+    if not rule.scope and not rule.applies_when:
+        return True
+    if rule.scope and rule.tier == "doubt":
+        return True
+    try:
+        made = (state / safe(session) / safe(agent) / safe(rule.stem)).stat().st_mtime
+    except OSError:
+        return False
+    return (time.time() if now is None else now) - made >= WINDOW
+
+
+def read_record(name, given_input, cwd, root):
+    """The stem of the rule record a Read call is aimed at, in this project's store; else ""."""
+    path = given_input.get("file_path") if name == "Read" else None
+    if not isinstance(path, str) or not path.endswith(".yaml"):
+        return ""
+    full = os.path.realpath(os.path.join(cwd, path))
+    folder = os.path.realpath(os.path.join(str(root), ".project-memory", "rules"))
+    return pathlib.PurePath(full).stem if os.path.dirname(full) == folder and os.path.isfile(full) else ""
+
+
 def ended(rule, root):
     """Why the rule is over, when the plain check can tell (its day was reached, its branch merged):
     the rule is then retired as at session start. "" when it is not over or cannot be told."""
@@ -361,41 +397,57 @@ def rule_lines(rules, recall, cwd):
     return "\n".join(recall.rule_text(shown[rule.file]) if rule.file in shown else UNSHOWN % rule.id for rule in rules)
 
 
-def enforced(name, given, data, cwd, root, recall, state, session, agent):
+def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     """What the kept rules make of a call that does not concern project memory: (the refusal to
     print, or "", and lines to add to what Claude is given).
 
-    A rule that blocks (a form, and a blocking line that is not off) refuses the call its form
-    matches, unless the plain check finds that the rule has ended: then it is retired and the call
-    goes on. A refusal marks each such rule as given to this agent, and the turn as refused by it."""
-    formed = [rule for rule in recall.load(root)[0] if rule.has_form]
-    if not formed:
+    1. A rule that blocks (a form, and a blocking line that is not off) refuses the call its form
+       matches, unless the plain check finds that the rule has ended: then it is retired and the call
+       goes on. A refusal marks each such rule as given to this agent, and the turn as refused by it.
+    2. Otherwise the call is held, once, when a rule that applies has not been given to this agent
+       (see given): a rule with a scope that holds a path the call would change, form or no form, or
+       a rule that does not block whose form the call matches. The rules are marked as given, or
+       their markers get a new time, and Claude gets them as the reason. Nothing is counted."""
+    rules = recall.load(root)[0]
+    if not any(rule.has_form or rule.scope for rule in rules):
         return "", ""
-    writes, command = targets(name, given, cwd, root, recall)
+    writes, command = targets(name, given_input, cwd, root, recall)
     if not writes and not command:
         return "", ""
     turn = text_of(data, "prompt_id")
-    told, refusing = [], []
-    for rule in formed:
-        match = matches(rule, writes, command, root, cwd, recall) if rule.blocks else None
+    told, refusing, matched = [], [], []
+    for rule in rules:
+        match = matches(rule, writes, command, root, cwd, recall) if rule.has_form else None
         if match is None:
+            continue
+        if not rule.blocks:
+            matched.append((rule, match))
             continue
         why = ended(rule, root)
         if why:
             told.append("Retired: %s (%s)" % (rule.instruction, why))
         else:
             refusing.append((rule, match))
-    if not refusing:
-        return "", "\n".join(told)
-    for rule, _ in refusing:
-        mark_given(state, session, agent, rule)
-        if turn:
-            first_in_turn(state, session, "%s.%s" % (turn, rule.stem), "refused")
-    first = refusing[0][1]
-    naming = first[1] if first[0] == "path" else "the command %s" % first[1]
-    text = BLOCKED % (rule_lines([rule for rule, _ in refusing], recall, cwd),
-                      "; ".join(what(match) for _, match in refusing), naming)
-    return decision("deny", text), ""
+    if refusing:
+        for rule, _ in refusing:
+            mark_given(state, session, agent, rule)
+            if turn:
+                first_in_turn(state, session, "%s.%s" % (turn, rule.stem), "refused")
+        first = refusing[0][1]
+        naming = first[1] if first[0] == "path" else "the command %s" % first[1]
+        text = BLOCKED % (rule_lines([rule for rule, _ in refusing], recall, cwd),
+                          "; ".join(what(match) for _, match in refusing), naming)
+        return decision("deny", text), ""
+
+    applying = [rule for rule, _ in matched]
+    applying += [rule for rule in rules if rule not in applying and rule.scope and not rule.blocks and any(
+        recall.holds(entry, relative) for entry in rule.scope for relative in writes)]
+    late = [rule for rule in applying if not given(state, session, agent, rule)]
+    if late:
+        for rule in late:
+            mark_given(state, session, agent, rule)
+        return decision("deny", "\n".join([HELD % rule_lines(late, recall, cwd)] + told)), ""
+    return "", "\n".join(told)
 
 
 # --- Project memory and the instruction files ---------------------------------------------------
@@ -1031,6 +1083,12 @@ def answer(event, data):
                 return ""
             if decided:
                 return decided
+        try:  # a task rule's record, read: the rule has reached this agent
+            stem = read_record(name, given, cwd, root)
+            if stem:
+                not_yet_handed([pathlib.PurePath(stem + ".yaml")], state, session, agent)
+        except Exception:
+            pass
         if verdict.kind not in ("writer", "read", "direct"):
             try:  # whatever goes wrong in the rule test, the call goes on as it would without it
                 ruled, said = enforced(name, given, data, cwd, root, recall, state, session, agent)

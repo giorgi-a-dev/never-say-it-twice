@@ -31,8 +31,14 @@ changed, or commands that must not be run) and is marked blocking. Then a call t
 refused, and Claude is told which rule, why, who set it, what matched and how it ends (see
 [rule-records.md](rule-records.md#what-code-checks-forbids)). This part is being built: a record
 becomes blocking only through the writer's `block` verb so far; the plugin does not yet turn it on
-by itself, grant exceptions, or hold a write until its rule has arrived. Apart from that it refuses
-calls that concern its own memory and the instruction files: a change of `.project-memory/` that does not go through its writer, a read of
+by itself or grant exceptions.
+
+A second case is about delivery, not about a rule being broken: a write into a folder whose rule
+Claude has not been given yet is withheld once, with the rule as the reason, so that the rule
+arrives before the write and not with its result. Claude may make the call again, and it is not
+held a second time (see [A rule first met on a write](#bringing-rules-back)).
+
+Apart from that it refuses calls that concern its own memory and the instruction files: a change of `.project-memory/` that does not go through its writer, a read of
 `.project-memory/` it cannot check first, and a secret going into `CLAUDE.md`, `CLAUDE.local.md` or
 `.claude/rules/`. See [Never a secret: the code check](#never-a-secret-the-code-check). In one more
 case it asks you first: in a turn where Claude kept a lesson of its own, before Claude changes an
@@ -50,7 +56,7 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 3. Apply a rule only where it belongs | The ground is laid: path rules arrive only in their folder, task rules are listed by phrase only |
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
-| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches. Not yet: turning blocking on after a witnessed attempt, exceptions, holding a first write until its rule has arrived, and the skill text for all of it |
+| 6. Stop a rule being broken again | Being built: a rule marked blocking refuses the call its form matches. Not yet: turning blocking on after a witnessed attempt, exceptions, and the skill text for all of it. Built with it: a first write into a ruled folder is held once until its rule has arrived |
 
 ## The life of a rule
 
@@ -620,9 +626,14 @@ check. The numbers are in [testing.md](testing.md#timings).
 ### Bringing rules back
 
 - **A rule first met on a write.** What a hook adds before a tool call reaches Claude together with
-  the tool's result. After a Read that is in time. When the very first touch of a folder is a write,
-  with nothing read there before and no path in your message, the rule arrives one edit late. Only
-  blocking would prevent that, and blocking is not built.
+  the tool's result. After a Read that is in time. When the very first touch of a folder is a write
+  (Edit, Write, NotebookEdit, or a shell command that plainly writes there: `rm`, `mv`, `touch`,
+  `mkdir`, `tee`, a `>` redirect, `sed -i`, `cp` into it, `git rm` and the like), the hook withholds
+  that call once and gives Claude the rule as the reason. This promises that the rule arrives before
+  the write, not that Claude then follows it: the second call runs. What is left of the gap:
+  a shell command that changes files without naming them (a script, a `cd` and a relative path)
+  is not held; and a call sent in the same step as the held one is held only when it comes within
+  1.5 seconds of it. A call that comes that fast after reading the rule is held once more.
 - **Being told about a retirement is not certain.** Claude is asked to open its first reply with
   "Retired: …". In test runs it did so two times out of three. The record is retired either way.
 - **Claude is asked, not stopped, to stay out of `.project-memory/`.** The start text tells Claude not

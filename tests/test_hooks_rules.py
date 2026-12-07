@@ -10,6 +10,7 @@ way Claude Code would, with a state folder of its own. No model is involved.
 import json
 import os
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -24,6 +25,20 @@ NPM_FORM = rule("package-manager", instruction="Use pnpm, never npm install.") +
 NPM = NPM_FORM + SAID
 CART = "src/checkout/cart.js"
 REFUSED = "Blocked by a project rule"
+HELD = "Not run yet: project rules apply here that you had not been given."
+DEPLOY = rule("deploy-freeze", applies_when="deploying to production", instruction="Do not run the deploy script.") + \
+    "forbids:\n  commands:\n    - sh scripts/deploy.sh\n"
+
+
+def reads(shop, path=CART, **more):
+    return dict(dict(tool_name="Read", tool_input={"file_path": str(shop.dir / path)}, prompt_id="t1"), **more)
+
+
+def age(shop, seconds=10):
+    """Sets every state file back in time, as if the last hook ran that long ago."""
+    then = time.time() - seconds
+    for path in files_under(shop.tmp / "state"):
+        os.utime(str(path), (then, then))
 
 
 def writes(shop, path=CART, tool="Write", **more):
@@ -188,6 +203,113 @@ class BlockTest(RulesTest):
         self.assertNotIn("deny", answer)
         with mock.patch.dict(os.environ, environment(shop), clear=True):
             self.assertIn(REFUSED, json.loads(adapter.answer("tool", data))["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class HoldTest(RulesTest):
+    """A write is withheld once when a rule that applies has not reached Claude yet."""
+
+    def held(self, shop, data, **kwargs):
+        kind, reason = decided(self.tool(shop, data, **kwargs))
+        self.assertEqual(kind, "deny", data)
+        self.assertIn(HELD, reason)
+        return reason
+
+    def not_held(self, shop, data, **kwargs):
+        done = self.tool(shop, data, **kwargs)
+        self.assertNotIn("Not run yet", done.stdout, data)
+        self.assertNotIn("deny", done.stdout, data)
+        return done
+
+    def test_a_first_write_into_a_ruled_folder_is_held_once(self):
+        shop = self.shop(CHECKOUT)
+        reason = self.held(shop, writes(shop))
+        self.assertIn(INSTRUCTION, reason)
+        self.assertIn("Why: A reason.", reason)
+        self.assertIn("If it fits them, make it again: it is not held a second time.", reason)
+        age(shop)
+        self.assertEqual(self.not_held(shop, writes(shop)).stdout, "")  # not handed a second time either
+        self.assertEqual((shop.rules / "checkout-freeze.yaml").read_text(), CHECKOUT)
+
+    def test_a_write_in_the_same_step_is_held_too(self):
+        shop = self.shop(CHECKOUT)
+        self.held(shop, writes(shop))
+        self.held(shop, writes(shop, "src/checkout/new.js"))
+        age(shop)
+        self.not_held(shop, writes(shop, "src/checkout/new.js"))
+
+    def test_a_read_first_then_a_write(self):
+        shop = self.shop(CHECKOUT)
+        self.assertIn(INSTRUCTION, handed(self.tool(shop, reads(shop))))
+        age(shop)
+        self.not_held(shop, writes(shop))
+
+    def test_a_read_and_a_write_sent_together(self):
+        shop = self.shop(CHECKOUT)
+        self.assertIn(INSTRUCTION, handed(self.tool(shop, reads(shop))))
+        self.held(shop, writes(shop))
+
+    def test_a_read_or_a_search_is_never_held(self):
+        shop = self.shop(CHECKOUT)
+        for number, data in enumerate((reads(shop), dict(tool_name="Grep", tool_input={"pattern": "x", "path": "src/checkout"}),
+                                       runs("cat src/checkout/cart.js"), runs("npm test", cwd=str(shop.dir / "src" / "checkout")))):
+            done = self.tool(shop, data, session="r%d" % number)
+            self.assertNotIn("deny", done.stdout, data)
+            self.assertIn(INSTRUCTION, handed(done), data)
+
+    def test_a_shell_write_is_held(self):
+        shop = self.shop(CHECKOUT)
+        self.held(shop, runs("rm src/checkout/cart.js"))
+        age(shop)
+        self.not_held(shop, runs("rm src/checkout/cart.js"))
+
+    def test_a_write_elsewhere_is_not_held(self):
+        shop = self.shop(CHECKOUT)
+        self.assertEqual(self.not_held(shop, writes(shop, "src/ui/button.js")).stdout, "")
+
+    def test_a_command_of_a_task_rule_not_read_is_held(self):
+        shop = self.shop(DEPLOY)
+        self.assertIn("Do not run the deploy script.", self.held(shop, runs("sh scripts/deploy.sh --prod")))
+        age(shop)
+        self.not_held(shop, runs("sh scripts/deploy.sh --prod"))
+        self.not_held(shop, runs("sh scripts/test.sh"), session="other")
+
+    def test_reading_a_task_record_marks_it_given(self):
+        shop = self.shop(DEPLOY)
+        self.tool(shop, reads(shop, ".project-memory/rules/deploy-freeze.yaml"))
+        age(shop)
+        self.not_held(shop, runs("sh scripts/deploy.sh"))
+
+    def test_a_project_wide_rule_is_never_held(self):
+        shop = self.shop(NPM_FORM)
+        self.not_held(shop, runs("npm install"))
+
+    def test_a_rule_in_doubt_was_given_at_session_start(self):
+        shop = self.shop(rule("old", scope="\n  - src/checkout/\n  - src/gone/", instruction=INSTRUCTION))
+        self.not_held(shop, writes(shop))
+
+    def test_a_blocking_rule_is_refused_not_held(self):
+        shop = self.shop(BLOCKED)
+        reason = self.refused(shop, writes(shop))
+        self.assertNotIn("Not run yet", reason)
+
+    def test_a_blocking_rule_and_one_not_given_refuse_together(self):
+        other = rule("checkout-style", scope="\n  - src/checkout/", instruction="Two spaces under src/checkout.")
+        shop = self.shop(BLOCKED, other)
+        self.assertNotIn("Two spaces", self.refused(shop, writes(shop)))
+
+    def test_a_helper_agent_is_held_for_itself(self):
+        shop = self.shop(CHECKOUT)
+        self.tool(shop, reads(shop))
+        age(shop)
+        self.not_held(shop, writes(shop))
+        self.held(shop, writes(shop, agent_id="a1", agent_type="general-purpose"))
+
+    def test_a_hold_leaves_only_empty_markers(self):
+        shop = self.shop(CHECKOUT)
+        self.held(shop, writes(shop))
+        found = files_under(shop.tmp / "state")
+        self.assertEqual([path.name for path in found], ["checkout-freeze"])
+        self.assertEqual([path.read_bytes() for path in found], [b""])
 
 
 if __name__ == "__main__":
