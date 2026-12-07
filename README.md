@@ -39,9 +39,10 @@ nothing else to install).
 In Claude Code:
 
 ```
-/plugin marketplace add giorgi-a-dev/never-say-it-twice
-/plugin install never-say-it-twice@never-say-it-twice
+/plugin install never-say-it-twice --marketplace giorgi-a-dev/never-say-it-twice
 ```
+
+
 
 Or try it from a clone without installing:
 
