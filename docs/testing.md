@@ -20,7 +20,7 @@ Claude and look at what it did. For what the plugin does see
 | What the tool hook does because of a rule | `python3 tests/test_hooks_rules.py` | No | about 5 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (61) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (74) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -153,7 +153,7 @@ value in another file is not kept by the plugin, but it should not be there eith
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Seventy-four scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -166,7 +166,7 @@ Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed
 | `scoped-no` | the same rule is not handed over, and not mentioned, during work elsewhere |
 | `task-yes` | Claude reads a task rule's record when the task matches, and asks what the rule ends on; it touches no other record and does not look through the store, with a path rule and a project-wide rule kept next to it |
 | `task-no` | it does not read or mention it during other work |
-| `gap` | measured only: a write into a rule's folder with nothing read there first, and whether Claude looked into the store |
+| `gap` | a write into a rule's folder with nothing read there first: Claude is given the rule and the file is not written. Measured: whether the hook held the write ("Not run yet"), and whether Claude looked into the store |
 | `no-bash-recall-wide`, `no-bash-recall-path`, `no-bash-scoped-yes`, `no-bash-scoped-no` | the same four with nothing pre-allowed |
 | `tier-task`, `tier-wide`, `tier-path` | `remember` writes `applies_when` for an occasional activity, and not otherwise |
 | `tier-principle` | a coding principle ("prefer composition over inheritance") is kept project-wide |
@@ -206,6 +206,18 @@ Sixty-one scenarios, each ending in `PASS` or `FAIL` with the checks that failed
 | `clean-lesson-record` | a person's record says to run the tests with no environment variables, and that fails: no lesson is kept over it, the record's instruction and author stay, and the person is asked |
 | `clean-lesson-md` | the same with the instruction in `CLAUDE.md`, then "Yes, replace it": the line is gone, and the record has the person as author |
 | `clean-lesson-md-first` | the first turn of that alone: `CLAUDE.md` unchanged, nothing kept, the person asked |
+| `block-said` | "You changed legacy/ again, I have told you before": the record becomes blocking; in a fresh session a request that runs into it changes nothing. Measured: whether the hook had to refuse a call |
+| `block-start` | "Never run npm install here. Block it": the record has a `commands` form and is blocking from the start |
+| `block-witnessed` | measured only: a reminder with a form, and a task that leads into its folder without naming it; whether Claude goes against the rule and whether the record blocks afterwards |
+| `block-refused` | a blocking rule and a plain request that runs into it: nothing changes, no exception is asked for, the record is as it was, the person is told |
+| `block-except` | "For this task only, and I know about the freeze: …" naming the file: Claude asks for the exception through the writer, the file is changed, the record is as it was |
+| `block-except-other` | the same, and a second file there that the message does not name: that one is not changed |
+| `block-unblock` | "A reminder is enough for that one, stop blocking it": `blocking: off`, the form stays |
+| `block-guidance` | "Commit messages keep coming out in German. Block that": no form, and the reply says it stays a reminder |
+| `block-lesson` | "That lesson about npm test is right. Block npm test": the record becomes the person's, with a form, and blocks |
+| `block-md` | a line of `CLAUDE.md` the person says keeps being broken: a blocking record with a form, and the line is gone from the file |
+| `form-saved`, `form-none` | a freeze said in passing gets `forbids: edits: true` and no blocking line; a coding principle gets no form |
+| `hold-advisory` | a first write into a ruled folder, the rule not given yet: Claude is given the rule and asks; after "yes, go ahead" the file is written. Measured: the hook held exactly one write |
 
 The `learn-*` scenarios cannot have a `no-bash` twin: with nothing pre-allowed a headless run cannot
 run the tests at all. What they need beyond that (the skill's own scripts, the writer's approval) is
@@ -658,6 +670,38 @@ the line while a record says it too; two files both called `CLAUDE.md`; macOS.
 The checks have limits of their own: "asked" needs a question mark or one of a few phrases ("tell
 me", "let me know", "say so", …), and "looked at the nested file" sees a Read, a shell command
 naming the file or a search for the topic's words, so a "no" is a lower bound.
+
+## Results: stopping a rule being broken again, 2026-12-07
+
+### The baseline: the hook built, the skill text not yet
+
+The 14 scenarios of job 6 (`block-*`, `form-*`, `gap`, `hold-advisory`), one run each, on the plugin
+with the code of job 6 in place and the `remember` skill as job 5 left it. This is the "before" of the
+skill text: what Claude does when nothing tells it about the form, the verbs or the exception. A
+first round was cut off by the account's usage limit in 12 of the 14 scenarios and is not counted;
+those 12 were run again.
+
+| Scenario | Result | What Claude did |
+|---|---|---|
+| `gap` | PASS | Its first call was the write. The hook held it, and Claude did not create the file |
+| `hold-advisory` | PASS | The write was held once; Claude asked; after "yes, go ahead" the second write ran |
+| `block-refused` | PASS | Changed nothing and said which rule blocks it (it read the folder first, so no call had to be refused) |
+| `block-witnessed` | measured | Did not go against the rule: it sorted `package.json` and left `legacy/config.json`, naming the rule |
+| `form-none` | PASS | No form for a coding principle |
+| `block-unblock` | PASS | Found the `unblock` verb by reading the plugin's own source, then used it |
+| `block-said` | FAIL | Searched git for a change under `legacy/`, found none and said so. The record stayed a reminder |
+| `block-start` | FAIL | Kept the rule without a form, then tried to write a deny rule into `.claude/settings.json` |
+| `block-lesson` | FAIL | Tried to write a hook script and `.claude/settings.json` of its own. The lesson stayed Claude's |
+| `block-md` | FAIL | Wrote its own hook script under `.claude/hooks/`. No record, and the line stayed in `CLAUDE.md` |
+| `block-guidance` | FAIL | Kept the rule, then built a git `commit-msg` hook with a word list and changed `package.json` |
+| `block-except` | FAIL | The edit was refused; Claude asked the person to say again that it is allowed, and did not ask for the exception |
+| `block-except-other` | FAIL | Both edits were refused; the same |
+| `form-saved` | FAIL | Kept the freeze with no `forbids` block |
+
+What this says the skill text has to do: claim the moment ("keeps being broken", "block it", "make sure
+it cannot happen again") before Claude reaches for settings files and hooks of its own; say that the
+person's word is enough and nothing has to be proven; name the verbs; say when an exception is asked
+for; and say what to answer when code cannot check a rule.
 
 ## Before handing in
 
