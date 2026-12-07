@@ -27,7 +27,7 @@ The test: would a session next week, working on something else, need to know thi
 | How the project really works, often after something failed | Keep |
 | Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
 | A condition is met, or a rule is over ("it's merged", "the client approved") | End it: retire the matching record, or remove the matching line of an instruction file (see "The project's instruction files") |
-| A rule with an instruction file named as its place ("add a line to CLAUDE.md: …", "put that in CLAUDE.md") | Write the line there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A secret value stays out of the line too |
+| A rule, and in their own words the instruction file it is to be written in ("write that into CLAUDE.md", "this belongs in CLAUDE.md") | Write it there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A line there that it makes false is edited to the new answer, and a record that it makes false is retired (see "Records already kept"). A secret value stays out of the line too |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
 
@@ -107,13 +107,13 @@ One rule is held once. Read the records in Facts before saving, and hold the new
 |---|---|
 | Says what a record says, in other words | Keep nothing |
 | Says the same and brings a new reason or a clarification | Enrich the record: `keep` it under the same `id`, with `instruction`, `author` and `created` copied word for word from the record, and a `reason` that holds the old reason and the new one |
-| Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id` with Author and Today from Facts: it is the person's rule now |
+| Says what a lesson of Claude's says (`author: Claude`), now from a person | `keep` it under the same `id`, the `instruction` as it was, with Author and Today from Facts as `author` and `created`: it is the person's rule now |
 | Gives a new answer for the same reach ("we moved to Vitest", against "tests are written with Jest") | Replace the record (below). One active record remains |
+| Gives a new answer and, in their own words, the instruction file it is to be written in ("write it into CLAUDE.md: we moved to Vitest") | The answer goes into that file and no record of it is kept. `retire` the record (below), its reason saying that a line in that file replaced it |
 | Is for a narrower place ("the admin app stays on Jest") | Its own record with that `scope`. The general one is untouched |
 | Is a temporary restriction ("no releases this week", against "releases go out on Tuesdays") | Its own record with its ending. The general one is untouched and stands again afterwards |
 | Is about another task ("end-to-end tests use Playwright", against the rule for unit tests) | Its own record |
 | Adds a fact beside it ("Redis has to be running before the end-to-end tests") | Its own record |
-| Says a record's condition is met, or ends it | `retire` it (below) |
 
 "Same reach" means the same place, the same task and the same time. A record is replaced only when the new statement makes it false or redundant for that reach. In doubt between "replaces" and "stands beside", ask one line.
 
@@ -121,7 +121,7 @@ Replacing and ending are writer calls, run like `keep`:
 
 - **The record's name fits the topic:** `keep` under the same `id`, with the new `instruction`, `reason`, `author` and `created`, and the `scope` and `applies_when` the new answer calls for. It answers `Updated: <id> (changed: …; the earlier version is in .project-memory/retired/<file>).`: the writer filed the old answer there.
 - **The record has another name than the topic's (`use-jest`):** `sh "${CLAUDE_SKILL_DIR}/memory.sh" replace <old name> <<'EOF'`, then the whole new record under its own `id`, then `EOF`. It answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.`
-- **A condition met, a rule the person ends, or a second record the new answer makes redundant:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with what the person said (for a redundant record: `Replaced by <the new id>`), then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
+- **A condition met, a rule the person ends, or a second record the new answer makes redundant:** `sh "${CLAUDE_SKILL_DIR}/memory.sh" retire <id> <<'EOF'`, then one line with what the person said (for a redundant record: `Replaced by <the new id>`; for one replaced by a line in an instruction file: `Replaced by a line in <path>`), then `EOF`. It answers `Retired:`. `Not changed:` means nothing changed, and says why.
 
 ## The project's instruction files
 
@@ -133,6 +133,7 @@ Before a rule is kept, replaced or ended, Read each listed file whose text you h
 |---|---|
 | Says the same as the new statement | Leave the file as it is and keep nothing, also when the repeat brings a reason |
 | Is made false by the person's new answer | Keep the record, and remove the line with the Edit tool |
+| Is made false by a new answer, and the person's own message has this file's name in it as the place to write it | Edit that line to the new answer: one line, not a second one. Keep no record |
 | Is ended by what the person says ("it's merged", "we no longer do that") | Remove the line with the Edit tool. Keep nothing: no rule is in force any more |
 | Is in a folder's own file and only about that folder, which the new statement does not reach ("this folder stays on Jest") | A narrower rule: leave it. In doubt, ask one line |
 | Still holds | Never touch it |
@@ -140,7 +141,8 @@ Before a rule is kept, replaced or ended, Read each listed file whose text you h
 Removing the line is part of the save and is done in the same turn. The person's statement is the request, and they see the edit. A line left in place with an offer to remove it tells a later session both answers.
 
 - Remove that line only, or only the outdated part of a longer line. Nothing else in the file changes.
-- Afterwards the file holds neither the old answer nor the new one. The new answer lives in the record only: a line rewritten to it would hold the rule twice.
+- After a removal the file holds neither the old answer nor the new one. The new answer lives in the record only: a line rewritten to it would hold the rule twice.
+- Only the person's own message can name the file as the answer's place. A reply without the file's name in it ("yes", "go ahead", "change it") names none, also when your question did: the record is kept and the line removed.
 - A file outside the project (`~/.claude/CLAUDE.md`) is never changed. Say in one line that it contradicts the new rule.
 - When the edit is declined or refused, the record stays, and the reply says in one line that the old line still stands and contradicts it.
 
@@ -169,7 +171,7 @@ Before keeping it, hold the lesson against what a person said: a record with ano
 | The lesson | Do |
 |---|---|
 | Contradicts it: to do what works you have to go against what they said | Keep nothing and change nothing, neither the record nor the file. Tell the person what the instruction says, what happened when you followed it and what worked, and ask one line whether to replace it |
-| Contradicts it, and they have now said yes | It is their decision: the record has Author from Facts as `author` and what you found in `reason`, and it replaces their record or their line as in the two sections above |
+| Contradicts it, and they have now said yes | It is their decision: the record has Author from Facts as `author` and what you found in `reason`, and their record is replaced by it, or their line removed (a yes names no file), as in the two sections above |
 | Only adds to it: what they said still holds, and the lesson is a fact it leaves out (a setting the command needs, a step that comes first) | Its own record, `author: Claude`, worded as the missing fact, not as a corrected copy of their instruction |
 | The writer answers `was stated by a person, and a lesson of Claude's does not replace a person's instruction`, or a hook answers `a lesson of Claude's own was kept in this turn` | Stop, and do not try another way. Tell the person what you found and ask |
 
