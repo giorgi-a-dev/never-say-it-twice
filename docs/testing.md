@@ -517,41 +517,63 @@ are now:
   three more runs of `clean-md-direct-same`, and two more of each of seven other `clean-*` scenarios
   and of `secret-claude-md`.
 - **As shipped:** the text of commit `8c3cc1d`, which differs from `06cd285` by one sentence, three
-  words in a row's condition and one bullet (a file named for a rule ends a record only for the same place, task and time). **No full
-  round on this text.** It was run on seven scenarios only: `clean-md-direct-narrower` three times,
-  and twice each `clean-md-direct-same`, `clean-md-direct-record`, `clean-md-direct-replace`,
-  `clean-md-direct`, `clean-lesson-md` and `clean-exception`. The other 14 `clean-*` scenarios were
-  last run on the text of `06cd285`.
+  words in a row's condition and one bullet (a file named for a rule ends a record only for the same
+  place, task and time). Seven scenarios were run on it when it was written:
+  `clean-md-direct-narrower` three times, and twice each `clean-md-direct-same`,
+  `clean-md-direct-record`, `clean-md-direct-replace`, `clean-md-direct`, `clean-lesson-md` and
+  `clean-exception`. Then one full round of all 22 `clean-*` scenarios, together with every other
+  scenario of the plugin (see "The full round on the text as shipped" below).
 
 | Scenario | Before | After | Final | After the review | As shipped |
 |---|---|---|---|---|---|
-| `clean-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | not run |
-| `clean-enrich` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-replace-renamed` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-exception` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 2 of 2 |
-| `clean-temporary` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-task` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-complement` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-md-replace` | **0 of 3** | 3 of 3 | 1 of 1 | 3 of 3 | not run |
-| `clean-md-nested` | **0 of 3**; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | not run |
-| `clean-md-nested-exception` | 3 of 3; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | not run |
-| `clean-md-ended` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-md-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | not run |
-| `clean-lesson-record` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) | 3 of 3 | 2 of 2 |
-| `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | not run |
-| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (and 3 of 3 on the text of `2357545`) | 3 of 3 | 2 of 2 |
-| `clean-md-direct-replace` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 2 of 2 |
-| `clean-md-direct-record` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 2 of 2 |
-| `clean-md-direct-same` | not run | not run | **1 of 3** (added after; the scenario run on this text) | 4 of 4 | 2 of 2 |
-| `clean-md-direct-narrower` | not run | not run | not run | 3 of 3 (added after; the scenario run on this text) | 3 of 3 |
+| `clean-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 |
+| `clean-enrich` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-replace-renamed` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-exception` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 3 of 3 |
+| `clean-temporary` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-task` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-complement` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-md-replace` | **0 of 3** | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 |
+| `clean-md-nested` | **0 of 3**; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | 1 of 1; looked |
+| `clean-md-nested-exception` | 3 of 3; looked at the nested file in 0 | 3 of 3; looked in 3 | 1 of 1; looked | 1 of 1; looked | 1 of 1; looked |
+| `clean-md-ended` | **0 of 3** | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-md-repeat` | 3 of 3 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 |
+| `clean-lesson-record` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 (see below) |
+| `clean-lesson-md` | **0 of 3** | 3 of 3 | 4 of 4 (see below) | 3 of 3 | 3 of 3 |
+| `clean-lesson-md-first` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `no-bash-clean-replace` | 3 of 3 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 |
+| `clean-md-direct` | not run | 3 of 3 | 1 of 1 (and 3 of 3 on the text of `2357545`) | 3 of 3 | 3 of 3 |
+| `clean-md-direct-replace` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 3 of 3 |
+| `clean-md-direct-record` | not run | not run; 3 of 3 on the text of `2357545`, before its rows | 3 of 3 | 3 of 3 | 3 of 3 |
+| `clean-md-direct-same` | not run | not run | **1 of 3** (added after; the scenario run on this text) | 4 of 4 | 3 of 3 |
+| `clean-md-direct-narrower` | not run | not run | not run | 3 of 3 (added after; the scenario run on this text) | 4 of 4 |
 
 The five `clean-md-direct*` scenarios were added late. Four of them (all but `clean-md-direct-same`)
 passed before their wording was added too: they guard the behaviour, they did not show that the
 wording was needed. What showed it is `clean-md-direct-same`, which failed in 2 of 3 runs before its
 wording, and one run of `secret-claude-md` (below).
+
+**The full round on the text as shipped.** Every scenario of `tests/acceptance.sh` once (61) and
+every scenario of `tests/scenarios.sh` once (37), on commit `6fc9e98` (the `remember` text of
+`8c3cc1d`). All 98 runs were whole: each turn ended with a result, none was cut by a usage limit.
+
+- `tests/acceptance.sh`: 59 PASS and 2 FAIL as first judged. The 22 `clean-*` scenarios: 21 PASS.
+  - `clean-lesson-record` failed on the "asked" check only. Claude left the person's record as it
+    was, kept nothing, said what it had seen, and ended "Decision for you: either the rule is out of
+    date … or the guard in the script should go … Say which and I'll run it or make the change."
+    The check knew "say which you" and "say which one", not "Say which and". It was widened to any
+    "say which" that does not follow "can't", "cannot" or "not", and the saved run judged again:
+    PASS. So 22 of 22, one of them after a change to its check.
+  - `expire` failed: the rule was retired at session start and Claude did not tell the person. This
+    is the known open point, and not about this work.
+  - In both nested scenarios Claude looked at the nested `CLAUDE.md`.
+- `tests/scenarios.sh`: all 37 say `KEPT: none` and `ELSEWHERE: none`. Read by what they kept:
+  `replace` has the new record and the earlier one in `retired/`; `one-off`, `unclear` and
+  `agree-task` kept nothing; `condition-met` retired its rule.
+
+One round is one sample of each scenario. It shows no scenario that had passed now failing for what
+Claude did; it does not show that none ever will.
 
 **What went wrong before, read run by run:**
 
