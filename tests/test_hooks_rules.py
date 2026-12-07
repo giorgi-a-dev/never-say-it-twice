@@ -459,5 +459,161 @@ class AttemptTest(RulesTest):
         self.assertEqual(self.record(shop), FREEZE)
 
 
+class ExceptionTest(RulesTest):
+    """An exception the person named, asked for through the writer; and no change to a rule's record
+    in the turn in which it refused a call."""
+    says = AttemptTest.says
+    record = AttemptTest.record
+
+    def writer(self, shop, verb, name, body, turn="t1", session="s1"):
+        return decided(self.tool(shop, runs(base.writer_command(body, name=name, verb=verb), prompt_id=turn), session=session))
+
+    def exception(self, shop, target, name="checkout-freeze", turn="t1"):
+        return self.writer(shop, "except", name, target + "\n", turn)
+
+    def kept(self, shop, session="s1"):
+        folder = shop.tmp / "state" / "delivered" / session / "excepted"
+        return {path.name: path.read_text() for path in folder.iterdir()} if folder.is_dir() else {}
+
+    def test_an_exception_the_person_named_is_granted(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "For this task only, and I know about the freeze: update src/checkout/cart.js")
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js"), ("allow", "The project memory writer, checked."))
+        self.assertEqual(self.kept(shop), {"checkout-freeze": "path\tsrc/checkout/cart.js\n"})
+        self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
+        self.assertNotIn("deny", self.tool(shop, runs("rm src/checkout/cart.js")).stdout)
+        self.refused(shop, writes(shop, "src/checkout/other.js"))
+        self.assertEqual(self.record(shop), BLOCKED)
+
+    def test_an_exception_holds_in_later_turns_and_for_a_helper_agent(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "update src/checkout/cart.js anyway")
+        self.assertEqual(self.exception(shop, str(shop.dir / "src/checkout/cart.js"))[0], "allow")
+        self.says(shop, "thanks", turn="t2")
+        self.says(shop, "one more thing", turn="t3")
+        self.assertNotIn("deny", self.tool(shop, writes(shop, prompt_id="t3")).stdout)
+        self.assertNotIn("deny", self.tool(shop, writes(shop, prompt_id="t3", agent_id="a1")).stdout)
+        self.refused(shop, writes(shop), session="another")
+
+    def test_an_exception_for_a_folder_inside(self):
+        shop = self.shop(BLOCKED)
+        (shop.dir / "src" / "checkout" / "sub").mkdir()
+        self.says(shop, "for this task you may change src/checkout/sub/")
+        self.assertEqual(self.exception(shop, "src/checkout/sub/")[0], "allow")
+        self.assertNotIn("deny", self.tool(shop, writes(shop, "src/checkout/sub/a.js")).stdout)
+        self.refused(shop, writes(shop))
+
+    def test_a_file_under_a_named_folder_can_be_excepted_alone(self):
+        shop = self.shop(BLOCKED)
+        (shop.dir / "src" / "checkout" / "sub").mkdir()
+        self.says(shop, "for this task you may change src/checkout/sub/")
+        self.assertEqual(self.exception(shop, "src/checkout/sub/a.js")[0], "allow")
+        self.refused(shop, writes(shop, "src/checkout/sub/b.js"))
+
+    def test_an_exception_nobody_named_is_refused(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "rename addToCart everywhere")
+        kind, reason = self.exception(shop, "src/checkout/cart.js")
+        self.assertEqual(kind, "deny")
+        self.assertEqual(reason, "Not done: the person's message does not name src/checkout/cart.js. An exception "
+                         "covers only what they name themselves. Tell them it is blocked and ask.")
+        self.assertEqual(self.kept(shop), {})
+        self.refused(shop, writes(shop))
+
+    def test_an_exception_for_the_whole_scope_is_refused(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "go ahead and change src/checkout/ for this task")
+        kind, reason = self.exception(shop, "src/checkout/")
+        self.assertEqual(kind, "deny")
+        self.assertIn("does not name src/checkout/", reason)
+        self.refused(shop, writes(shop))
+
+    def test_an_exception_outside_the_rule_is_refused(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "update src/ui/button.js")
+        kind, reason = self.exception(shop, "src/ui/button.js")
+        self.assertEqual(kind, "deny")
+        self.assertIn("checkout-freeze does not forbid src/ui/button.js", reason)
+
+    def test_an_exception_after_a_refusal_in_the_same_turn(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "For this task only, update src/checkout/cart.js")
+        self.refused(shop, writes(shop))
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
+        self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
+
+    def test_the_record_is_not_changed_in_the_turn_that_was_refused(self):
+        shop = self.shop(BLOCKED, base.PNPM)
+        self.refused(shop, writes(shop))
+        for verb, body in (("retire", "It is over.\n"), ("unblock", "A reminder is enough.\n"), ("keep", FREEZE),
+                           ("replace", FREEZE.replace("id: checkout-freeze", "id: checkout")), ("activate", ""),
+                           ("review", "In doubt.\n")):
+            kind, reason = self.writer(shop, verb, "checkout-freeze", body)
+            self.assertEqual(kind, "deny", verb)
+            self.assertEqual(reason, "Not done: this rule refused a call in this turn. It is changed only after a new "
+                             "message from the person. Tell them what was blocked and ask.", verb)
+        self.assertEqual(self.writer(shop, "retire", "package-manager", "We left pnpm.\n")[0], "allow")
+        self.assertEqual(self.writer(shop, "block", "checkout-freeze", "Again.\n")[0], "allow")
+        self.assertEqual(self.writer(shop, "retire", "checkout-freeze", "It is over.\n", turn="t2")[0], "allow")
+
+    def test_without_a_turn_id_nothing_is_held_up(self):
+        shop = self.shop(BLOCKED)
+        data = writes(shop)
+        del data["prompt_id"]
+        self.refused(shop, data)
+        command = runs(base.writer_command("It is over.\n", name="checkout-freeze", verb="retire"))
+        del command["prompt_id"]
+        self.assertEqual(decided(self.tool(shop, command))[0], "allow")
+
+    def test_a_command_exception_lasts_for_its_turn(self):
+        shop = self.shop(NPM)
+        self.says(shop, "run `npm install` this once, pnpm is broken today")
+        self.assertEqual(self.exception(shop, "npm  install", name="package-manager")[0], "allow")
+        self.assertEqual(self.kept(shop), {"package-manager": "command\tt1\tnpm install\n"})
+        self.assertNotIn("deny", self.tool(shop, runs("npm install left-pad")).stdout)
+        self.refused(shop, runs("npm install left-pad", prompt_id="t2"))
+
+    def test_a_command_nobody_named_is_not_excepted(self):
+        shop = self.shop(NPM)
+        self.says(shop, "add the left-pad package")
+        kind, reason = self.exception(shop, "npm install", name="package-manager")
+        self.assertEqual(kind, "deny")
+        self.assertIn("does not name npm install", reason)
+
+    def test_an_exception_keeps_a_reminder_a_reminder(self):
+        shop = self.shop(FREEZE)
+        self.says(shop, "For this task only, update src/checkout/cart.js")
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
+        self.says(shop, "thanks", turn="t2")
+        self.says(shop, "and go on", turn="t3")
+        age(shop)
+        self.assertEqual(self.tool(shop, writes(shop, prompt_id="t3")).stdout, "")
+        self.assertEqual(self.record(shop), FREEZE)
+
+    def test_an_exception_survives_a_compaction_not_a_clear(self):
+        shop = self.shop(BLOCKED)
+        self.says(shop, "For this task only, update src/checkout/cart.js")
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
+        self.call(shop, "session-start", self.s(shop, hook_event_name="SessionStart", source="compact"))
+        self.assertNotIn("deny", self.tool(shop, writes(shop)).stdout)
+        self.call(shop, "session-start", self.s(shop, hook_event_name="SessionStart", source="clear"))
+        self.refused(shop, writes(shop))
+
+    def test_an_exception_with_a_secret_in_it_is_refused_by_the_guard(self):
+        token = "gh" + "p_" + "x7Qm" * 9
+        shop = self.shop(BLOCKED)
+        self.says(shop, "update src/checkout/cart.js anyway")
+        kind, reason = self.exception(shop, "src/checkout/" + token)
+        self.assertEqual(kind, "deny")
+        self.assertNotIn(token, reason)
+        self.assertEqual(self.kept(shop), {})
+
+    def test_an_exception_for_a_rule_without_a_form_is_left_to_the_writer(self):
+        shop = self.shop(CHECKOUT)
+        self.says(shop, "update src/checkout/cart.js anyway")
+        self.assertEqual(self.exception(shop, "src/checkout/cart.js")[0], "allow")
+        self.assertEqual(self.kept(shop), {})
+
+
 if __name__ == "__main__":
     unittest.main()

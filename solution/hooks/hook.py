@@ -81,6 +81,15 @@ Claude is told with the call's result. A rule a person set back to a reminder (b
 a lesson are never made blocking this way. Whatever goes wrong in all this, the call goes on as it
 would without it.
 
+An exception is asked for by Claude through the writer's except verb and decided here (grant): it is
+granted only for a forbidden command, or a path under the rule's scope, that the person's current
+message or the one before names. It is noted in the session's state folder, a path for the session
+(a compaction keeps it, a clear does not) and a command for the turn, and a call it covers is
+neither refused nor counted. The record is not touched. After a rule refused a call, the writer's
+calls that change that rule's record (keep, replace, retire, unblock, activate, review) are refused
+for the rest of that turn: lifting a block takes a new message from the person. except is not held
+up by that. Without a turn id nothing is held up.
+
 guard.py and memory.py are loaded only for those calls, for a rule about to be handed over, for the
 sweeps of session start, helper-start and stop (when the store holds a file), and when the person's
 message names the store.
@@ -158,6 +167,15 @@ NOW_BLOCKED = ("It was let through this once; from now on a call like it is refu
                ' Tell them in one line: "Now blocked: <instruction> (<what went against it>)."')
 NOT_BLOCKED = ("It was let through, and the rule's record could not be changed, so it stays a reminder.",
                " Tell them in one line what happened.")
+# An exception asked for through the writer (the verb except) that the person's messages do not
+# cover, or that the rule has nothing to do with; and a change to a rule's record in the turn in
+# which that rule refused a call. The writer's verbs that change a record, other than block.
+REFUSE_EXCEPT = ("Not done: the person's message does not name %s. An exception covers only what they name "
+                 "themselves. Tell them it is blocked and ask.")
+REFUSE_OUTSIDE = "Not done: the rule %s does not forbid %s, so there is nothing to except."
+REFUSE_SAME_TURN = ("Not done: this rule refused a call in this turn. It is changed only after a new message from "
+                    "the person. Tell them what was blocked and ask.")
+CHANGING = ("keep", "replace", "retire", "unblock", "activate", "review")
 WINDOW = 1.5  # seconds: a marker younger than this was made in the step the call was sent in
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 
@@ -215,9 +233,23 @@ def newest_change(folder):
     return max(times)
 
 
-def forget(state, session):
-    """Forgets what this session was handed, and the sessions not touched for STALE_DAYS days."""
-    shutil.rmtree(str(state / safe(session)), ignore_errors=True)
+def forget(state, session, keep=()):
+    """Forgets what this session was handed, and the sessions not touched for STALE_DAYS days. The
+    folders named in keep stay: after a compaction, the exceptions the person gave and what their
+    last messages named."""
+    folder = state / safe(session)
+    if keep and folder.is_dir():
+        for inner in folder.iterdir():
+            if inner.name not in keep:
+                if inner.is_dir() and not inner.is_symlink():
+                    shutil.rmtree(str(inner), ignore_errors=True)
+                else:
+                    try:
+                        inner.unlink()
+                    except OSError:
+                        pass
+    else:
+        shutil.rmtree(str(folder), ignore_errors=True)
     if not state.is_dir():
         return
     oldest = time.time() - STALE_DAYS * 24 * 3600
@@ -463,6 +495,58 @@ def covers(names, match):
     return " ".join(value.split()) in [" ".join(name.split()) for name in names]
 
 
+def grant(name, body, root, state, session, turn, recall):
+    """For the writer's except call on the record <name>, with the call's standard input as body:
+    "" when the exception is granted, and noted in state/<session>/excepted/<name>, or when the
+    record has no form (the writer then says so itself); else the refusal.
+
+    The target is the first line of body that says anything. It is granted when it is one of the
+    rule's forbidden commands, or a path a scope entry of the rule holds, and the person's current
+    message or the one before names it (see note_named and covers): Claude asks, and plain code
+    checks that the person named it. A path is excepted for the session ("path<tab>the path"), a
+    command for the turn ("command<tab>the turn's id<tab>the entry")."""
+    rule = next((one for one in recall.load(root)[0] if one.stem == name), None)
+    if rule is None or not rule.has_form:
+        return ""
+    target = next((line.strip() for line in body.splitlines() if line.strip()), "")
+    plain = " ".join(target.split())
+    if plain in [" ".join(entry.split()) for entry in rule.forbids_commands]:
+        match, line = ("command", plain), "command\t%s\t%s" % (turn, plain)
+    else:
+        inside = [relative for relative in sorted(recall.inside(root, [target], resolve=False))
+                  if rule.forbids_edits and any(recall.holds(entry, relative) for entry in rule.scope)]
+        if not inside:
+            return decision("deny", REFUSE_OUTSIDE % (rule.stem, target))
+        match, line = ("path", inside[0]), "path\t%s" % inside[0]
+    if not covers(named(state, session, rule), match):
+        return decision("deny", REFUSE_EXCEPT % target)
+    path = session_file(state, session, "excepted", safe(rule.stem))
+    if path is None:
+        return decision("deny", REFUSE_UNCHECKED)
+    with open(str(path), "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    return ""
+
+
+def excepted(state, session, rule, turn):
+    """The paths and commands excepted for this rule in this session (see grant), for covers. A
+    command counts in the turn it was excepted in, or in any turn when it was noted without one."""
+    try:
+        text = (state / safe(session) / "excepted" / safe(rule.stem)).read_text(encoding="utf-8") if own(state) else ""
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        kind, _, rest = line.partition("\t")
+        if kind == "path" and rest:
+            found.append(rest)
+        elif kind == "command":
+            when, _, entry = rest.partition("\t")
+            if entry and when in ("", turn):
+                found.append(entry)
+    return found
+
+
 def went_against(rule, match, root, recall, cwd):
     """An attempt the person did not name, on a rule that does not block yet: the rule is made
     blocking through the writer, and Claude is told with the call's result. When the record cannot
@@ -525,8 +609,8 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     told, refusing, matched = [], [], []
     for rule in rules:
         match = matches(rule, writes, command, root, cwd, recall) if rule.has_form else None
-        if match is None:
-            continue
+        if match is None or covers(excepted(state, session, rule, turn), match):
+            continue  # nothing of the rule's, or what the person excepted: not refused, not counted
         if not rule.blocks:
             matched.append((rule, match))
             continue
@@ -852,6 +936,13 @@ def guarded(verdict, tool_name, tool_input, data, cwd, root):
         import gate
         if not this_project(gate.writer_folder(verdict.detail), root, memory.find_project(cwd)):
             return NO_ANSWER, ""
+        first, _, body = gate.writer_text(verdict.detail).partition("\n")
+        verb, _, name = first.partition(" ")
+        if verb == "except":  # raises when it cannot be decided: the caller then refuses the call
+            import recall
+            return grant(name, body, root, state_folder(), session, turn, recall) or decision("allow", ALLOW_WRITER), ""
+        if turn and verb in CHANGING and marked(state_folder(), session, "%s.%s" % (turn, name), "refused"):
+            return decision("deny", REFUSE_SAME_TURN), ""
         asked = ""
         if turn:
             try:  # whatever goes wrong here, the writer is approved as before
@@ -1142,7 +1233,7 @@ def answer(event, data):
         resumed = data.get("source") == "resume"
         if not resumed:
             try:
-                forget(state, session)
+                forget(state, session, keep=("excepted", "named") if data.get("source") == "compact" else ())
             except OSError:
                 pass
         deadline = STARTED + CHECK_SECONDS  # the sweep and the check share the check's time
