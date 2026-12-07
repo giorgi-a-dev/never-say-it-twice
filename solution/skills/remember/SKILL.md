@@ -1,6 +1,6 @@
 ---
 name: remember
-description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, says a condition has been met ("the redesign is merged", "the client approved"), or agrees to replace or drop an instruction the project has ("yes, replace it"). Applies also when it is said in passing inside a request about something else. Use it before editing a line of a CLAUDE.md or `.claude/rules/` file that such a statement replaces or ends. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
+description: Use when the person states a decision, a standing rule, a convention or a preference for the project, sets a temporary restriction ("don't touch X until Y"), corrects how the project really works, says a condition has been met ("the redesign is merged", "the client approved"), or agrees to replace or drop an instruction the project has. Applies also when it is said in passing inside a request about something else. Use it before editing a line of a CLAUDE.md or `.claude/rules/` file that such a statement replaces or ends. Also use when nobody said anything but a command failed during the work, and what made it work shows how this project works: the right command, a step that has to come first, a setting it needs.
 allowed-tools: Bash(sh "${CLAUDE_SKILL_DIR}/facts.sh" *), Bash(sh "${CLAUDE_SKILL_DIR}/memory.sh" *)
 ---
 
@@ -27,6 +27,7 @@ The test: would a session next week, working on something else, need to know thi
 | How the project really works, often after something failed | Keep |
 | Nothing, but a command failed and you found what this project needs | See "Learned from a failure" |
 | A condition is met, or a rule is over ("it's merged", "the client approved") | End it: retire the matching record, or remove the matching line of an instruction file (see "The project's instruction files") |
+| A rule with an instruction file named as its place ("add a line to CLAUDE.md: …", "put that in CLAUDE.md") | Write the line there as asked, also when the file is not there yet, and keep no record of it: they chose where the rule lives. A secret value stays out of the line too |
 | An instruction for the task in hand ("rename this", "make this button blue") | Keep nothing |
 | Something that may or may not outlast the task | Ask one line: "Keep that as a project rule?" |
 
