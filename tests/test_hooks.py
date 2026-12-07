@@ -45,11 +45,11 @@ BLOB = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v"
 WRITER = REPO / "solution" / "skills" / "remember" / "memory.sh"
 
 
-def writer_command(body, launcher=WRITER, name="some-id", folder=None):
+def writer_command(body, launcher=WRITER, name="some-id", folder=None, verb="keep"):
     """The writer's own call, the way the remember skill makes it: the record in a quoted heredoc,
     and the project folder after the name when one is given."""
     name = '%s "%s"' % (name, folder) if folder else name
-    return "sh \"%s\" keep %s <<'EOF'\n%sEOF\n" % (launcher, name, body)
+    return "sh \"%s\" %s %s <<'EOF'\n%sEOF\n" % (launcher, verb, name, body)
 
 
 def decided(done):
@@ -670,6 +670,9 @@ class HookTest(unittest.TestCase):
         done = self.tool(shop, "Bash", {"command": writer_command(rule("some-id", instruction="Use pnpm."))})
         self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
         self.assertNotIn("additionalContext", done.stdout)
+        command = writer_command(rule("package-manager", instruction="Use pnpm."), name="some-id", verb="replace")
+        done = self.tool(shop, "Bash", {"command": command}, session="r1")
+        self.assertEqual(decided(done), ("allow", adapter.ALLOW_WRITER))
 
     def test_the_writer_naming_this_project_is_approved(self):
         shop = self.shop(PNPM)

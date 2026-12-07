@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""memory.py keep|retire|review|activate <name> [project folder]   (free text on standard input)
+"""memory.py keep|replace|retire|review|activate <name> [project folder]   (text on standard input)
 memory.py list [folder]
 memory.py sweep [folder] [--dry-run]
 
@@ -10,6 +10,11 @@ is on disk, and a refusal changes nothing.
                    the rule changes (instruction beyond spacing, case and closing punctuation,
                    scope, applies_when or expiration), the earlier version is first filed in
                    retired/, marked retired and replaced_by the record's id
+  replace <old name>
+                   standard input: the whole new record, kept under the id its id line names. Under
+                   the same id it is keep. Under another: the earlier record is filed in retired/,
+                   marked retired and replaced_by the new id, and rules/<old name>.yaml goes; refused
+                   when the new id is already kept
   retire <name>    standard input: the reason. status: retired, the day and the reason; the file
                    moves to retired/ (never over a record retired earlier under the same name)
   review <name>    standard input: the reason. status: needs-review with the reason
@@ -22,12 +27,12 @@ is on disk, and a refusal changes nothing.
 A name is one file name, the record's file name without .yaml (Checkout_Freeze for a record a
 person named so). A new record kept with keep has a name of lower-case letters, digits and -,
 and its id line says the same. The project folder is found by find_project, from the folder
-given to list or sweep, or given after the name to the four verbs (a word there that names no
+given to list or sweep, or given after the name to the five verbs (a word there that names no
 folder is refused), else from CLAUDE_PROJECT_DIR when that names a folder, else from the working
 folder. (Claude Code
 does not set CLAUDE_PROJECT_DIR for the shell commands Claude runs, only for hooks.)
 
-The four verbs print one line and exit 0 when the change was made, and print one line and exit 1
+The five verbs print one line and exit 0 when the change was made, and print one line and exit 1
 when it was refused or called wrongly; list and sweep exit 0 (1 only when called wrongly). Never
 2, never a traceback. A refusal or a printed line names the line and the kind of value found,
 never the value.
@@ -37,7 +42,8 @@ As a library (the other scripts of the plugin change the store only through thes
   save(path, text, known=None)   the guard first, then a scratch file and a rename; raises Refused
   move(source, target)           both inside .project-memory/, else Refused
   remove(path)                   inside .project-memory/, else Refused
-  keep, retire, review, activate the verbs above; each returns the line to print
+  keep, replace, retire, review, activate
+                                 the verbs above; each returns the line to print
   sweep(root, today, known=None, dry_run=False)
                                  cleans the whole store; a list of Cleaned(file, lines, problem)
   checked(path, today, known=None)
@@ -347,6 +353,17 @@ def _file_earlier(root, old_path, new_id, new_instruction, today, known):
     return place
 
 
+def _unfile(place, folder_was_there):
+    """Takes a copy _file_earlier filed away again, and retired/ with it when the filing made it;
+    best effort, so that a refusal after the filing changes nothing."""
+    try:
+        os.unlink(str(place))
+        if not folder_was_there:
+            os.rmdir(str(place.parent))
+    except OSError:
+        pass
+
+
 def keep(root, name, text, today, known=None):
     """Creates or replaces rules/<name>.yaml with text, after the form check and the guard. When
     the record exists and its rule changes (a FILED part), the earlier version is filed in
@@ -376,12 +393,7 @@ def keep(root, name, text, today, known=None):
         save(path, text, known)
     except Refused:
         if filed is not None:
-            try:  # a refusal changes nothing: the filed copy goes again, best effort
-                os.unlink(str(filed))
-                if not folder_was_there:
-                    os.rmdir(str(filed.parent))
-            except OSError:
-                pass
+            _unfile(filed, folder_was_there)
         raise
     if old is None:
         return "Kept: %s." % name
@@ -391,6 +403,48 @@ def keep(root, name, text, today, known=None):
         return "Updated: %s (changed: %s)." % (name, ", ".join(changed) or "nothing")
     return "Updated: %s (changed: %s; the earlier version is in %s/retired/%s)." % (
         name, ", ".join(changed), STORE, filed.name)
+
+
+def replace(root, old_name, text, today, known=None):
+    """Replaces rules/<old_name>.yaml by a record kept under the id its text names. Under the same
+    id it is keep. Under another: the earlier record is filed in retired/, marked replaced_by the
+    new id, the new record is saved and the old file removed; a refusal on the way undoes the steps
+    before it."""
+    old_path = _rule_path(root, old_name)
+    text = text.rstrip("\r\n") + "\n"
+    blocks = _blocks(text)
+    new_id = _value(blocks.get("id"))
+    if new_id == old_name:
+        return keep(root, old_name, text, today, known)
+    if not old_path.is_file():
+        raise Refused("no record named %s." % old_name)
+    if not NEW_NAME.match(new_id):
+        raise Refused("the new record's id is lower-case letters, digits and -, starting with a letter or digit.")
+    new_path = _rule_path(root, new_id)
+    if new_path.is_file():
+        raise Refused("a record named %s is already kept. Change that one with keep, then end %s with retire."
+                      % (new_id, old_name))
+    fault = _form_fault(blocks, today, text)
+    if fault:
+        raise Refused(fault)
+    known = _checked(root, text, known)
+    folder_was_there = (pathlib.Path(root) / STORE / "retired").is_dir()
+    filed = _file_earlier(root, old_path, new_id, _words(blocks["instruction"]), today, known)
+    try:
+        save(new_path, text, known)
+    except Refused:
+        _unfile(filed, folder_was_there)
+        raise
+    try:
+        remove(old_path)
+    except Refused:
+        try:  # the new record goes again, best effort
+            os.unlink(str(new_path))
+        except OSError:
+            pass
+        _unfile(filed, folder_was_there)
+        raise
+    return "Replaced: %s by %s. The earlier version is in %s/retired/%s." % (old_name, new_id, STORE, filed.name)
 
 
 def retire(root, name, reason, today, known=None):
@@ -590,7 +644,7 @@ def _line_for(cleaned):
 
 # --- The command line -------------------------------------------------------------------------
 
-USAGE = ("call it as memory.py keep|retire|review|activate <name> [project folder], with the text on "
+USAGE = ("call it as memory.py keep|replace|retire|review|activate <name> [project folder], with the text on "
          "standard input, or as memory.py list [folder] or memory.py sweep [folder] [--dry-run].")
 
 
@@ -621,9 +675,9 @@ def main(arguments):
     verb = arguments[0] if arguments else ""
     if verb in ("list", "sweep"):
         return _look(arguments)
-    prefix = "Not kept" if verb == "keep" else "Not changed"
+    prefix = "Not kept" if verb in ("keep", "replace") else "Not changed"
     try:
-        if len(arguments) not in (2, 3) or verb not in ("keep", "retire", "review", "activate"):
+        if len(arguments) not in (2, 3) or verb not in ("keep", "replace", "retire", "review", "activate"):
             raise Refused(USAGE)
         name = arguments[1]
         folder = arguments[2] if len(arguments) == 3 else None
@@ -638,6 +692,8 @@ def main(arguments):
         root, today = find_project(folder), datetime.date.today()
         if verb == "keep":
             line = keep(root, name, text, today)
+        elif verb == "replace":
+            line = replace(root, name, text, today)
         elif verb == "retire":
             line = retire(root, name, text, today)
         elif verb == "review":

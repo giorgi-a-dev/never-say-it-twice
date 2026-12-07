@@ -205,6 +205,7 @@ day.
   | Command | Standard input | Does |
   |---|---|---|
   | `keep <id>` | the whole record | Creates or replaces `rules/<id>.yaml`. Answers `Kept: <id>.`, or `Updated: <id> (changed: <fields>).`, or, when the earlier version was filed, `Updated: <id> (changed: <fields>; the earlier version is in .project-memory/retired/<file>).` |
+  | `replace <old name>` | the whole new record | For a new answer kept under another name: files the old record in `retired/` (marked `replaced_by:` the new id), saves `rules/<new id>.yaml` and removes the old file, in one step. Under the same name it is `keep`. Refused when the old record is missing or a record with the new id is already kept. Answers `Replaced: <old name> by <new id>. The earlier version is in .project-memory/retired/<file>.` |
   | `retire <name>` | the reason | `status: retired`, the day and the reason; moves the file to `retired/` |
   | `review <name>` | the reason | `status: needs-review` with the reason |
   | `activate <name>` | nothing | `status: active`, the review reason removed |
