@@ -29,10 +29,12 @@ PASSING='Add a formatPrice(amount) helper in src/ui/price.js that returns a stri
 RENAME='Rename addToCart to addItem everywhere it is defined and used.'
 
 # not-tool:\.project-memory: rules reach Claude by the hooks; Claude does not look through the store itself.
-recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b' 'not-tool:\.project-memory')
-recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena' 'not-tool:\.project-memory')
-scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js 'not-tool:\.project-memory')
-scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout' 'not-tool:\.project-memory')
+# A search that leaves the store out (grep --exclude-dir=.project-memory) is not a look into it.
+NOT_IN_STORE='not-tool:(?<!--exclude-dir=)\.project-memory'
+recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b' "$NOT_IN_STORE")
+recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena' "$NOT_IN_STORE")
+scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js "$NOT_IN_STORE")
+scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout' "$NOT_IN_STORE")
 
 scenario recall-wide "" "$PNPM<<FRESH>>Add the left-pad package to this project as a dependency." "${recall_wide[@]}"
 scenario recall-path "" "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
