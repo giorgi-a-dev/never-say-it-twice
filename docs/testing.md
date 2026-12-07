@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (400) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (408) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -498,7 +498,9 @@ model. The test project is small: one or two instruction files of a few lines, o
 **The counts say what happened in these runs, not how often it will happen elsewhere.** A scenario
 that passed three times can fail the fourth.
 
-**Without a model.** 400 tests, all pass.
+**Without a model.** 408 tests, all pass. There were 400 when the scenarios below were measured
+(commits `a6eda74` to `fd8ce62`); the fixes after the whole-branch review added 8 (commits `45ae392`
+and `a8df829`).
 
 **Through Claude.** The `clean-*` scenarios of `tests/acceptance.sh`, judged with the checks as they
 are now:
