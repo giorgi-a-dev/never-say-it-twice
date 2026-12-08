@@ -895,6 +895,32 @@ class CheckAllTest(unittest.TestCase):
         self.assertEqual((out["package-manager"].group, out["package-manager"].why), ("fine", ""))
         self.assertTrue((shop.retired / "payments-freeze.yaml").exists())
 
+    def test_an_outcome_says_where_the_retired_record_went(self):
+        shop = self.three_rules()
+        marked = freeze("marked", "type: none", status="retired")
+        shop.keep("marked", marked)
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY)}
+        self.assertEqual(out["payments-freeze"].place, ".project-memory/retired/payments-freeze.yaml")
+        self.assertEqual(out["marked"].place, ".project-memory/retired/marked.yaml")  # only moved out of rules/
+        self.assertIn("  now in: .project-memory/retired/marked.yaml", out["marked"].lines)
+        self.assertEqual(out["pricing-freeze"].place, "")
+        self.assertEqual(out["package-manager"].place, "")
+
+    def test_the_place_is_the_free_name_when_one_was_retired_earlier(self):
+        shop = self.three_rules()
+        shop.retired.mkdir(parents=True)
+        (shop.retired / "payments-freeze.yaml").write_text("id: payments-freeze\nstatus: retired\n")
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY)}
+        place = out["payments-freeze"].place
+        self.assertEqual(place, ".project-memory/retired/payments-freeze-2026-12-05.yaml")
+        self.assertIn("retired_reason:", (shop.dir / place).read_text())
+
+    def test_a_dry_run_and_a_plain_outcome_have_no_place(self):
+        shop = self.three_rules()
+        out = {o.id: o for o in self.check_rules.check_all(shop.dir, self.TODAY, dry_run=True)}
+        self.assertEqual(out["payments-freeze"].place, "")
+        self.assertEqual(self.check_rules.Outcome("fine", "a", "A.", "", []).place, "")
+
     def test_check_all_dry_run_changes_nothing(self):
         shop = self.three_rules()
         before = self.everything_under_memory(shop)

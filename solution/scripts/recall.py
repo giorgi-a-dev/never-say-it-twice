@@ -37,6 +37,7 @@ from check_rules import Record, check_all, cleaned_lines, find_project, missing_
 
 CAP = 9000
 RULES = ".project-memory/rules"
+RETIRED = ".project-memory/retired"
 
 # The last part of every start text. It names no folder: rules reach Claude by the routes, not by
 # Claude looking through the store (see docs/how-the-plugin-works.md).
@@ -47,6 +48,9 @@ CLOSING = (
     "To keep a new rule or check the kept ones, use the remember and recheck skills.")
 
 TASKS = "Available task-specific rules (read the record before you start a task like these):"
+
+# After the retired rules in what Claude is told: the hooks show each retirement to the person themselves.
+ANNOUNCED = "Retirement notifications are handled by the plugin. Do not announce them separately."
 
 CLEANED_TELL = "Tell the person which records were cleaned, and that a value already committed stays in git history."
 
@@ -178,7 +182,7 @@ def changes_text(outcomes, resumed=False, cleaned=()):
     cleaned is what memory.sweep returned: one line for each file cleaned or not checked, ahead of
     the check's changes, and when a value was removed a last line asks Claude to tell the person.
     When rules were not checked in time, a line counts them. When a rule was retired, a line
-    asks Claude to tell the person, and in what form.
+    says that the plugin tells the person (ANNOUNCED): the hooks show it, see notice_text.
     Never longer than CAP: first the instructions of retired rules are left out, then only as
     many changes as fit are listed, with a line saying where the others are; the cleaned files
     come first, so they are the last to be left out."""
@@ -203,9 +207,7 @@ def changes_text(outcomes, resumed=False, cleaned=()):
         tell.append("- %d %s not checked this time, for lack of time; %s still apply as recorded." % (
             unchecked, "rule was" if unchecked == 1 else "rules were", "it" if unchecked == 1 else "they"))
     if any(outcome.group == "retired" for outcome in outcomes):
-        tell.append("The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
-                    "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\""
-                    % ("next" if resumed else "first"))
+        tell.append(ANNOUNCED)
     if any(one.lines for one in cleaned):
         tell.append(CLEANED_TELL)
     for instructions in (True, False):
@@ -221,6 +223,28 @@ def changes_text(outcomes, resumed=False, cleaned=()):
         if len(text) <= CAP:
             return text
     return text[:CAP]  # not reached: the heading and the last lines alone are short
+
+
+def retired_line(instruction, why):
+    """The line that tells the person a rule was retired."""
+    return "Retired: %s (%s)" % (instruction, why)
+
+
+def unshown_retired(name):
+    """The same for a retired record that cannot be read or checked: its file's name only."""
+    return "Retired: %s (see %s/)" % (name, RETIRED)
+
+
+def notice_text(lines):
+    """The message that shows the person what was retired, one line each, never longer than CAP:
+    as many lines as fit, then one that says how many more there are and where."""
+    text = "\n".join(lines)
+    for count in range(len(lines) - 1, -1, -1):
+        if len(text) <= CAP:
+            break
+        more = "... and %d more in %s/." % (len(lines) - count, RETIRED)
+        text = "\n".join(lines[:count] + [more])
+    return text
 
 
 def start_text(root, changes="", helper=False, held=()):
