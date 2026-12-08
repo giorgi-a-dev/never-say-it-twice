@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (593) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (603) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -43,7 +43,7 @@ and what was printed.
 | `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, the sweep before the checks and its sections of the report, `--dry-run`, `check_all` and its time limit |
 | `tests/test_recall.py` | `solution/scripts/recall.py`: which group a rule falls in, the start text and its order, shortening under the size cap, what the check changed, matching a path or a text against a scope (folders, files, patterns, symlinks, marks around a path), that a call outside every scope walks no folder |
 | `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, the reminder after a failed command (once per turn, a failure the command printed itself, what brings none, the empty marker), two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the "ask" after a lesson was kept in the turn (for an instruction file and for retiring a person's record; none in the next turn, without a turn id, after a person's record, or after a lesson kept again with the same instruction), the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
-| `tests/test_overview.py` | `solution/skills/rules/overview.py` and its launcher `show.sh`: the count line, the sections and their order, the three enforcement lines and `blocking: off`, a lesson as guidance, the ended records newest first and capped at ten, a record with a made-up secret withheld and named by its file only (also in `retired/`, also reached through a link inside the store), a secret-like file name not printed, that the store is byte for byte as it was, files that cannot be checked or that the loader passes over, a detector that fails, the last pass of the whole text through the detector, the launcher with a space in the folder, without Python and with a Python that fails |
+| `tests/test_overview.py` | `solution/skills/rules/overview.py` and its launcher `show.sh`: the count line, the sections and their order, the three enforcement lines and `blocking: off`, a lesson as guidance, the ended records newest first and capped at ten, a record with a made-up secret withheld and named by its file only (also in `retired/`, also reached through a link inside the store), a record reached through a link to a file the sweep passes over, a `rules/` or `retired/` folder or file that is a link out of the store, a secret-like file name and a name with line breaks not printed, a wrongly named file listed, that the store is byte for byte as it was and the plugin's data folder empty, files that cannot be checked or that the loader passes over, a detector that fails, the last pass of the whole text through the detector, the launcher with a space in the folder, without Python and with a Python that fails |
 | `tests/test_expect.py` | `tests/expect.py`, the pass/fail checks the scenarios use |
 
 Scripts are written test-first: the test, seen to fail, then the code.
@@ -864,9 +864,22 @@ case, Claude Code 2.1.339, Haiku:
 | Claude is told to start it with the Skill tool | Claude Code refuses: "cannot be used with Skill tool due to disable-model-invocation" |
 | The hooks | `UserPromptSubmit` fires with the command as the prompt. The load-time command fires no `PreToolUse` hook |
 
-**Without a model.** `tests/test_overview.py`, 50 tests, each written and seen to fail before the
-code. The read-only test was also seen to fail with the sweep switched from a dry run to a real one.
-The whole suite: 593 tests, all pass.
+**Without a model.** `tests/test_overview.py`, 60 tests. Those for behaviour were written and seen
+to fail before the code; the read-only test was also seen to fail with the sweep switched from a
+dry run to a real one, and the test that the plugin's data folder stays empty passed as written.
+The whole suite: 603 tests, all pass.
+
+**What the review of the branch found, and what changed.** A fresh reviewer built throwaway stores
+and found that not everything the overview rendered had been checked: the sweep does not follow
+links and passes over editors' backup files. With `retired/` linked to a folder outside the store,
+records from there were shown; with a rule file linked to a backup file in the store, a made-up
+value written as a forbidden command (`password: …`) came out in clear, since the last pass over
+the finished text reads a sentence where the detector had read a labelled line. A file name with
+line breaks could also put a made-up section into the text. Ten tests were added for these and
+seen to fail (11 failures with the two whose wording changed), then the script was changed: only
+a file inside the store whose own text the detector passes is rendered, nothing behind a link out
+of the store is read, and only a plain file name is printed. The scenario runs below were made
+before that change; `rules-overview` was run once more after it and passed.
 
 **Through Claude.** The `rules-overview` scenario of `tests/acceptance.sh`, on the fixture with five
 kept rules (project-wide, blocking for a folder, for a task, in doubt, and one past its date), Bash

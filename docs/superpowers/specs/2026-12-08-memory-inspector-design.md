@@ -227,12 +227,24 @@ builder's call:
 
 - **The count line says how many files were left out** (` 1 not shown.` after `ended.`), so the
   first line and the "Not shown" section agree. The sketch above is the built text.
-- **"Not shown" has four kinds of line, not one.** Besides a record with a secret: a file that
-  cannot be checked; a file in `rules/` that is not applied (unreadable, a link out of the store, or
-  marked retired), which the loader passes over without a word; and a file in `retired/` that cannot
-  be read.
-- **A rule file that is a link inside the store to a withheld file** shows nothing and gets no line
-  of its own; the file it leads to is named.
+- **"Not shown" has five kinds of line, not one.** Besides a record with a secret: a file that
+  cannot be checked; a file in `rules/` that is not applied (no readable record named `*.yaml`, or
+  marked retired), which the loader passes over without a word; a file in `retired/` that cannot
+  be read; and a link that leads out of the store (one file, or a whole folder), behind which
+  nothing is read.
+- **Every record is checked by itself before it is rendered,** on top of the dry-run sweep. The
+  review of the branch found that the sweep does not follow links and passes over editors' backup
+  files, so a rule file linked to such a file, or a `retired/` folder linked out of the store, was
+  rendered unchecked, and one made-up value came out in clear. Now only a file whose real path is
+  inside the store and whose own text the detector passes is rendered; a link to a withheld file is
+  named beside it.
+- **A file name is printed only when it is plain** (letters, digits, `.`, `-`, `_`, in every folder
+  below the store) and the detector passes it. The review showed that a name with line breaks could
+  put a made-up section into the text.
+- **`overview()` takes only the project folder.** The plan's `known` and `today` parameters had no
+  caller.
+- **That the plugin's data folder is untouched** is pinned by a test without a model
+  (`CLAUDE_PLUGIN_DATA` pointed at an empty folder), not by the scenario as the Tests section says.
 - **Only a failure of the detector** gives "could not be checked for secrets". Any other failure
   gives `Project memory could not be shown (<the error's kind>).`
 - **The words of a rule are the loader's, unchanged,** so its doubled full stop after a condition

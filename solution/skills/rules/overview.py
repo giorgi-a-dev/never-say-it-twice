@@ -10,10 +10,12 @@ store as it is recorded, and the hooks go on as if it had not run. The rules are
 plugin's own loader (recall.py) and shown in the words Claude is given them in.
 
 No secret value is printed. Every file of the store is first checked by the plugin's detector
-(memory.sweep, as a dry run: nothing is cleaned). Of a file that holds what looks like a secret,
-or that cannot be checked, nothing is shown: it is named by its file name only, and not even by
-that when the name itself looks like a secret. The finished text goes through the detector once
-more. When the detector cannot run, no record is shown.
+(memory.sweep, as a dry run: nothing is cleaned), and each record is checked by itself once more
+before anything of it is shown, since the sweep passes over links and over what editors leave
+behind. Of a file that holds what looks like a secret, or that cannot be checked, nothing is
+shown: it is named by its file name only, and not even by that when the name looks like a secret
+or is not a plain name. Nothing behind a link that leads out of the store is read. The finished
+text goes through the detector once more. When the detector cannot run, no record is shown.
 
 It needs Python 3.7 or newer and no extra packages, and makes no network call. It always exits 0
 and always prints something: the skill runs it as it loads, and a command that fails at that
@@ -52,14 +54,20 @@ HOLDS_A_SECRET = (
 NOT_CHECKED = ("- 1 file could not be checked for secrets, so it is not shown%s.",
                "- %d files could not be checked for secrets, so they are not shown%s.")
 NOT_APPLIED = (
-    "- 1 file in .project-memory/rules/ is not applied (it cannot be read, is a link out of the store, "
+    "- 1 file in .project-memory/rules/ is not applied (it is no readable record named *.yaml, "
     "or is marked retired)%s.",
-    "- %d files in .project-memory/rules/ are not applied (they cannot be read, are links out of the store, "
+    "- %d files in .project-memory/rules/ are not applied (they are no readable records named *.yaml, "
     "or are marked retired)%s.")
+LINKS_OUT = ("- 1 link leads out of the store, so nothing behind it is shown%s.",
+             "- %d links lead out of the store, so nothing behind them is shown%s.")
 NOT_READ = ("- 1 file in .project-memory/retired/ cannot be read%s.",
             "- %d files in .project-memory/retired/ cannot be read%s.")
 MOST_ENDED = 10
 A_DAY = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")  # a name that is printed: no space, no line break, no mark
+STORE = ".project-memory"
+# What the fault of a file is called when it is none of the sweep's own problems.
+OUTSIDE, SECRET = "a link out of the store", "a secret"
 
 
 def enforcement(rule):
@@ -77,15 +85,12 @@ def rule_block(rule):
     return recall.rule_text(rule) + "\n  " + enforcement(rule)
 
 
-def ended_records(root, held=()):
-    """(the fields of each record in retired/ that has an instruction, newest first; the files that
-    have none). Newest is by the retired: day, then by file name; a record without a day comes last.
-    Links and folders are passed over, and so is a file whose real path is in held."""
-    folder = pathlib.Path(root) / recall.RETIRED
+def ended_records(paths):
+    """(the fields of each of these records of retired/ that has an instruction, newest first; the
+    paths of those that have none). Newest is by the retired: day, then by file name; a record
+    without a day comes last."""
     dated, undated, unreadable = [], [], []
-    for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
-        if path.is_symlink() or not path.is_file() or os.path.realpath(str(path)) in held:
-            continue
+    for path in sorted(paths):
         try:
             fields = Record(path).fields
         except Exception:  # one record that cannot be read must not stop the others
@@ -116,22 +121,27 @@ def count_line(rules, ended, not_shown):
     return line + (" %d not shown." % not_shown if not_shown else "")
 
 
-def looks_secret(shown, guard, known):
-    """Whether a file's name must not be printed: the detector finds something in the path as it
-    would be shown, or in the name alone without its ending (a value followed by a dot and a few
-    letters reads as a file name to the detector, and would pass)."""
-    stem = pathlib.PurePosixPath(shown).name.rsplit(".", 1)[0]
+def unprintable(shown, guard, known):
+    """Whether a file's name must not be printed. It is printed only when every part of its path
+    below the store is a plain name (so a name cannot bring a line break or a made-up heading into
+    the text), and the detector finds nothing in the path as it would be shown, nor in the name
+    alone without its ending (a value followed by a dot and a few letters reads as a file name to
+    the detector, and would pass)."""
+    parts = pathlib.PurePosixPath(shown).parts
+    if not parts or parts[0] != STORE or not all(PLAIN.match(part) for part in parts[1:]):
+        return True
+    stem = parts[-1].rsplit(".", 1)[0]
     return bool(guard.findings(shown, known=known) or guard.findings(stem, known=known))
 
 
 def not_shown_line(texts, files, guard, known, notes=None):
     """One line of the Not shown section for these files (paths as they are shown), "" for none.
-    texts is (the line for one file, the line for several). A name that looks like a secret is
-    counted, not printed. notes gives the words to put in brackets after a file's name."""
+    texts is (the line for one file, the line for several). A name that must not be printed is
+    counted instead. notes gives the words to put in brackets after a file's name."""
     if not files:
         return ""
     names = ["%s (%s)" % (shown, notes[shown]) if notes and notes.get(shown) else shown
-             for shown in sorted(files) if not looks_secret(shown, guard, known)]
+             for shown in sorted(files) if not unprintable(shown, guard, known)]
     hidden = len(files) - len(names)
     if hidden:
         names.append("%d whose %s not shown" % (hidden, "name is" if hidden == 1 else "names are"))
@@ -142,38 +152,91 @@ def not_shown_line(texts, files, guard, known, notes=None):
     return texts[0] % listed if len(files) == 1 else texts[1] % (len(files), listed)
 
 
-def overview(root, known=None, today=None):
-    """The whole text, ending in a newline. known: the secret values to look for, None for
-    guard.known_values(root). today: only handed to the sweep, which as a dry run writes nothing."""
+def fault(path, store, guard, memory, known):
+    """Why nothing of the file may be shown: "" when it may, OUTSIDE when it is or leads out of the
+    store, SECRET when the detector finds something in its text, else the problem that kept it
+    from being checked, in the sweep's words. The file is judged by itself, wherever a link leads
+    to it: the sweep does not follow links, and passes over what editors leave behind."""
+    real = os.path.realpath(str(path))
+    if not real.startswith(store + os.sep):
+        return OUTSIDE
+    try:
+        with open(real, "rb") as handle:
+            data = handle.read(memory.LARGEST + 1)
+    except OSError:
+        return "could not be read"
+    if len(data) > memory.LARGEST:
+        return "larger than 1 MB"
+    if b"\0" in data:
+        return "not a text file"
+    try:
+        return SECRET if guard.findings(data.decode("utf-8"), known=known) else ""
+    except UnicodeDecodeError:
+        return "not a text file"
+    except Exception:  # fail closed: a text that could not be checked is not shown
+        return "could not be read"
+
+
+def files_in(folder, memory):
+    """The files directly in a folder of the store, links to files included, without what file
+    managers and editors leave behind (the sweep passes over those too)."""
+    if not folder.is_dir():
+        return []
+    return [path for path in sorted(folder.iterdir()) if path.is_file()
+            and not (path.name in memory.DROPPINGS or path.name.endswith(("~", ".swp")))]
+
+
+def overview(root):
+    """The whole text, ending in a newline."""
     root = pathlib.Path(root)
     try:
         import guard
         import memory
-        if known is None:
-            known = guard.known_values(root) if (root / ".project-memory").is_dir() else frozenset()
-        swept = memory.sweep(root, today or datetime.date.today(), known, dry_run=True)
+        known = guard.known_values(root) if (root / STORE).is_dir() else frozenset()
+        swept = memory.sweep(root, datetime.date.today(), known, dry_run=True)
     except Exception:  # fail closed: what could not be checked is not shown
         return UNCHECKED + "\n"
-    # By real path: a link inside the store to a withheld file shows nothing either.
-    held = {os.path.realpath(str(root / one.file)) for one in swept}
-    loaded = recall.load(root)[0]
-    rules = [rule for rule in loaded if os.path.realpath(str(root / rule.file)) not in held]
-    ended, unreadable = ended_records(root, held)
-    folder = root / recall.RULES
-    shown = {rule.file for rule in loaded}
-    passed_over = [path.relative_to(root).as_posix() for path in (folder.glob("*.yaml") if folder.is_dir() else [])
-                   if path.relative_to(root).as_posix() not in shown
-                   and os.path.realpath(str(path)) not in held and not path.is_dir()]
+    store = os.path.realpath(str(root / STORE))
+    secret = {one.file for one in swept if not one.problem}
+    unchecked = {one.file: one.problem for one in swept if one.problem}
+    links_out = []
+
+    def sort(folder):
+        """The files of a folder of the store that may be shown. Each other one is filed under what
+        keeps it from being shown. A folder that itself leads out of the store is named, and
+        nothing in it is looked at."""
+        if folder.is_dir() and not os.path.realpath(str(folder)).startswith(store + os.sep):
+            links_out.append(folder.relative_to(root).as_posix())
+            return []
+        found = []
+        for path in files_in(folder, memory):
+            shown = path.relative_to(root).as_posix()
+            why = fault(path, store, guard, memory, known)
+            if why == OUTSIDE:
+                links_out.append(shown)
+            elif why == SECRET:
+                secret.add(shown)
+            elif why:
+                unchecked[shown] = why
+            else:
+                found.append(path)
+        return found
+
+    # Only a file that passed here is rendered: the loader's rules are held against this list.
+    clean = {path.relative_to(root).as_posix() for path in sort(root / recall.RULES)}
+    rules = [rule for rule in recall.load(root)[0] if rule.file in clean] if clean else []
+    not_applied = sorted(clean - {rule.file for rule in rules})
+    ended, unreadable = ended_records([path for path in sort(root / recall.RETIRED) if path.suffix == ".yaml"])
     not_shown = [line for line in (
-        not_shown_line(HOLDS_A_SECRET, [one.file for one in swept if not one.problem], guard, known),
-        not_shown_line(NOT_CHECKED, [one.file for one in swept if one.problem], guard, known,
-                       {one.file: one.problem for one in swept}),
-        not_shown_line(NOT_APPLIED, passed_over, guard, known),
+        not_shown_line(HOLDS_A_SECRET, secret, guard, known),
+        not_shown_line(NOT_CHECKED, list(unchecked), guard, known, unchecked),
+        not_shown_line(NOT_APPLIED, not_applied, guard, known),
         not_shown_line(NOT_READ, [path.relative_to(root).as_posix() for path in unreadable], guard, known),
+        not_shown_line(LINKS_OUT, links_out, guard, known),
     ) if line]
-    text = _text(rules, ended, not_shown, len(swept) + len(passed_over) + len(unreadable))
+    hidden = len(secret) + len(unchecked) + len(not_applied) + len(unreadable) + len(links_out)
     try:
-        return guard.clean(text, known=known)[0]
+        return guard.clean(_text(rules, ended, not_shown, hidden), known=known)[0]
     except Exception:
         return UNCHECKED + "\n"
 

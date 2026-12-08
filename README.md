@@ -257,7 +257,7 @@ The full list, with the measurements behind it, is in
 ```
 solution/          the plugin: hooks/, scripts/, skills/remember/, skills/recheck/, skills/rules/
 .claude-plugin/    marketplace entry pointing at solution/
-tests/             593 tests without a model, and scenario suites run through headless Claude
+tests/             603 tests without a model, and scenario suites run through headless Claude
 docs/              the documentation above
 try-plugin         runs Claude on another project with only this plugin loaded
 check              pre-submission checks

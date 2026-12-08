@@ -624,7 +624,7 @@ Project memory: 4 rules in force (1 blocking, 1 needs review), 1 ended.
 
 | Section | Holds |
 |---|---|
-| In force | The active rules, by record name |
+| In force | The active rules, by their `id` |
 | Needs review (still in force) | The rules in doubt, each with the reason. They apply until someone settles them |
 | Ended (not in force) | The newest ten records of `retired/`, by the day they ended: rules that are over, and earlier versions of rules that were replaced. With more than ten the section closes with `... and N older, not shown, in .project-memory/retired/.` |
 | Not shown | What the overview left out, and why (below) |
@@ -663,24 +663,31 @@ under "Ended" are history and are not followed.
 
 **Never a secret.** The command's script does not pass the tool hook, so nothing has cleaned the
 store for it. It checks every file itself first, with the same detector, as a dry run: nothing is
-cleaned. A record that holds what looks like a secret is left out whole and named by its file only:
+cleaned. Each record is then checked by itself once more before anything of it is shown, wherever
+a link leads to it, because the sweep passes over links and over what editors leave behind. A
+record that holds what looks like a secret is left out whole and named by its file only:
 
 ```
 ## Not shown
 - 1 record holds what looks like a secret value, so it is not shown: .project-memory/rules/staging-token.yaml. Nothing was changed. The plugin's sweep cleans it at the end of this turn.
 ```
 
-Nothing from inside such a record is used, not even its `id`. When the file's name itself looks
-like a secret, the name is not printed either (`… so it is not shown (its name is not shown).`).
+Nothing from inside such a record is used, not even its `id`. A file's name is printed only when
+it is a plain one (letters, digits, `.`, `-` and `_`, in every folder below the store) and does not
+itself look like a secret; otherwise the file is counted and not named (`… so it is not shown (its
+name is not shown).`). So a name cannot bring a value, a line break or a made-up heading into the
+text.
 The finished text goes through the detector once more before it is printed. When the detector
 cannot run, no record is shown, and the whole answer is `Project memory could not be checked for
 secrets, so no record is shown.` The cleaning is left to the sweep at the end of the turn, which
 runs after every turn anyway and has Claude tell you.
 
 "Not shown" also lists, by file name: a file that cannot be checked (larger than 1 MB, or not
-text); a file in `rules/` that is not applied (it cannot be read, is a link out of the store, or
-is marked retired); and a file in `retired/` that cannot be read. The first line then ends with
-how many (`… 1 ended. 2 not shown.`).
+text); a file in `rules/` that is not applied (it is no readable record named `*.yaml`, so also a
+`deploy.yml`, or it is marked retired); a file in `retired/` that cannot be read; and a link that
+leads out of the store, be it one file or the whole `rules/` or `retired/` folder, behind which
+nothing is read. The first line then ends with how many (`… 1 ended. 2 not shown.`). What file
+managers and editors leave behind (`.DS_Store`, names ending in `~` or `.swp`) is not listed.
 
 ## Resume, clear, compact
 
@@ -1138,8 +1145,14 @@ rephrasing that line is the answer.
 - **As recorded, not as checked.** No expiry check runs, so a rule that became due after the
   session started is shown as in force, and a mark that outlived its cause is shown as it stands.
 - **A record that is left out is cleaned by the end-of-turn sweep, not by the overview.** When that
-  sweep does not run (the session is killed first), the value stays in the file until the next
-  session start.
+  sweep does not run (the session is killed first, or you ran the script by hand outside a
+  session), the value stays in the file until the next session start, although the line says "at
+  the end of this turn". A record the overview reached only through a link to a file the sweep
+  passes over (an editor's backup) is left out here and is not cleaned by any sweep.
+- **The last look can blank a word of a clean record.** The finished text goes through the detector
+  once more, and a sentence put together from two fields can read like a labelled value where the
+  record's own lines did not ("… the staging token Why: Vault9 holds it" came out with `(secret
+  removed)` in place of `Vault9` when tried). Nothing is said about it, and no file is changed.
 - **Rules are shown without their record names.** To change or end one, say so in words; `remember`
   finds the record.
 - **The words are the loader's,** with its habits: after a condition that ends in a full stop it
