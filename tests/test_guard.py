@@ -57,6 +57,8 @@ MUST_PASS = [
     "Rotate the API key every 90 days.",
 ]
 
+DASHED = "walk" + "al0ng" + "_xyz^&*"  # a made-up password with no telling shape
+
 # (text, kind, value)
 MUST_FIND = [
     ("send the token " + TOKEN, "shape", TOKEN),
@@ -87,6 +89,15 @@ MUST_FIND = [
     ("the blob " + BLOB + "==", "shape", BLOB + "=="),
     # An angle bracket with no closing one on the line is no placeholder.
     ("API_KEY=<" + "x9Kq2mPz", "label", "<" + "x9Kq2mPz"),
+    # After a label, a dash or an arrow gives the value as "is" and ":" do.
+    ("BTW I put the password here - " + DASHED + ".", "label", DASHED),
+    ("the password - " + DASHED, "label", DASHED),
+    ("blocking_reason: Block it. The token for staging -- " + DASHED, "label", DASHED),
+    ("the staging password \u2014 " + DASHED, "label", DASHED),
+    ("the staging password\u2014" + DASHED, "label", DASHED),
+    ("the API key \u2013 " + DASHED, "label", DASHED),
+    ("password -> " + DASHED, "label", DASHED),
+    ("password => " + DASHED, "label", DASHED),
 ]
 
 # Lines whose value is a reference or a placeholder, or whose name only looks like a label.
@@ -104,6 +115,12 @@ MUST_PASS_LABELLED = [
     # A placeholder in angle brackets is one, spaces and all.
     "API_KEY=<your key>",
     "token: <paste the token here>",
+    # A dash after a label, with ordinary words after it.
+    "Send the token when calling staging - see scripts/smoke.sh for how.",
+    "Never paste the password - ask Dana for the vault entry.",
+    "The token-based login stays, the password-less one is dropped.",
+    "Rotate the API key \u2014 the client asked for it after the audit.",
+    "the password -> the STAGING_PASSWORD variable",
 ]
 
 # Texts whose value clean replaces with MARK, which must never be found again.

@@ -289,8 +289,10 @@ _LINE = re.compile(r"[ \t]*(?:export[ \t]+|-[ \t]+)?([\"']?)([A-Za-z0-9_-]+(?: [
                    r"[ \t]*[:=][ \t]*(\S+)[ \t]*")
 # (b) NAME=value anywhere.
 _ASSIGN = re.compile(r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9_]*)=(\S+)")
-# (c) After a label in a sentence: an assignment, then the value word.
-_GIVEN = r"(?:\s*[=:\"']|\s+(?:is|are|to)(?=\s))[\s\"':=]*([^\s\"']+)"
+# (c) After a label in a sentence: an assignment, then the value word. What assigns: = : a quote,
+# a long dash (\u2013, \u2014), or as a word of its own "is", "are", "to", a hyphen or two, an arrow
+# ("the password here - x9Kq2mPz"). A hyphen inside a word (token-based) assigns nothing.
+_GIVEN = r"(?:\s*[=:\"'\u2013\u2014]|\s+(?:is|are|to|-{1,2}|->)(?=\s))[\s\"':=>]*([^\s\"']+)"
 _AFTER_LABEL = [re.compile(r"(?i)(?:\s+[^\s=:\"']+){%d}" % gap + _GIVEN) for gap in range(4)]
 
 

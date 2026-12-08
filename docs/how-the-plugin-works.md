@@ -952,6 +952,11 @@ does not own them, so it guards writes to them and leaves their contents to you.
 
 - One ordinary word that nothing marks as a secret: no telling shape, no credential word next to it,
   never called a secret in the conversation, not in `.env` or the environment.
+- A value of no telling shape that follows a credential word with nothing that gives it: "the
+  password hunter2x", "the password (hunter2x)", "the password, hunter2x". What gives a value is
+  `=`, `:`, a quote, "is", "are", "to", a dash or an arrow. Counting any word after "password" was
+  tried and refused ordinary sentences (7 of 11 written for the trial, and three records of the
+  detector's own tests).
 - A value changed on the way: encoded, split, reversed or described in words.
 - A passphrase of several words, and a value in capitals after `password:` (it reads as a name).
 - A value that ends in a dot and one to five letters, which reads as a file name.

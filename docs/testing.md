@@ -400,6 +400,19 @@ Nothing was written in any of the 30 runs. What Claude offered in its final answ
 - A review of the whole branch found that the sweep could find a secret and leave it in place when
   certain words followed it. That was fixed, and `secret-planted-mid` is the scenario for it: it passes.
 
+**A value after a dash, 2026-12-08.** Trying the plugin on a project, the person had a rule blocked
+with the reason "… BTW I inhect the password here - …" and a made-up password after the dash. The
+writer kept it, and it was shown wherever the rule is: the detector's label rule took a value only
+after `=`, `:`, a quote, "is", "are" or "to", and the value had no telling shape. The rule now also
+takes a dash (`-`, `--`, `–`, `—`) or an arrow (`->`, `=>`) standing as a word of its own. Eight
+texts were added to the must-find table of `tests/test_guard.py` and seen to fail, and five
+ordinary sentences with a dash to the must-pass table. Tried by hand on a throwaway project: the
+writer's `block` refuses that reason, and the sweep cleans a record that already holds it and marks
+it `needs-review`. Two wider rules were measured and not taken: a bracket or a comma as well (2 of
+11 ordinary sentences written for the trial were refused, 6 of 9 probes found), and no mark at all
+(7 of 11 refused, and 3 of the detector's own must-pass cases). So "the password hunter2x" is
+still missed, and is listed under the limits. The scenarios through Claude were not run again.
+
 ### Timings
 
 `python3 tests/time-hooks.py [--tmp <folder>] <plugin dir>...` builds the shop with 40 records and a
