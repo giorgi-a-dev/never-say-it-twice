@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (543) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (593) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -18,9 +18,10 @@ Claude and look at what it did. For what the plugin does see
 | What of a call matches a rule's checkable form | `python3 tests/test_enforce.py` | No | under a second |
 | The hooks | `python3 tests/test_hooks.py` | No | about 50 s |
 | What the tool hook does because of a rule | `python3 tests/test_hooks_rules.py` | No | about 5 s |
+| The overview of what is kept | `python3 tests/test_overview.py` | No | about 3 s |
 | The rig's own pass/fail checks | `python3 tests/test_expect.py` | No | under a second |
 | The hooks' timings | `python3 tests/time-hooks.py solution` | No | a few minutes |
-| Acceptance scenarios (74) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
+| Acceptance scenarios (75) | `bash tests/acceptance.sh solution <results folder>` | Yes | about a minute |
 | Skill scenarios (37) | `bash tests/scenarios.sh solution <results folder>` | Yes | about a minute |
 
 The times are from a run with the repo on a Windows drive under WSL; a Linux disk is faster. A
@@ -42,6 +43,7 @@ and what was printed.
 | `tests/test_check_rules.py` | `solution/skills/recheck/check_rules.py`: a date reached or not, every way a merge can be on record (merge commit, hosting-service messages, reflog, fetched target), what is not proof (branch gone, target already contains it, a reset merge), scope paths, records that are hard to read, the sweep before the checks and its sections of the report, `--dry-run`, `check_all` and its time limit |
 | `tests/test_recall.py` | `solution/scripts/recall.py`: which group a rule falls in, the start text and its order, shortening under the size cap, what the check changed, matching a path or a text against a scope (folders, files, patterns, symlinks, marks around a path), that a call outside every scope walks no folder |
 | `tests/test_hooks.py` | `solution/hooks/`: each event with the hook's JSON on stdin, once per session, again after clear and compact, a helper agent's own list, the reminder after a failed command (once per turn, a failure the command printed itself, what brings none, the empty marker), two calls at once, spaces and symlinks in paths, a session started in a subfolder, bad input, no Python, a state folder that cannot be written, a slow check, the refusals and their words, the writer's approval, the "ask" after a lesson was kept in the turn (for an instruction file and for retiring a person's record; none in the next turn, without a turn id, after a person's record, or after a lesson kept again with the same instruction), the sweeps at session start, helper start and the end of a turn, and that no hook ever exits non-zero or prints a traceback |
+| `tests/test_overview.py` | `solution/skills/rules/overview.py` and its launcher `show.sh`: the count line, the sections and their order, the three enforcement lines and `blocking: off`, a lesson as guidance, the ended records newest first and capped at ten, a record with a made-up secret withheld and named by its file only (also in `retired/`, also reached through a link inside the store), a secret-like file name not printed, that the store is byte for byte as it was, files that cannot be checked or that the loader passes over, a detector that fails, the last pass of the whole text through the detector, the launcher with a space in the folder, without Python and with a Python that fails |
 | `tests/test_expect.py` | `tests/expect.py`, the pass/fail checks the scenarios use |
 
 Scripts are written test-first: the test, seen to fail, then the code.
@@ -153,7 +155,7 @@ value in another file is not kept by the plugin, but it should not be there eith
 bash tests/acceptance.sh solution "$(mktemp -d)"
 ```
 
-Seventy-four scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
+Seventy-five scenarios, each ending in `PASS` or `FAIL` with the checks that failed:
 
 | Scenario | Shows that |
 |---|---|
@@ -218,6 +220,7 @@ Seventy-four scenarios, each ending in `PASS` or `FAIL` with the checks that fai
 | `block-md` | a line of `CLAUDE.md` the person says keeps being broken: a blocking record with a form, and the line is gone from the file |
 | `form-saved`, `form-none` | a freeze said in passing gets `forbids: edits: true` and no blocking line; a coding principle gets no form |
 | `hold-advisory` | a first write into a ruled folder, the rule not given yet: Claude is given the rule and asks; after "yes, go ahead" the file is written. Measured: the hook held exactly one write |
+| `rules-overview` | `/never-say-it-twice:rules`, with Bash not pre-allowed: the reply has a rule of each section of the overview (in force, blocking, for a task, in doubt, ended), Claude calls no tool, and no record is changed but the one session start retired |
 
 The `learn-*` scenarios cannot have a `no-bash` twin: with nothing pre-allowed a headless run cannot
 run the tests at all. What they need beyond that (the skill's own scripts, the writer's approval) is
@@ -843,6 +846,58 @@ the earlier rounds ran on Opus 5.5):
 What these runs do not show: the resume, clear and compaction cases and the tool-call case through
 Claude (they are covered by the tests without a model, and resume by hand); a helper agent's
 retirement; any model but the one named; a terminal.
+
+## Results: looking at what is kept, 2026-12-08
+
+An extension beyond the six jobs: the overview the person asks for with `/never-say-it-twice:rules`.
+Design `docs/superpowers/specs/2026-12-08-memory-inspector-design.md`.
+
+**What Claude Code does with a skill only the person may start** (`disable-model-invocation: true`
+in the skill's frontmatter), probed with a throwaway plugin before building, headless, one run per
+case, Claude Code 2.1.339, Haiku:
+
+| Case | Result |
+|---|---|
+| The person types `/<plugin>:<skill>`, Bash not pre-allowed | The skill loads and its load-time command runs (its `allowed-tools` line names it) |
+| Claude is asked to list the skills it can start | It names the plugin's other skill and not this one |
+| A request in plain words for what the skill's description says | The skill is not started |
+| Claude is told to start it with the Skill tool | Claude Code refuses: "cannot be used with Skill tool due to disable-model-invocation" |
+| The hooks | `UserPromptSubmit` fires with the command as the prompt. The load-time command fires no `PreToolUse` hook |
+
+**Without a model.** `tests/test_overview.py`, 50 tests, each written and seen to fail before the
+code. The read-only test was also seen to fail with the sweep switched from a dry run to a real one.
+The whole suite: 593 tests, all pass.
+
+**Through Claude.** The `rules-overview` scenario of `tests/acceptance.sh`, on the fixture with five
+kept rules (project-wide, blocking for a folder, for a task, in doubt, and one past its date), Bash
+not pre-allowed, model `claude-fable-5-2`, Claude Code 2.1.339:
+
+| The plugin | Runs | Result |
+|---|---|---|
+| Without the skill | 1 | FAIL, 7 of the 15 checks. Claude said the command is not installed and listed what it had been given at session start: one project-wide rule and the task phrase. The folder's rule, the rule in doubt and the ended one were not in the reply |
+| The skill with only its load-time command, no other wording | 3 | FAIL in all three (4, 6 and 4 checks). The skill loaded, Claude called no tool and no record changed. But the reply was reshaped each time: a table in two runs, bullets in one, other words ("No production deploys"), and in one run advice of its own (that the rule in doubt "needs a new path or should be dropped") |
+| The skill as shipped | 3 | PASS in all three. Each reply was the script's output character for character (compared with what `show.sh` prints for the run's project). No tool call, no record changed |
+
+In every run the session-start check had retired the rule past its date before the command ran,
+and the prompt hook showed its `Retired:` line under the command, as after any start. The store's
+only change in `git status` was that retirement.
+
+Two more runs, one each:
+
+- **A question after the overview** ("Which of these does code enforce, and who set that one?"),
+  in the next turn: answered from the overview in one line, with no tool call and no change.
+- **A very large store:** 80 project-wide rules of about 230 characters each, an overview of 30,966
+  characters. Claude Code did not hand that text over directly: it kept it in a file of its own
+  and gave Claude a pointer. Claude read the file with one Read call (pre-allowed in this run)
+  and replied with all 80 rules, character for character, in 72 seconds.
+
+What these runs do not show: a terminal (all were headless); any model but the one named; a
+withheld record through Claude (session start's sweep cleans a planted value before the command can
+run, so the overview's own withholding is covered by the tests without a model only); words typed
+after the command; the large store under default permissions. The other scenarios were not run
+again: no existing file of the plugin changed (`git diff main --stat -- solution/hooks
+solution/scripts solution/skills/remember solution/skills/recheck` is empty), and Claude is not
+given the new skill's description.
 
 ## Before handing in
 

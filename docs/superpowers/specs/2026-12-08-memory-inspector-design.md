@@ -112,15 +112,15 @@ before.
 **4. The output.** Markdown, in this order. A section with nothing in it is left out.
 
 ```
-Project memory: 5 rules in force (1 blocking, 1 needs review), 2 ended.
+Project memory: 4 rules in force (1 blocking, 1 needs review), 2 ended. 1 not shown.
 
 ## In force
-- Do not modify anything under legacy/. Why: The vendor overwrites it on every drop.
-  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
-  Blocking: a call that matches is refused.
 - Do not deploy to production. Why: The pricing page is not approved.
   (Dana Tester, 2026-12-01. Ends on a person's word: The client approves the new pricing page. For: deploying to production. Code checks: the commands sh scripts/deploy.sh.)
   Reminder that code checks: blocks after one attempt.
+- Do not modify anything under legacy/. Why: The vendor overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+  Blocking: a call that matches is refused.
 - Use pnpm for installing and running scripts. Why: One lockfile for everyone.
   (Dana Tester, 2026-10-02. No ending.)
   Guidance: a reminder only.
@@ -138,8 +138,11 @@ Project memory: 5 rules in force (1 blocking, 1 needs review), 2 ended.
   Ended 2026-12-05: The date 2026-11-30 was reached.
 
 ## Not shown
-- 1 record holds what looks like a secret value, so it is not shown: .project-memory/rules/staging-token.yaml. Nothing was changed. The plugin cleans it at the end of this turn.
+- 1 record holds what looks like a secret value, so it is not shown: .project-memory/rules/staging-token.yaml. Nothing was changed. The plugin's sweep cleans it at the end of this turn.
 ```
+
+This is the text `tests/test_overview.py` pins word for word
+(`test_the_design_sketch_comes_out_word_for_word`).
 
 - **The count line** counts the rules in `rules/` that are shown (needs-review ones included, since
   they are in force), how many of them block, how many need review, and every record in `retired/`
@@ -216,3 +219,31 @@ store could not be read, the script failed), so the skill still loads and Claude
 - The order inside a section, and the order of the ended records.
 - An ended record with no instruction is counted as unreadable.
 - A file name that the detector flags is counted, not named.
+
+## Built, and where it differs
+
+Built on 2026-12-08 as designed, on the branch `memory-inspector`. The differences, each the
+builder's call:
+
+- **The count line says how many files were left out** (` 1 not shown.` after `ended.`), so the
+  first line and the "Not shown" section agree. The sketch above is the built text.
+- **"Not shown" has four kinds of line, not one.** Besides a record with a secret: a file that
+  cannot be checked; a file in `rules/` that is not applied (unreadable, a link out of the store, or
+  marked retired), which the loader passes over without a word; and a file in `retired/` that cannot
+  be read.
+- **A rule file that is a link inside the store to a withheld file** shows nothing and gets no line
+  of its own; the file it leads to is named.
+- **Only a failure of the detector** gives "could not be checked for secrets". Any other failure
+  gives `Project memory could not be shown (<the error's kind>).`
+- **The words of a rule are the loader's, unchanged,** so its doubled full stop after a condition
+  that ends in one shows here too. Mending it means changing `recall.py`, which this design leaves
+  alone.
+- **No cap on the size.** The probe of a long overview (80 rules, 30,966 characters) showed that
+  Claude Code does not cut the text: it keeps it in a file and Claude reads that. One run gave all
+  80 rules. The limit is written up in `docs/how-the-plugin-works.md`.
+- **The scenario is in `tests/acceptance.sh`** (`rules-overview`), which gives PASS or FAIL, not in
+  `tests/scenarios.sh`.
+- **The skill's wording came from a control run.** With only the load-time command in `SKILL.md`,
+  Claude reshaped the overview in 3 of 3 runs. The shipped text says what the reply is ("the
+  overview as printed"); with it the reply was the script's output character for character in 3 of
+  3. The counts are in `docs/testing.md`.

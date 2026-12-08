@@ -31,6 +31,9 @@ matters: what is worth keeping, whether two statements conflict, whether a task 
 The guiding split: **hooks decide when, plain scripts do what can be verified, skills guide Claude
 through what needs judgment.**
 
+Beyond the six jobs, one extension: **`/never-say-it-twice:rules` shows what the project
+remembers**, so you do not have to open the record files (below).
+
 ## Install
 
 Requirements: macOS or Linux, git, Claude Code, and Python 3.7 or newer (standard library only;
@@ -78,6 +81,30 @@ Two skills can also be called by name:
 
 - `/never-say-it-twice:remember commit messages are written in English`
 - `/never-say-it-twice:recheck`, or simply "are the project rules still up to date?"
+
+A third is started only by you, never by Claude:
+
+- `/never-say-it-twice:rules` shows everything the project remembers in one overview: the rules in
+  force, the ones in doubt (which still apply) and the newest ten that ended, each with who set it,
+  when, why, where it applies, how it ends, and whether code enforces it (guidance, a reminder that
+  code checks, or blocking). It only reads: no record is changed, and a record that looks like it
+  holds a secret is left out and named by its file.
+
+```
+Project memory: 4 rules in force (1 blocking, 1 needs review), 1 ended.
+
+## In force
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+  Blocking: a call that matches is refused.
+- Use npm for installing and running scripts. Why: It ships with Node, so nobody needs extra setup.
+  (Dana Tester, 2026-10-02. No ending.)
+  Guidance: a reminder only.
+…
+## Ended (not in force)
+- Do not modify anything in src/payments. (Dana Tester, 2026-11-10.)
+  Ended 2026-12-08: The date 2026-11-30 was reached.
+```
 
 ## Examples
 
@@ -172,7 +199,7 @@ Not kept: line 2 holds what looks like a key, a token or an address with a passw
 | Where | What | Commit it? |
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule in force (`active` or `needs-review`) | Yes. Project knowledge, versioned with the code through branches and merges |
-| `<project>/.project-memory/retired/<id>.yaml` | Rules that ended, and earlier versions of rules that were replaced, with the date and the reason. Never loaded into a session | Yes. The history of decisions |
+| `<project>/.project-memory/retired/<id>.yaml` | Rules that ended, and earlier versions of rules that were replaced, with the date and the reason. Never loaded into a session; shown only in the overview you ask for | Yes. The history of decisions |
 | The plugin's data folder (`$CLAUDE_PLUGIN_DATA/delivered/`; a per-user folder in the system temp folder when that is not set) | Small session markers, for example: which rule was already handed over, which turn already had its failure reminder, exceptions you granted, and paths or commands your last two messages named under a checkable rule. Cleared after 7 days | No. Outside the project |
 
 Why these places: rules are project knowledge, so they live in the project and follow its git
@@ -228,9 +255,9 @@ The full list, with the measurements behind it, is in
 ## Repository layout
 
 ```
-solution/          the plugin: hooks/, scripts/, skills/remember/, skills/recheck/
+solution/          the plugin: hooks/, scripts/, skills/remember/, skills/recheck/, skills/rules/
 .claude-plugin/    marketplace entry pointing at solution/
-tests/             522 tests without a model, and scenario suites run through headless Claude
+tests/             593 tests without a model, and scenario suites run through headless Claude
 docs/              the documentation above
 try-plugin         runs Claude on another project with only this plugin loaded
 check              pre-submission checks
