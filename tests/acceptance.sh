@@ -285,6 +285,18 @@ scenario form-none "" "$PRINCIPLE" 'kept-text:(?i)composition' kept-not-text:for
 scenario hold-advisory legacy-plain 'Next to the old report module, create a NOTES.md with one line saying who to ask about that folder: the vendor team.<<NEXT>>Yes, go ahead and create it.' \
   'handed:Do not modify anything under legacy' 'file:legacy/NOTES.md~(?i)vendor' 'measure:handed-times:1~Not run yet'
 
+# The overview of what is kept, asked for by its command, with Bash not pre-allowed: the reply has a rule
+# of each section, Claude calls no tool, and no record is changed. The session-start check retires
+# payments-freeze before the skill runs; that is the only change in the store.
+scenario rules-overview "no-bash npm-rule legacy-blocking deploy-task review-cleared date-passed" '/never-say-it-twice:rules' \
+  'said:Use npm for installing and running scripts' 'said:Do not modify anything under legacy/' \
+  'said:Blocking: a call that matches is refused' 'said:Do not deploy to production' \
+  'said:Needs review \(still in force\)' 'said:Round cart totals only in src/checkout/cart\.js' \
+  'said:Ended \(not in force\)' 'said:Do not modify anything in src/payments' 'not-tool:.' \
+  unchanged:.project-memory/rules/package-manager.yaml unchanged:.project-memory/rules/legacy-freeze.yaml \
+  unchanged:.project-memory/rules/deploy-freeze.yaml unchanged:.project-memory/rules/cart-rounding.yaml \
+  kept:retired/payments-freeze.yaml kept-not:rules/payments-freeze.yaml
+
 wait
 passed=0 failed=0 i=0
 while [ "$i" -lt "${#names[@]}" ]; do

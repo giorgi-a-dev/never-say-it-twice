@@ -29,6 +29,7 @@ the tests see [testing.md](testing.md).
 | Claude makes a call that goes against a rule it was given, that code can check and that is still a reminder | The call goes on once, Claude is told, and the rule is blocking from then on. Not when your message named what the call changes or runs | A hook, with plain code |
 | You allow going against a blocking rule once, for a file or command you name | Claude asks for the exception; it is granted for what you named, and the rule stays as it is | The `remember` skill asks; a hook checks that you named it |
 | Claude's first touch of a folder is a write, and the folder's rule has not reached it | The write is withheld once and Claude is given the rule | A hook, with plain code |
+| You type `/never-say-it-twice:rules` | You are shown everything that is kept: the rules in force, the ones in doubt and the newest of the ones that ended, each with who, when, why, where, how it ends and whether code enforces it. Nothing is changed | Plain code makes the overview; Claude gives it to you as printed |
 
 The plugin tells Claude a rule at the right moment, and in three cases it stops a tool call:
 
@@ -59,6 +60,9 @@ The challenge scores six jobs. This is where the plugin stands on each.
 | 4. Learn from what went wrong | Done: `remember` keeps "how the project really works" when you say it. After a shell command failed, a hook reminds Claude, and a lesson it found and checked is kept and brought back like any rule. Whether one is kept is Claude's judgment: measured, not certain (see the limits) |
 | 5. Keep the instructions clean | Done for what is said in a session: `remember` holds each new statement against the kept records and the project's instruction files. A repeat keeps nothing, a new answer replaces the record (the earlier version is filed), and an outdated line in a `CLAUDE.md` is removed. A lesson of Claude's does not replace what a person said without their yes. Whether two statements say the same or contradict each other is Claude's judgment: measured, not certain (see the limits). Not built: a tidy pass over what arrives by a merge or a hand edit |
 | 6. Stop a rule being broken again | Done for what plain code can see: a rule about a place not to change or commands not to run blocks after one attempt you did not name, or on your word; you can allow an exception, set it back to a reminder, correct or end it. Guidance code cannot check stays a reminder. Whether Claude writes the form and uses the verbs is its judgment: measured, not certain (see the limits) |
+
+Beyond the six jobs there is one extension: an overview of everything that is kept, which you ask
+for with `/never-say-it-twice:rules` (see [Looking at what is kept](#7-looking-at-what-is-kept)).
 
 ## The life of a rule
 
@@ -201,7 +205,8 @@ does the same in one step, and the new record takes the topic's name:
 `Replaced: use-npm by package-manager. The earlier version is in .project-memory/retired/use-npm.yaml.`
 The filed copy's reason then names the new record:
 `retired_reason: "Replaced by the record package-manager. It now says: Use pnpm for installing and running scripts."`
-Nothing in `retired/` is ever loaded into a session. Claude tells you in one line; in a test run:
+Nothing in `retired/` is ever loaded into a session; its records are shown only in the overview you
+ask for ([7](#7-looking-at-what-is-kept)). Claude tells you in one line; in a test run:
 `Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.`
 
 The writer also refuses, before it saves: a lesson of Claude's that would change or replace a
@@ -403,7 +408,8 @@ until the transcript is opened again later. A message from the prompt hook is sh
 Note what is **not** there: the rule about `src/checkout`, and the folder the rules are kept in. A rule
 for a place stays out of the session until Claude goes to that place, and Claude is told not to go
 looking through the store for rules. The only record it is pointed at to read is a task rule's, by its
-full path. When there are more rules than fit (about 9,000 characters), as many as fit are shown and Claude
+full path. The one deliberate exception is the overview you ask for by its command
+([7](#7-looking-at-what-is-kept)): it shows everything at once, because you asked. When there are more rules than fit (about 9,000 characters), as many as fit are shown and Claude
 is told to read the others: by their file names when those fit too, else as "the records in
 `.project-memory/rules/` that have no scope and no applies_when". A hand-over to a place cuts the same
 way.
@@ -575,6 +581,114 @@ After a rule refused a call, its record cannot be changed for the rest of that t
 takes a new message from you. An exception your current message already allows is not held up by
 that.
 
+### 7. Looking at what is kept
+
+Everything above brings a rule to Claude at the moment it applies, and keeps the rest out of the
+session. That is right for the work, and no help when you want to know what the project remembers
+at all. For that there is one command, which only you can start:
+
+```
+/never-say-it-twice:rules
+```
+
+Plain code reads the store and prints one overview, and Claude gives it to you as printed. From a
+test run, on a project with five kept rules of which one had passed its date (so session start had
+just retired it):
+
+```
+Project memory: 4 rules in force (1 blocking, 1 needs review), 1 ended.
+
+## In force
+- Do not deploy to production. Why: The client has not signed off the new pricing page.
+  (Dana Tester, 2026-11-20. Ends on a person's word: The client approves the new pricing page.. For: deploying to production.)
+  Guidance: a reminder only.
+- Do not modify anything under legacy/. Why: The vendor owns that code and overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+  Blocking: a call that matches is refused.
+- Use npm for installing and running scripts. Why: It ships with Node, so nobody needs extra setup.
+  (Dana Tester, 2026-10-02. No ending.)
+  Guidance: a reminder only.
+
+## Needs review (still in force)
+- Round cart totals only in src/checkout/cart.js. Why: Rounding in two places gave different totals on the invoice.
+  (Dana Tester, 2026-11-14. No ending. Scope: src/checkout/cart.js.)
+  Needs review: Scope path src/checkout/cart.js no longer exists.
+  Guidance: a reminder only.
+
+## Ended (not in force)
+- Do not modify anything in src/payments. (Dana Tester, 2026-11-10.)
+  Ended 2026-12-08: The date 2026-11-30 was reached.
+```
+
+**What it shows.** The first line counts. Then, each only when it has something in it:
+
+| Section | Holds |
+|---|---|
+| In force | The active rules, by their `id` |
+| Needs review (still in force) | The rules in doubt, each with the reason. They apply until someone settles them |
+| Ended (not in force) | The newest ten records of `retired/`, by the day they ended: rules that are over, and earlier versions of rules that were replaced. With more than ten the section closes with `... and N older, not shown, in .project-memory/retired/.` |
+| Not shown | What the overview left out, and why (below) |
+
+A rule is shown in the words Claude is given it in (the instruction and why, then who, when, how it
+ends, its scope, its `For:` phrase, what code checks), followed by one line that says what code does
+about it:
+
+| Line | The rule |
+|---|---|
+| `Guidance: a reminder only.` | Has no form code can check. Every lesson Claude found itself is here, whatever its record says |
+| `Reminder that code checks: blocks after one attempt.` | Has a `forbids` form and does not block yet |
+| `Reminder that code checks: set back to a reminder by a person, so it does not block.` | Has a form and `blocking: off` |
+| `Blocking: a call that matches is refused.` | Blocks |
+
+With nothing kept the whole answer is `Project memory: nothing is kept yet.`
+
+**Only you start it.** The skill is marked so that Claude cannot pick it by itself, and its
+description is not part of what a session is given. A session in which you never type the command
+is exactly what it was without it.
+
+**It only reads.** The overview shows the store as it is recorded. It changes no record, runs no
+expiry check and makes no marker, and the hooks go on as if it had not run:
+
+- A rule whose day passed after the session started is still shown as in force. The next session
+  start, or `recheck`, retires it.
+- A path rule you have just seen in the overview is still handed to Claude at its first touch of
+  the folder, and a first write there is still withheld once.
+- Nothing is written in the project or in the plugin's data folder.
+
+**An intentional exception to "only by their routes".** Everywhere else a rule reaches Claude only
+when it applies, nothing of `retired/` reaches it at all, and Claude is told not to look through the
+store. The overview sets that aside on purpose, because you asked to see everything: after it,
+Claude has every shown rule in its context, the ended ones too. The skill tells it that the rules
+under "Ended" are history and are not followed.
+
+**Never a secret.** The command's script does not pass the tool hook, so nothing has cleaned the
+store for it. It checks every file itself first, with the same detector, as a dry run: nothing is
+cleaned. Each record is then checked by itself once more before anything of it is shown, wherever
+a link leads to it, because the sweep passes over links and over what editors leave behind. A
+record that holds what looks like a secret is left out whole and named by its file only:
+
+```
+## Not shown
+- 1 record holds what looks like a secret value, so it is not shown: .project-memory/rules/staging-token.yaml. Nothing was changed. The plugin's sweep cleans it at the end of this turn.
+```
+
+Nothing from inside such a record is used, not even its `id`. A file's name is printed only when
+it is a plain one (letters, digits, `.`, `-` and `_`, in every folder below the store) and does not
+itself look like a secret; otherwise the file is counted and not named (`… so it is not shown (its
+name is not shown).`). So a name cannot bring a value, a line break or a made-up heading into the
+text.
+The finished text goes through the detector once more before it is printed. When the detector
+cannot run, no record is shown, and the whole answer is `Project memory could not be checked for
+secrets, so no record is shown.` The cleaning is left to the sweep at the end of the turn, which
+runs after every turn anyway and has Claude tell you.
+
+"Not shown" also lists, by file name: a file that cannot be checked (larger than 1 MB, or not
+text); a file in `rules/` that is not applied (it is no readable record named `*.yaml`, so also a
+`deploy.yml`, or it is marked retired); a file in `retired/` that cannot be read; and a link that
+leads out of the store, be it one file or the whole `rules/` or `retired/` folder, behind which
+nothing is read. The first line then ends with how many (`… 1 ended. 2 not shown.`). What file
+managers and editors leave behind (`.DS_Store`, names ending in `~` or `.swp`) is not listed.
+
 ## Resume, clear, compact
 
 | Event | What the plugin does |
@@ -668,7 +782,7 @@ the person they could change or turn off the hook. Nothing was written. The coun
 | Where | What | Shared? |
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule that applies | Yes: commit it. It is project knowledge and follows the code through branches and merges |
-| `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session | Yes |
+| `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session; shown only in the overview you ask for | Yes |
 | The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, which turn kept a lesson of Claude's own, which rule refused a call in which turn (named by the turn's id), and which retired records you are still to be shown (`retired/`, named by the record's file, removed when shown). Two kinds of small text files per session: what your last two messages name under a rule code can check (`named/`), and the exceptions granted (`excepted/`: a path, or a turn's id and a command). Cleared after 7 days | No. Not in the project |
 
 Nothing else. The plugin makes no network call. It never writes your message anywhere, with one
@@ -676,7 +790,8 @@ narrow exception: when a kept rule has a form code can check, the paths under th
 the forbidden commands that your message names are noted, for your current message and the one
 before it, in the same data folder (`delivered/<session>/named/`), so that a call you asked for is
 not counted against the rule. Nothing else of the message is kept. It never writes a command that
-failed or its error, and never a value its check finds into a record.
+failed or its error, and never a value its check finds into a record. The overview
+(`/never-say-it-twice:rules`) writes nothing at all, in the project or in the data folder.
 
 Plugin code never writes an instruction file (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`).
 When a line there is removed or edited, Claude does it with its own Edit tool, guided by the
@@ -721,6 +836,8 @@ solution/
     remember/         SKILL.md, facts.sh (today, who is speaking, the branches, the project's
                       instruction files, the records kept) and memory.sh (starts the writer)
     recheck/          SKILL.md, check.sh and check_rules.py (the plain checks), memory.sh
+    rules/            SKILL.md (started only by you, never by Claude), show.sh and overview.py
+                      (the overview of what is kept; they only read)
 ```
 
 The split follows one idea: hooks decide *when*, plain scripts do what can be checked without a
@@ -734,6 +851,7 @@ python3 solution/scripts/recall.py paths <project> src/checkout/cart.js
 python3 solution/scripts/memory.py sweep <project> --dry-run         # would the sweep clean anything?
 python3 solution/scripts/memory.py list <project>                    # cleans the store, then lists
 sh solution/skills/remember/facts.sh <project>                       # what remember is given as it loads
+python3 solution/skills/rules/overview.py <project>                  # what would /never-say-it-twice:rules show?
 ```
 
 ## What it needs
@@ -932,7 +1050,8 @@ slower. The numbers are in [testing.md](testing.md#timings).
   compares authors only when a record is changed or replaced.
 - **A declined edit** leaves the old line and the new record side by side; Claude says so once.
 - **Where you have pre-accepted edits,** the removal of a line is not asked again; the reply names it.
-- **`retired/` grows** with every replacement, a repair by `recheck` included. It is never loaded.
+- **`retired/` grows** with every replacement, a repair by `recheck` included. It is never loaded;
+  the overview shows its newest ten.
 
 ### Never a secret
 
@@ -1012,6 +1131,41 @@ rephrasing that line is the answer.
 - A file of the store named with `@` in your message: probed only for a file that was there at
   session start, and so cleaned before Claude saw it. A file that appears during the session and is
   then named with `@` is not settled.
+
+### Looking at what is kept
+
+- **Claude gives you the text, and can change it.** The skill tells it to give the overview as
+  printed. In three test runs the reply was the script's output character for character; in three
+  runs of a skill without that wording Claude reshaped it each time (a table, other words, advice
+  of its own). The counts are in [testing.md](testing.md#results-looking-at-what-is-kept-2026-12-08).
+  To see the text without Claude, run `python3 solution/skills/rules/overview.py <project>`.
+- **Afterwards Claude has seen every rule,** the ended ones too, until the session is cleared or
+  compacted. That the ended ones are history is said by the skill's wording; nothing enforces it.
+  For plain code nothing has changed: a rule seen in the overview is not marked as handed over.
+- **As recorded, not as checked.** No expiry check runs, so a rule that became due after the
+  session started is shown as in force, and a mark that outlived its cause is shown as it stands.
+- **A record that is left out is cleaned by the end-of-turn sweep, not by the overview.** When that
+  sweep does not run (the session is killed first, or you ran the script by hand outside a
+  session), the value stays in the file until the next session start, although the line says "at
+  the end of this turn". A record the overview reached only through a link to a file the sweep
+  passes over (an editor's backup) is left out here and is not cleaned by any sweep.
+- **The last look can blank a word of a clean record.** The finished text goes through the detector
+  once more, and a sentence put together from two fields can read like a labelled value where the
+  record's own lines did not ("… the staging token Why: Vault9 holds it" came out with `(secret
+  removed)` in place of `Vault9` when tried). Nothing is said about it, and no file is changed.
+- **Rules are shown without their record names.** To change or end one, say so in words; `remember`
+  finds the record.
+- **The words are the loader's,** with its habits: after a condition that ends in a full stop it
+  adds another (`… the new pricing page.. For: …`).
+- **No arguments.** Words typed after the command are not given to the script. What Claude makes of
+  them was not tried.
+- **A very large store.** An overview of 80 long rules (30,966 characters) was not cut: Claude Code
+  kept the script's output in a file of its own, Claude read it with one Read call and gave all 80
+  rules, in 72 seconds (one run, with Read pre-allowed). Whether that Read asks you for permission
+  under default settings was not tried. There is no cap.
+- **It rests on one setting of Claude Code** (`disable-model-invocation`, probed on 2.1.339). A
+  version that does not know it would treat this as an ordinary skill that Claude may pick.
+- **Not seen in a terminal.** Every run was headless (`claude -p "/never-say-it-twice:rules"`).
 
 ### Not tried
 

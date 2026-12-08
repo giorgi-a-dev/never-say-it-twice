@@ -13,7 +13,7 @@ division of responsibility between the developer and the AI tools. What the plug
 - **[Superpowers](https://github.com/obra/superpowers)** by Jesse Vincent (Obra) gave that work its
   structure: brainstorming before building, a written design, a plan broken into small tasks,
   test-driven development, for three pieces of work subagent-driven implementation with a review
-  after every task, and `writing-skills` for the two skills (a failing scenario first, then the
+  after every task, and `writing-skills` for the skills (a failing scenario first, then the
   skill text).
 - **ChatGPT** was an independent partner for brainstorming and architectural discussion. It helped
   evaluate Claude Code's proposals, challenge assumptions, explore alternatives, refine decisions and
@@ -50,7 +50,9 @@ flowchart LR
    into a written design, and for all but job 4 into a task plan (`docs/superpowers/`). Three pieces
    (bringing the rules back, the secret check and job 5) were built by a helper agent per task with
    a review after each task. The rest were built in the main session: job 4 in one go, the routes
-   work and job 6 with one review of the whole branch at the end.
+   work and job 6 with one review of the whole branch at the end. The one extension beyond the six
+   jobs, the overview of what is kept (`/never-say-it-twice:rules`), went the same way: a short
+   design, a plan, built in the main session, one review of the branch.
 5. **Measure.** Skills and hooks were tested through headless Claude on a throwaway project, with
    only this plugin loaded and nothing of the developer's own setup. The test rig pre-allows the
    common tools, which a judge's machine does not, so each skill also has scenarios under default

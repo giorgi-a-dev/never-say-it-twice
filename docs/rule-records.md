@@ -157,7 +157,9 @@ replaced_by: package-manager
 When a rule is retired, or an earlier version filed, under a name that is already taken in
 `retired/`, the new file gets the day added to its name (`package-manager-2026-12-07.yaml`), and a
 number after it when that is taken too. Nothing in `retired/` is overwritten, and nothing in it is
-loaded into a session.
+loaded into a session. Its newest ten records are shown, with the day and the reason each ended,
+only when you ask for the overview with `/never-say-it-twice:rules` (see
+[how-the-plugin-works.md](how-the-plugin-works.md#7-looking-at-what-is-kept)).
 
 ## How a rule ends
 
