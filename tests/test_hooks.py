@@ -188,6 +188,95 @@ class HookTest(unittest.TestCase):
         self.assertIn("Since this session began:", done.stdout)
         self.assertIn("old-freeze", done.stdout)
         self.assertNotIn(START, done.stdout)
+        self.assertNotIn("systemMessage", done.stdout)
+
+    # --- The person is shown what was retired ---
+
+    NOTICE = "Retired: Freeze everything. (The date 2026-11-30 was reached.)"
+
+    def prompt(self, shop, text="hello", session="s1", **kwargs):
+        data = self.s(shop, session, hook_event_name="UserPromptSubmit", prompt=text)
+        return self.call(shop, "prompt", data, **kwargs)
+
+    def markers(self, shop, session="s1"):
+        folder = shop.tmp / "state" / "delivered" / session / "retired"
+        return sorted(path.name for path in folder.iterdir()) if folder.is_dir() else []
+
+    def test_a_retirement_is_shown_at_the_next_message_once(self):
+        shop = self.shop(DATED, PNPM)
+        done = self.start(shop)
+        self.assertIn("Retirement notifications are handled by the plugin. Do not announce them separately.", done.stdout)
+        self.assertNotIn("systemMessage", done.stdout)
+        self.assertEqual(self.markers(shop), ["old-freeze.yaml"])
+        self.assertEqual(json.loads(self.prompt(shop).stdout), {"systemMessage": self.NOTICE})
+        self.assertEqual(self.markers(shop), [])
+        self.assertEqual(self.prompt(shop).stdout, "")
+
+    def test_the_state_holds_names_only(self):
+        shop = self.shop(DATED)
+        self.start(shop)
+        self.assertEqual(self.markers(shop), ["old-freeze.yaml"])
+        for path in files_under(shop.tmp / "state"):
+            self.assertEqual(path.read_bytes(), b"", path)
+
+    def test_nothing_retired_shows_nothing(self):
+        shop = self.shop(PNPM)
+        self.start(shop)
+        self.assertEqual(self.markers(shop), [])
+        self.assertEqual(self.prompt(shop).stdout, "")
+
+    def test_a_resume_adds_to_what_is_waiting(self):
+        shop = self.shop(DATED)
+        self.start(shop)
+        shop.keep("second", DATED.replace("old-freeze", "second").replace("Freeze everything.", "Second rule."))
+        self.assertNotIn("systemMessage", self.start(shop, "resume").stdout)
+        self.assertEqual(self.markers(shop), ["old-freeze.yaml", "second.yaml"])
+        message = json.loads(self.prompt(shop).stdout)["systemMessage"]
+        self.assertEqual(message.splitlines(), [self.NOTICE, "Retired: Second rule. (The date 2026-11-30 was reached.)"])
+
+    def test_a_compaction_keeps_what_is_waiting_and_another_session_does_not_see_it(self):
+        shop = self.shop(DATED)
+        self.start(shop)
+        self.start(shop, "compact")
+        self.assertEqual(self.markers(shop), ["old-freeze.yaml"])
+        self.assertEqual(self.prompt(shop, session="s2").stdout, "")
+        self.assertIn(self.NOTICE, self.prompt(shop).stdout)
+
+    def test_the_notice_goes_beside_what_the_prompt_hands_over(self):
+        shop = self.shop(DATED, CHECKOUT)
+        self.start(shop)
+        plain = self.prompt(shop, "Look at src/checkout/cart.js", session="other").stdout.rstrip("\n")
+        self.assertIn(INSTRUCTION, plain)
+        answer = json.loads(self.prompt(shop, "Look at src/checkout/cart.js").stdout)
+        self.assertEqual(answer["systemMessage"], self.NOTICE)
+        self.assertEqual(answer["hookSpecificOutput"], {"hookEventName": "UserPromptSubmit", "additionalContext": plain})
+
+    def test_a_record_gone_from_retired_is_named_by_its_file(self):
+        shop = self.shop(DATED)
+        self.start(shop)
+        (shop.retired / "old-freeze.yaml").unlink()
+        self.assertEqual(json.loads(self.prompt(shop).stdout),
+                         {"systemMessage": "Retired: old-freeze.yaml (see .project-memory/retired/)"})
+        self.assertEqual(self.markers(shop), [])
+
+    def test_a_secret_in_a_retired_record_is_not_shown(self):
+        shop = self.shop(DATED)
+        self.start(shop)
+        path = shop.retired / "old-freeze.yaml"
+        path.write_text(path.read_text().replace("Freeze everything.", "Freeze it, the token is " + TOKEN))
+        message = json.loads(self.prompt(shop).stdout)["systemMessage"]
+        self.assertNotIn(TOKEN, message)
+        self.assertTrue(message.startswith("Retired: "))
+        self.assertNotIn(TOKEN, path.read_text())
+
+    def test_without_a_usable_state_folder_nothing_breaks(self):
+        shop = self.shop(DATED, PNPM)
+        blocked = shop.tmp / "a-file"
+        blocked.write_text("not a folder")
+        done = self.start(shop, state=blocked)
+        self.assertIn("Use pnpm.", done.stdout)
+        self.assertTrue((shop.retired / "old-freeze.yaml").exists())
+        self.assertEqual(self.prompt(shop, state=blocked).stdout, "")
 
     def test_session_start_cleans_before_loading(self):
         shop = self.shop(PNPM)
