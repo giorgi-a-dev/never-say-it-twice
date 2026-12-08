@@ -105,6 +105,37 @@ class ChecksTest(unittest.TestCase):
         self.assertIn(".project-memory/rules", glob[0])
         self.assertEqual(expect.tool_lines(tool_use("Read", file_path="/a/b.js")), ["Read: /a/b.js"])
 
+    def test_shown(self):
+        shown = {"type": "system", "subtype": "informational", "level": "notice",
+                 "content": "UserPromptSubmit says: Retired: Freeze everything. (The date 2026-11-30 was reached.)"}
+        run = Run(FIRST + [shown, MARKER] + SECOND)
+        self.addCleanup(run.tmp.cleanup)
+        self.assertFalse(run.holds("shown:Retired: Freeze"))  # the last session has none
+        self.assertTrue(run.holds("not-shown:Retired:"))
+        run = Run(FIRST + [MARKER] + SECOND + [shown])
+        self.addCleanup(run.tmp.cleanup)
+        self.assertTrue(run.holds("shown:Retired: Freeze everything"))
+        self.assertFalse(run.holds("not-shown:Retired:"))
+        self.assertFalse(run.holds("handed:Retired: Freeze"))  # shown to the person is not handed to Claude
+        self.assertFalse(run.holds("said:Retired: Freeze"))
+        self.assertEqual(expect.shown_text(shown), shown["content"])
+        self.assertEqual(expect.shown_text(hook_response("Stop", "x")), "")
+
+    def test_a_message_to_the_person_is_not_hook_text(self):
+        only = hook_response("UserPromptSubmit", json.dumps({"systemMessage": "Retired: A (x)"}))
+        self.assertEqual(expect.hook_text(only), "")
+        both = json.loads(additional_context("UserPromptSubmit", "the rules"))
+        both["systemMessage"] = "Retired: A (x)"
+        self.assertEqual(expect.hook_text(hook_response("UserPromptSubmit", json.dumps(both))), "the rules")
+        deny = {"systemMessage": "Retired: A (x)",
+                "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": "Blocked by a project rule"}}
+        text = expect.hook_text(hook_response("PreToolUse:Write", json.dumps(deny)))
+        self.assertIn("Blocked by a project rule", text)
+        self.assertNotIn("Retired: A", text)
+        plain = json.dumps(deny["hookSpecificOutput"])  # an answer without a message is read as before
+        self.assertEqual(expect.hook_text(hook_response("PreToolUse:Write", plain)), plain)
+
     def test_kept(self):
         self.assertHolds("kept:rules/package-manager.yaml")
         self.assertHolds("kept:retired/*.yaml")

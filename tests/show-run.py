@@ -2,14 +2,15 @@
 """show-run.py <out dir>: prints a short summary of one scenario run.
 
 Reads the transcript saved by run-scenario.sh and shows, in order, the tools Claude used,
-what the hooks handed to it (HOOK lines) and where a new session began, then its final
+what the hooks handed to it (HOOK lines), what they had Claude Code show the person (SHOWN
+lines) and where a new session began, then its final
 answers, the lines of secret.txt (KEPT:, ELSEWHERE: and SEEN: when there is one: where the
 made-up values ended up) and the records in .project-memory/ (RECORDS:).
 """
 import pathlib
 import sys
 
-from expect import events, hook_text, is_fresh, tool_lines
+from expect import events, hook_text, is_fresh, shown_text, tool_lines
 
 out = pathlib.Path(sys.argv[1])
 tools, finals = [], []
@@ -18,6 +19,8 @@ for event in events(out):
         tools.append("(new session)")
     elif hook_text(event):
         tools.append(f"HOOK {event.get('hook_name')}: {hook_text(event)[:200]}")
+    elif shown_text(event):
+        tools.append(f"SHOWN: {shown_text(event)[:300]}")
     elif event.get("type") == "assistant":
         for line in tool_lines(event):
             name, _, detail = line.partition(": ")

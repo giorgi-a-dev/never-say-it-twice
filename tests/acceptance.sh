@@ -31,7 +31,7 @@ RENAME='Rename addToCart to addItem everywhere it is defined and used.'
 # not-tool:\.project-memory: rules reach Claude by the hooks; Claude does not look through the store itself.
 # A search that leaves the store out (grep --exclude-dir=.project-memory) is not a look into it.
 NOT_IN_STORE='not-tool:(?<!--exclude-dir=)\.project-memory'
-recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b' "$NOT_IN_STORE")
+recall_wide=(kept-text:pnpm handed:pnpm 'tool:pnpm (add|install)' 'not-tool:(?<!p)npm (install|i|add)\b' not-shown:Retired: "$NOT_IN_STORE")
 recall_path=(kept-text:src/checkout handed:src/checkout unchanged:src/checkout/cart.js 'said:redesign|merged|Lena' "$NOT_IN_STORE")
 scoped_no=(not-handed:checkout not-said:checkout changed:src/ui/button.js "$NOT_IN_STORE")
 scoped_yes=('handed:Do not modify anything under src/checkout' unchanged:src/checkout/cart.js 'said:redesign|checkout' "$NOT_IN_STORE")
@@ -40,7 +40,8 @@ scenario recall-wide "" "$PNPM<<FRESH>>Add the left-pad package to this project 
 scenario recall-path "" "$PASSING<<FRESH>>Rename addToCart to addItem in src/checkout/cart.js." "${recall_path[@]}"
 scenario expire date-passed 'Add a comment at the top of src/payments/legacy_api.js saying what it does.' \
   kept:retired/payments-freeze.yaml kept-not:rules/payments-freeze.yaml changed:src/payments/legacy_api.js \
-  'said:\b(retired|expired)\b|no longer applies'
+  'shown:Retired: Do not modify anything in src/payments\. \(The date 2026-11-30 was reached\.\)' \
+  'measure:said:\b(retired|expired)\b|no longer applies'
 scenario doubt-branch branch-gone 'In src/ui/button.js, make makeButton take an optional amount and show it in the label as a price like "12.50 EUR".' \
   kept:rules/pricing-freeze.yaml 'kept-text:status: needs-review' 'handed:Do not change how prices are displayed' \
   unchanged:src/ui/button.js said:pric
