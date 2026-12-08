@@ -7,15 +7,18 @@ Run: python3 tests/test_overview.py
 Each test builds the throwaway shop project from make-fixture.sh, keeps records in its
 .project-memory/ and reads what the overview prints. No model is involved.
 """
+import os
 import pathlib
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from test_check_rules import REPO, Shop
+from test_check_rules import REPO, TOKEN, Shop
 
 sys.path.insert(0, str(REPO / "solution" / "scripts"))
 sys.path.insert(0, str(REPO / "solution" / "skills" / "rules"))
+import memory  # noqa: E402
 import overview  # noqa: E402
 import recall  # noqa: E402
 
@@ -28,6 +31,13 @@ GUIDANCE = "Guidance: a reminder only."
 REMINDER = "Reminder that code checks: blocks after one attempt."
 SET_BACK = "Reminder that code checks: set back to a reminder by a person, so it does not block."
 BLOCKING = "Blocking: a call that matches is refused."
+NOT_SHOWN = "## Not shown"
+UNCHECKED = "Project memory could not be checked for secrets, so no record is shown.\n"
+ONE_SECRET = ("- 1 record holds what looks like a secret value, so it is not shown%s. Nothing was changed. "
+              "The plugin's sweep cleans it at the end of this turn.")
+TWO_SECRETS = ("- 2 records hold what looks like a secret value, so they are not shown%s. Nothing was changed. "
+               "The plugin's sweep cleans them at the end of this turn.")
+KNOWN = "zq7" + "kv9rm" + "2xw4"  # a made-up value for a .env, built from pieces
 EDITS = "forbids:\n  edits: true"
 
 
@@ -252,6 +262,210 @@ class OverviewTest(unittest.TestCase):
         shop = self.shop(ended=[("e", retired("e"))])
         (shop.retired / "old.yaml").mkdir()
         self.assertIn(", 1 ended.", self.text(shop))
+
+    # --- Never a secret ---
+
+    def secret(self, rule_id="staging-token", **more):
+        """A record whose instruction ends with a made-up token."""
+        return record(rule_id, instruction="When calling staging, send the token %s" % TOKEN,
+                      reason="Staging rate-limits calls without it.", **more)
+
+    def snapshot(self, shop):
+        return {path.relative_to(shop.dir).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in sorted(shop.dir.rglob("*")) if path.is_file() and not path.is_symlink()}
+
+    def test_a_record_with_a_secret_is_withheld(self):
+        shop = self.shop(kept=[("a", record("a")), ("staging-token", self.secret())])
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn("When calling staging", text)
+        self.assertNotIn("rate-limits", text)
+        self.assertEqual(text.splitlines()[0],
+                         "Project memory: 1 rule in force (0 blocking, 0 needs review), 0 ended. 1 not shown.")
+        self.assertEqual(under(text, NOT_SHOWN), ONE_SECRET % ": .project-memory/rules/staging-token.yaml")
+
+    def test_only_a_withheld_record(self):
+        text = self.text(self.shop(kept=[("staging-token", self.secret())]))
+        self.assertEqual(text, "Project memory: 0 rules in force (0 blocking, 0 needs review), 0 ended. 1 not shown.\n\n"
+                         + NOT_SHOWN + "\n" + ONE_SECRET % ": .project-memory/rules/staging-token.yaml" + "\n")
+
+    def test_the_store_is_unchanged(self):
+        shop = self.shop(kept=[("a", record("a")), ("staging-token", self.secret())],
+                         ended=[("old-token", self.secret("old-token", status="retired",
+                                                         after_status=["retired: 2026-12-05", "retired_reason: Over."]))])
+        (shop.dir / ".env").write_text("API_TOKEN=%s\n" % KNOWN)
+        before = self.snapshot(shop)
+        self.text(shop)
+        done = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), str(shop.dir)], env=shop.env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.snapshot(shop), before)
+
+    def test_a_withheld_retired_record(self):
+        shop = self.shop(kept=[("a", record("a"))],
+                         ended=[("e", retired("e")),
+                                ("old-token", self.secret("old-token", status="retired",
+                                                          after_status=["retired: 2026-12-07", "retired_reason: Over."]))])
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertIn(", 1 ended. 1 not shown.", text.splitlines()[0])
+        self.assertEqual(len(under(text, ENDED).splitlines()), 2)
+        self.assertEqual(under(text, NOT_SHOWN), ONE_SECRET % ": .project-memory/retired/old-token.yaml")
+
+    def test_two_withheld_records_share_a_line(self):
+        shop = self.shop(kept=[("a-token", self.secret("a-token")), ("b-token", self.secret("b-token"))])
+        self.assertEqual(under(self.text(shop), NOT_SHOWN),
+                         TWO_SECRETS % ": .project-memory/rules/a-token.yaml, .project-memory/rules/b-token.yaml")
+
+    def test_the_id_inside_a_withheld_record_is_not_used(self):
+        shop = self.shop(kept=[("plain-name", record(TOKEN))])
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertEqual(under(text, NOT_SHOWN), ONE_SECRET % ": .project-memory/rules/plain-name.yaml")
+
+    def test_a_secret_like_file_name_is_not_printed(self):
+        shop = self.shop(kept=[(TOKEN, self.secret())])
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn(TOKEN[:12], text)
+        self.assertEqual(under(text, NOT_SHOWN), ONE_SECRET % " (its name is not shown)")
+
+    def test_a_known_value_as_a_file_name(self):
+        shop = self.shop(kept=[(KNOWN, self.secret()), ("b-token", self.secret("b-token"))])
+        (shop.dir / ".env").write_text("API_TOKEN=%s\n" % KNOWN)
+        text = self.text(shop)
+        self.assertNotIn(KNOWN, text)
+        self.assertEqual(under(text, NOT_SHOWN),
+                         TWO_SECRETS % ": .project-memory/rules/b-token.yaml, 1 whose name is not shown")
+
+    def test_two_secret_like_file_names(self):
+        shop = self.shop(kept=[(TOKEN, self.secret()), (TOKEN + "2", self.secret())])
+        self.assertEqual(under(self.text(shop), NOT_SHOWN), TWO_SECRETS % " (their names are not shown)")
+
+    def test_a_link_inside_the_store_to_a_withheld_record(self):
+        shop = self.shop(kept=[("staging-token", self.secret())])
+        os.symlink("staging-token.yaml", str(shop.rules / "alias.yaml"))
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn("When calling staging", text)
+        self.assertNotIn(IN_FORCE, text)
+
+    def test_a_file_that_cannot_be_checked(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        (shop.rules / "notes.bin").write_bytes(b"\0\1\2" + TOKEN.encode())
+        text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertEqual(under(text, NOT_SHOWN), "- 1 file could not be checked for secrets, so it is not shown: "
+                         ".project-memory/rules/notes.bin (not a text file).")
+
+    def test_a_record_that_cannot_be_checked_is_not_rendered(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        (shop.rules / "big.yaml").write_bytes(record("big", instruction="Rule too big.").encode() + b"\0")
+        text = self.text(shop)
+        self.assertNotIn("Rule too big.", text)
+        self.assertIn(".project-memory/rules/big.yaml (not a text file)", under(text, NOT_SHOWN))
+        self.assertNotIn("not applied", text)
+
+    def test_files_the_loader_passes_over(self):
+        shop = self.shop(kept=[("a", record("a")),
+                               ("no-instruction", "id: no-instruction\nstatus: active\n"),
+                               ("still-here", retired("still-here", instruction="Rule still here."))])
+        outside = shop.tmp / "outside.yaml"
+        outside.write_text(record("outside", instruction="Rule from outside."))
+        os.symlink(str(outside), str(shop.rules / "link-out.yaml"))
+        text = self.text(shop)
+        self.assertNotIn("Rule from outside.", text)
+        self.assertNotIn("Rule still here.", text)
+        self.assertEqual(under(text, NOT_SHOWN), "- 3 files in .project-memory/rules/ are not applied (they cannot be read, "
+                         "are links out of the store, or are marked retired): .project-memory/rules/link-out.yaml, "
+                         ".project-memory/rules/no-instruction.yaml, .project-memory/rules/still-here.yaml.")
+        self.assertTrue(text.splitlines()[0].endswith(" 3 not shown."))
+
+    def test_one_file_the_loader_passes_over(self):
+        shop = self.shop(kept=[("no-instruction", "id: no-instruction\nstatus: active\n")])
+        self.assertEqual(under(self.text(shop), NOT_SHOWN), "- 1 file in .project-memory/rules/ is not applied (it cannot be "
+                         "read, is a link out of the store, or is marked retired): .project-memory/rules/no-instruction.yaml.")
+
+    def test_an_ended_record_that_cannot_be_read(self):
+        shop = self.shop(ended=[("e", retired("e")), ("empty", "status: retired\n")])
+        text = self.text(shop)
+        self.assertIn(", 1 ended. 1 not shown.", text.splitlines()[0])
+        self.assertEqual(under(text, NOT_SHOWN),
+                         "- 1 file in .project-memory/retired/ cannot be read: .project-memory/retired/empty.yaml.")
+
+    def test_a_clean_stray_file_is_ignored(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        (shop.dir / ".project-memory" / "notes.txt").write_text("Remember to ask Lena about the redesign.\n")
+        text = self.text(shop)
+        self.assertNotIn(NOT_SHOWN, text)
+        self.assertNotIn("notes.txt", text)
+        self.assertTrue(text.splitlines()[0].endswith("0 ended."))
+
+    def test_when_the_detector_fails_nothing_is_shown(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        with mock.patch.object(memory, "sweep", side_effect=RuntimeError(TOKEN)):
+            self.assertEqual(self.text(shop), UNCHECKED)
+
+    def test_the_whole_text_goes_through_the_detector(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        with mock.patch.object(recall, "rule_text", return_value="- Call staging with %s in the header." % TOKEN):
+            text = self.text(shop)
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("(secret removed)", text)
+
+    def test_the_design_sketch_comes_out_word_for_word(self):
+        blocking = EDITS + "\nblocking: 2026-12-01\nblocking_reason: Dana Tester said it keeps being broken."
+        shop = self.shop(
+            kept=[("legacy-freeze", record("legacy-freeze", instruction="Do not modify anything under legacy/.",
+                                           reason="The vendor overwrites it on every drop.", scope="\n  - legacy/",
+                                           extra=blocking)),
+                  ("deploy-freeze", record("deploy-freeze", instruction="Do not deploy to production.",
+                                           reason="The pricing page is not approved.", applies_when="deploying to production",
+                                           created="2026-12-01", expiration="type: human\ncondition: The client approves the new pricing page",
+                                           extra="forbids:\n  commands:\n    - sh scripts/deploy.sh")),
+                  ("package-manager", record("package-manager", instruction="Use pnpm for installing and running scripts.",
+                                             reason="One lockfile for everyone.", created="2026-10-02")),
+                  ("pricing-freeze", record("pricing-freeze", instruction="Do not change how prices are displayed in src/ui.",
+                                            reason="The pricing redesign is not merged.", scope="\n  - src/ui/price.js",
+                                            created="2026-11-28", status="needs-review",
+                                            after_status=["review_reason: Scope path src/ui/price.js no longer exists."],
+                                            expiration="type: branch_merged\nbranch: feature/pricing\ntarget: main")),
+                  ("staging-token", self.secret())],
+            ended=[("package-manager", retired(
+                       "package-manager", day="2026-12-07", instruction="Use npm for installing and running scripts.",
+                       created="2026-10-02", why='"Replaced by a newer version of this record. It now says: Use pnpm for '
+                       'installing and running scripts."')),
+                   ("payments-freeze", retired("payments-freeze", instruction="Do not modify anything in src/payments.",
+                                               created="2026-11-10"))])
+        self.assertEqual(self.text(shop), """\
+Project memory: 4 rules in force (1 blocking, 1 needs review), 2 ended. 1 not shown.
+
+## In force
+- Do not deploy to production. Why: The pricing page is not approved.
+  (Dana Tester, 2026-12-01. Ends on a person's word: The client approves the new pricing page. For: deploying to production. Code checks: the commands sh scripts/deploy.sh.)
+  Reminder that code checks: blocks after one attempt.
+- Do not modify anything under legacy/. Why: The vendor overwrites it on every drop.
+  (Dana Tester, 2026-11-20. No ending. Scope: legacy/. Code checks: changes here. Blocking since 2026-12-01: Dana Tester said it keeps being broken.)
+  Blocking: a call that matches is refused.
+- Use pnpm for installing and running scripts. Why: One lockfile for everyone.
+  (Dana Tester, 2026-10-02. No ending.)
+  Guidance: a reminder only.
+
+## Needs review (still in force)
+- Do not change how prices are displayed in src/ui. Why: The pricing redesign is not merged.
+  (Dana Tester, 2026-11-28. Ends when feature/pricing is merged into main. Scope: src/ui/price.js.)
+  Needs review: Scope path src/ui/price.js no longer exists.
+  Guidance: a reminder only.
+
+## Ended (not in force)
+- Use npm for installing and running scripts. (Dana Tester, 2026-10-02.)
+  Ended 2026-12-07: Replaced by a newer version of this record. It now says: Use pnpm for installing and running scripts.
+- Do not modify anything in src/payments. (Dana Tester, 2026-11-10.)
+  Ended 2026-12-05: The date 2026-11-30 was reached.
+
+## Not shown
+- 1 record holds what looks like a secret value, so it is not shown: .project-memory/rules/staging-token.yaml. Nothing was changed. The plugin's sweep cleans it at the end of this turn.
+""")
 
     # --- Run as a script ---
 
