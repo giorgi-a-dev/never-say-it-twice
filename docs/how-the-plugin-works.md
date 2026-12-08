@@ -1134,6 +1134,11 @@ rephrasing that line is the answer.
 
 ### Looking at what is kept
 
+- **It shows what the detector passes.** The overview leaves out a record in which the detector
+  finds something. A value the detector does not find (see [Never a secret](#never-a-secret) under
+  these limits) is shown like any other text of the record, here as in what Claude is given when
+  the rule is handed over. Seen on 2026-12-08: a made-up password written into a blocking reason
+  as "the password here - …" was kept by the writer and shown in the overview.
 - **Claude gives you the text, and can change it.** The skill tells it to give the overview as
   printed. In three test runs the reply was the script's output character for character; in three
   runs of a skill without that wording Claude reshaped it each time (a table, other words, advice
