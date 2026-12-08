@@ -9,6 +9,7 @@ Each test builds the throwaway shop project from make-fixture.sh, keeps records 
 """
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import unittest
@@ -23,6 +24,8 @@ import overview  # noqa: E402
 import recall  # noqa: E402
 
 SCRIPT = REPO / "solution" / "skills" / "rules" / "overview.py"
+LAUNCHER = REPO / "solution" / "skills" / "rules" / "show.sh"
+SH = shutil.which("sh")  # by its full path, so a test can give the launcher a PATH without python3
 NOTHING = "Project memory: nothing is kept yet.\n"
 IN_FORCE = "## In force"
 NEEDS_REVIEW = "## Needs review (still in force)"
@@ -498,6 +501,53 @@ Project memory: 4 rules in force (1 blocking, 1 needs review), 2 ended. 1 not sh
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertEqual(len(done.stdout.splitlines()), 1)
         self.assertTrue(done.stdout.startswith("Project memory could not be shown"), done.stdout)
+
+    # --- The launcher ---
+
+    def launch(self, *arguments, cwd=None, env=None):
+        return subprocess.run([SH, str(LAUNCHER)] + [str(one) for one in arguments], cwd=str(cwd) if cwd else None,
+                              env=env, capture_output=True, text=True)
+
+    def test_the_launcher_prints_the_overview(self):
+        shop = self.shop(kept=[("a", record("a"))], ended=[("e", retired("e"))])
+        done = self.launch(shop.dir, env=shop.env)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(done.stdout, self.text(shop))
+
+    def test_the_launcher_started_from_another_folder_by_a_relative_path(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        done = subprocess.run([SH, os.path.relpath(str(LAUNCHER), str(shop.tmp)), str(shop.dir)], cwd=str(shop.tmp),
+                              env=shop.env, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, self.text(shop)))
+
+    def test_the_launcher_with_a_space_in_the_folder(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        spaced = shop.tmp / "my shop"
+        shop.dir.rename(spaced)
+        done = self.launch(spaced, env=shop.env)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(done.stdout, overview.overview(spaced))
+        self.assertIn("- Rule a.", done.stdout)
+
+    def test_the_launcher_without_python(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        empty = shop.tmp / "bin"
+        empty.mkdir()
+        (empty / "sh").symlink_to(os.path.realpath(SH))
+        done = self.launch(shop.dir, env={"PATH": str(empty)})
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, "The overview could not be shown: Python 3 (python3) was not found on this machine.\n"))
+
+    def test_the_launcher_with_a_python_that_fails(self):
+        shop = self.shop(kept=[("a", record("a"))])
+        tools = shop.tmp / "bin"
+        tools.mkdir()
+        (tools / "sh").symlink_to(os.path.realpath(SH))
+        (tools / "python3").write_text("#!/bin/sh\nexit 3\n")
+        (tools / "python3").chmod(0o755)
+        done = self.launch(shop.dir, env={"PATH": str(tools)})
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, "The overview could not be shown: the error is above.\n"))
 
 
 if __name__ == "__main__":
