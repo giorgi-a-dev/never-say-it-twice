@@ -180,9 +180,16 @@ Built as designed, by the plan `docs/superpowers/plans/2026-12-08-show-retiremen
 - **A hold or a refusal by another rule carries the message too.** One call can retire one rule
   and be refused or held because of another; the person is shown the retirement on that answer.
 - **A retired record without a `retired_reason` line** is shown with "no reason written".
-- **No fallback when the state folder cannot be written** (decided while building): the marker
-  is not made and nothing is shown. Showing it from the session-start hook instead would be the
-  second path the person decided against. It is a limit in `docs/how-the-plugin-works.md`.
+- **When the state folder cannot be written, Claude is asked again** (decided while building,
+  changed after the review of the branch). No marker can be made, so the hooks cannot show a
+  retirement from session start. Showing it from the session-start hook instead would be the
+  second path the person decided against. At first Claude was still told not to announce it, and
+  nobody told the person; now the session-start text carries the earlier request to Claude
+  ("Begin your first reply with …") in that one case. It is a limit in
+  `docs/how-the-plugin-works.md`.
+- **Left as limits after the review:** a record file with an unusual name is shown by a changed
+  name and without its instruction; a helper agent's retirement in another copy of the project
+  is looked up in the wrong store. Both are in `docs/how-the-plugin-works.md`.
 - **The rig:** `shown:` and `not-shown:` in `tests/expect.py`; a hook's `systemMessage` no longer
   counts as handed to Claude; `tests/show-run.py` prints it as a `SHOWN:` line.
 
@@ -193,7 +200,7 @@ Built as designed, by the plan `docs/superpowers/plans/2026-12-08-show-retiremen
 - By hand, in a terminal, with the real plugin: the line stood under the first message of a new
   session, and under the next message of a resumed session after a second rule had ended. It was
   not shown a second time.
-- 541 tests without a model pass.
+- 543 tests without a model pass.
 
 Against the issue's "Done when": the notice reaches the person in 5 of 5 without Claude's reply;
 Claude did not repeat it (measured, not prevented); a run with nothing retired shows no message;

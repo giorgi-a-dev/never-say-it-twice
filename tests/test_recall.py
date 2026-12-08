@@ -303,6 +303,19 @@ class RecallTest(unittest.TestCase):
             self.assertNotIn(recall.ANNOUNCED, only_marked)
             self.assertNotIn("Retired", only_marked)
 
+    def test_claude_is_asked_to_tell_when_the_plugin_cannot_show_it(self):
+        retired = Outcome("retired", "payments-freeze", "Do not touch payments.", "The date 2026-11-30 was reached.", [])
+        tell = "Begin your %s reply with one line per retired rule"
+        start = recall.changes_text([retired], shown=False)
+        self.assertIn(tell % "first", start)
+        self.assertIn('"Retired: <instruction> (<why it ended>)."', start)
+        self.assertNotIn(recall.ANNOUNCED, start)
+        resumed = recall.changes_text([retired], resumed=True, shown=False)
+        self.assertIn(tell % "next", resumed)
+        self.assertNotIn(recall.ANNOUNCED, resumed)
+        flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
+        self.assertNotIn("Begin your", recall.changes_text([flagged], shown=False))
+
     def test_the_notice_lines(self):
         self.assertEqual(recall.retired_line("Do not touch payments.", "The date 2026-11-30 was reached."),
                          "Retired: Do not touch payments. (The date 2026-11-30 was reached.)")

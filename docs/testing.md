@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (541) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (543) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |

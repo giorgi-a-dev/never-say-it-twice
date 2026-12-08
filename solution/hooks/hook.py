@@ -12,7 +12,8 @@ hook output:
                    through guard.clean before it is printed. On a new start, a clear or a
                    compact it forgets what was handed over, so each rule is handed over again.
                    For each rule the check retired it leaves a marker (note_retired): the person
-                   is shown the retirement at their next message, not by Claude.
+                   is shown the retirement at their next message, not by Claude. Only when no
+                   marker can be made is Claude asked to tell them.
   - prompt         hands over the path rules for the paths the person's message names; when
                    the message names .project-memory, it cleans the store first. When a rule has
                    a form code can check, it notes which paths under that rule's scope and which
@@ -479,15 +480,19 @@ RETIRED = "retired"  # in a session's state folder: the retirements the person i
 def note_retired(state, session, names):
     """Notes that the person is still to be shown these retirements: one empty file each in the
     session's state folder, named for the record's file in retired/. A name only, never the rule's
-    text. A second note before the person's next message adds to the first. A marker that cannot
-    be made is passed over: that retirement is then not shown."""
+    text. A second note before the person's next message adds to the first. Gives whether every
+    marker was made: a retirement whose marker could not be made is not shown by the hooks."""
+    noted = True
     for name in names:
         try:
             path = session_file(state, session, RETIRED, safe(name))
-            if path is not None:
+            if path is None:
+                noted = False
+            else:
                 path.touch()
         except OSError:
-            pass
+            noted = False
+    return noted
 
 
 def notice_for(names, root, cwd, recall):
@@ -1388,14 +1393,14 @@ def answer(event, data):
         except Exception:  # without the check, the rules are still loaded
             outcomes = []
         try:  # the person is shown what was retired at their next message (see the prompt event)
-            note_retired(state, session, [pathlib.PurePosixPath(one.place).name for one in outcomes
-                                          if one.group == "retired" and one.place])
+            shown = note_retired(state, session, [pathlib.PurePosixPath(one.place).name for one in outcomes
+                                                  if one.group == "retired" and one.place])
         except Exception:
-            pass
+            shown = False  # not noted, so not shown by the hooks: Claude is asked to tell the person
         if resumed:
-            text = recall.changes_text(outcomes, resumed=True, cleaned=cleaned)
+            text = recall.changes_text(outcomes, resumed=True, cleaned=cleaned, shown=shown)
         else:
-            text = recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned), held=held)
+            text = recall.start_text(root, recall.changes_text(outcomes, cleaned=cleaned, shown=shown), held=held)
         return guard.clean(text, known=known)[0]  # a last net: nothing the guard would find reaches Claude
 
     if event == "prompt":

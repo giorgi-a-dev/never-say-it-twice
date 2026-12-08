@@ -51,6 +51,9 @@ TASKS = "Available task-specific rules (read the record before you start a task 
 
 # After the retired rules in what Claude is told: the hooks show each retirement to the person themselves.
 ANNOUNCED = "Retirement notifications are handled by the plugin. Do not announce them separately."
+# In its place when the hooks cannot show it (no marker could be made): Claude is asked, % first or next.
+TELL_RETIRED = ("The person has not been told yet, and the record was moved in their folder. Begin your %s reply "
+                "with one line per retired rule, whatever they asked: \"Retired: <instruction> (<why it ended>).\"")
 
 CLEANED_TELL = "Tell the person which records were cleaned, and that a value already committed stays in git history."
 
@@ -175,14 +178,15 @@ def rule_text(rule, reasons=True, instruction_only=False):
     return "\n".join(lines)
 
 
-def changes_text(outcomes, resumed=False, cleaned=()):
+def changes_text(outcomes, resumed=False, cleaned=(), shown=True):
     """What the sweep cleaned and the check changed, as text for Claude. "" when nothing was
     cleaned and the check retired, flagged and skipped nothing.
 
     cleaned is what memory.sweep returned: one line for each file cleaned or not checked, ahead of
     the check's changes, and when a value was removed a last line asks Claude to tell the person.
     When rules were not checked in time, a line counts them. When a rule was retired, a line
-    says that the plugin tells the person (ANNOUNCED): the hooks show it, see notice_text.
+    says that the plugin tells the person (ANNOUNCED): the hooks show it, see notice_text. With
+    shown=False, when the hooks cannot, that line asks Claude to tell the person instead.
     Never longer than CAP: first the instructions of retired rules are left out, then only as
     many changes as fit are listed, with a line saying where the others are; the cleaned files
     come first, so they are the last to be left out."""
@@ -207,7 +211,7 @@ def changes_text(outcomes, resumed=False, cleaned=()):
         tell.append("- %d %s not checked this time, for lack of time; %s still apply as recorded." % (
             unchecked, "rule was" if unchecked == 1 else "rules were", "it" if unchecked == 1 else "they"))
     if any(outcome.group == "retired" for outcome in outcomes):
-        tell.append(ANNOUNCED)
+        tell.append(ANNOUNCED if shown else TELL_RETIRED % ("next" if resumed else "first"))
     if any(one.lines for one in cleaned):
         tell.append(CLEANED_TELL)
     for instructions in (True, False):

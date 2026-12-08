@@ -391,8 +391,9 @@ line is Claude Code's):
 
 It is shown once. The line is built from the record in `retired/`, which is checked for secrets
 first, as a rule handed to Claude is; a record that cannot be read or checked is named by its file
-only (`Retired: <file> (see .project-memory/retired/)`). Claude is told which rule ended, so it
-knows the rule is gone, and is asked not to announce it as well.
+only (`Retired: <file> (see .project-memory/retired/)`). Very many at once are shortened like the
+other texts: as many lines as fit, then `... and N more in .project-memory/retired/.` Claude is
+told which rule ended, so it knows the rule is gone, and is asked not to announce it as well.
 
 Why at your next message and not at once: Claude Code shows a session-start hook's message only on
 a new session and after a compaction. On a resume it shows nothing, and after `/clear` nothing
@@ -774,8 +775,19 @@ slower. The numbers are in [testing.md](testing.md#timings).
   stream is what the test rig proves; that a terminal draws it was seen by hand, once per case, on
   one version of Claude Code (2.1.339).
 - **A retirement at a helper agent's tool call** is shown at your next message, not at once.
-- **Without a state folder there is no notice.** The markers live in the plugin's data folder. If
-  that folder cannot be written, nothing is noted and nothing is shown.
+- **Without a state folder it is Claude's to tell again.** The markers live in the plugin's data
+  folder. If that folder cannot be written, the hooks cannot show a retirement made at session
+  start, and Claude is asked to open its reply with the line instead, as it was before the hooks
+  showed it (it did so in 2 of 3 runs then). A retirement at a tool call of the main session needs
+  no marker and is shown either way; one at a helper agent's tool call is then told to nobody.
+- **A record file with an unusual name is named, not quoted.** A marker's name keeps only letters,
+  digits, `.`, `-` and `_`. A record filed by hand as `old freeze (v2).yaml` is shown as
+  `Retired: old_freeze__v2_.yaml (see .project-memory/retired/)`, without its instruction. The
+  writer only makes plain names, so this takes a hand-named file.
+- **A helper agent working in another copy of the project.** A marker holds a file name, not which
+  store it is in. When a helper agent retires a rule in a copy that has its own `.project-memory/`
+  (a git worktree), your next message looks for that file in the store of your own folder: it is
+  named by its file only, or, if a retired record of the same name is there, that one is quoted.
 - **Claude may still mention a retirement in its own words.** It is asked not to announce it. In
   five test runs it did not; nothing stops it.
 - **Claude is asked, not stopped, to stay out of `.project-memory/`.** The start text tells Claude not

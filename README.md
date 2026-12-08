@@ -65,8 +65,9 @@ Learned: Run the tests with SHOP_ENV=test set (scripts/test.sh refuses to run wi
 Retired: Do not modify anything in src/payments (the date 2026-11-30 was reached).
 ```
 
-When plain code retires a rule by itself (its date passed, its branch was merged), the plugin
-shows you the line itself, under your next message, whatever Claude replies:
+When a hook retires a rule by itself (its date passed, its branch was merged), the plugin shows
+you the line itself, whatever Claude replies: under your next message, or under the tool call
+when a blocking rule turns out to have ended there:
 
 ```
 ❯ What does src/ui/button.js export?

@@ -277,6 +277,17 @@ class HookTest(unittest.TestCase):
         self.assertIn("Use pnpm.", done.stdout)
         self.assertTrue((shop.retired / "old-freeze.yaml").exists())
         self.assertEqual(self.prompt(shop, state=blocked).stdout, "")
+        # The plugin cannot show it, so Claude is asked to tell the person, as before the hooks did.
+        self.assertIn("Begin your first reply with one line per retired rule", done.stdout)
+        self.assertNotIn("handled by the plugin", done.stdout)
+
+    def test_a_resume_without_a_usable_state_folder_asks_claude_too(self):
+        shop = self.shop(DATED)
+        blocked = shop.tmp / "a-file"
+        blocked.write_text("not a folder")
+        done = self.start(shop, "resume", state=blocked)
+        self.assertIn("Begin your next reply with one line per retired rule", done.stdout)
+        self.assertNotIn("handled by the plugin", done.stdout)
 
     def test_session_start_cleans_before_loading(self):
         shop = self.shop(PNPM)
