@@ -20,7 +20,9 @@ hook output:
                    When retirements are waiting (pending_notice), it shows them to the person as
                    the answer's systemMessage, once, and what it hands over goes beside that.
   - tool           acts on what gate.py says the call does to project memory (see below), then
-                   hands over the path rules for the place the call is aimed at.
+                   hands over the path rules for the place the call is aimed at. A rule it retires
+                   instead of refusing is shown to the person at once, as the answer's
+                   systemMessage; from a helper agent's call a marker is left for the next message.
   - helper-start   sweeps the store, then gives a helper agent the start text.
   - stop           at the end of each turn, sweeps the store; when it cleaned a file, asks Claude
                    to go on once and tell the person (not when Claude already goes on because of
@@ -682,17 +684,18 @@ def went_against(rule, match, root, recall, cwd):
 
 
 def ended(rule, root):
-    """Why the rule is over, when the plain check can tell (its day was reached, its branch merged):
-    the rule is then retired as at session start. "" when it is not over or cannot be told."""
+    """(why the rule is over, where its record went), when the plain check can tell (its day was
+    reached, its branch merged): the rule is then retired as at session start. ("", "") when it is
+    not over or cannot be told."""
     if rule.expiration.get("type") not in ("date", "branch_merged"):
-        return ""
+        return "", ""
     from check_rules import Git, check_rule
     root = pathlib.Path(root)
     path, git, today = root / rule.file, Git(root), datetime.date.today()
     if check_rule(path, root, git, today, True).group != "retired":
-        return ""
+        return "", ""
     done = check_rule(path, root, git, today, False)
-    return done.why if done.group == "retired" else ""
+    return (done.why, done.place) if done.group == "retired" else ("", "")
 
 
 def rule_lines(rules, recall, cwd):
@@ -705,7 +708,8 @@ def rule_lines(rules, recall, cwd):
 
 def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     """What the kept rules make of a call that does not concern project memory: (the refusal to
-    print, or "", and lines to add to what Claude is given).
+    print, or "", lines to add to what Claude is given, and the file names in retired/ of the rules
+    it retired, for the person to be shown).
 
     1. A rule that blocks (a form, and a blocking line that is not off) refuses the call its form
        matches, unless the plain check finds that the rule has ended: then it is retired and the call
@@ -720,15 +724,15 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
        this is the one witnessed attempt. The call goes on, the rule is made blocking, and Claude
        is told with the result."""
     if name not in WRITE_TOOLS and name != "Bash":  # a read or a search changes nothing and runs nothing
-        return "", ""
+        return "", "", []
     rules = recall.load(root)[0]
     if not any(rule.has_form or rule.scope for rule in rules):
-        return "", ""
+        return "", "", []
     writes, command, swept = targets(name, given_input, cwd, root, recall)
     if not writes and not command:
-        return "", ""
+        return "", "", []
     turn = text_of(data, "prompt_id")
-    told, refusing, matched = [], [], []
+    told, refusing, matched, gone = [], [], [], []
     for rule in list(rules):
         match = matches(rule, writes, command, root, cwd, recall, swept) if rule.has_form else None
         if match is None or covers(excepted(state, session, rule, turn), match):
@@ -736,12 +740,16 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
         if not rule.blocks:
             matched.append((rule, match))
             continue
-        why = ended(rule, root)
+        why, place = ended(rule, root)
         if why:
-            told.append("Retired: %s (%s)" % (rule.instruction, why))
+            told.append(recall.retired_line(rule.instruction, why))
+            if place:
+                gone.append(pathlib.PurePosixPath(place).name)
             rules = [one for one in rules if one is not rule]  # over: nothing is held for it below
         else:
             refusing.append((rule, match))
+    if told:  # the caller shows the person; Claude is only told that the rule is gone
+        told.append(recall.ANNOUNCED)
     if refusing:
         for rule, _ in refusing:
             mark_given(state, session, agent, rule)
@@ -751,7 +759,7 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
         naming = first[1] if first[0] == "path" else "the command %s" % first[1]
         text = BLOCKED % (rule_lines([rule for rule, _ in refusing], recall, cwd),
                           "; ".join(what(match) for _, match in refusing), naming)
-        return decision("deny", text), ""
+        return decision("deny", text), "", gone
 
     applying = [rule for rule, _ in matched]
     applying += [rule for rule in rules if rule not in applying and rule.scope and any(
@@ -759,11 +767,11 @@ def enforced(name, given_input, data, cwd, root, recall, state, session, agent):
     late = [rule for rule in applying if not given(state, session, agent, rule)]
     late = [rule for rule in late if mark_given(state, session, agent, rule)]  # no marker, no hold: it would come back
     if late:
-        return decision("deny", "\n".join([HELD % rule_lines(late, recall, cwd)] + told)), ""
+        return decision("deny", "\n".join([HELD % rule_lines(late, recall, cwd)] + told)), "", gone
     for rule, match in matched:
         if rule.blocking == "" and not covers(named(state, session, rule), match):
             told.append(went_against(rule, match, root, recall, cwd))
-    return "", "\n".join(told)
+    return "", "\n".join(told), gone
 
 
 # --- Project memory and the instruction files ---------------------------------------------------
@@ -1420,7 +1428,7 @@ def answer(event, data):
         import gate  # only here: a broken gate.py must not stop the other events
         verdict = gate.judge(name, given, cwd, os.environ.get("CLAUDE_PLUGIN_ROOT") or str(here))
         JUDGED.append(verdict)
-        swept = ""
+        swept = message = ""
         if verdict.kind:
             try:
                 decided, swept = guarded(verdict, name, given, data, cwd, root)
@@ -1438,11 +1446,19 @@ def answer(event, data):
             pass
         if verdict.kind not in ("writer", "direct"):  # also a command that reads or commits the store beside its work
             try:  # whatever goes wrong in the rule test, the call goes on as it would without it
-                ruled, said = enforced(name, given, data, cwd, root, recall, state, session, agent)
+                ruled, said, gone = enforced(name, given, data, cwd, root, recall, state, session, agent)
             except Exception:
-                ruled, said = "", ""
+                ruled, said, gone = "", "", []
+            if gone:  # a rule was retired at this call: the person is shown it, whatever the call's answer
+                try:
+                    if agent == "main":
+                        message = notice_for(gone, root, cwd, recall)
+                    else:  # a helper agent's hook does not reach the person: at their next message
+                        note_retired(state, session, gone)
+                except Exception:
+                    pass
             if ruled:
-                return ruled
+                return with_message(ruled, message)
             swept = "\n\n".join(part for part in (said, swept) if part)
         if name == "Bash":
             command = given.get("command") if isinstance(given.get("command"), str) else ""
@@ -1452,7 +1468,7 @@ def answer(event, data):
             rules = recall.rules_for_paths(root, paths) if paths else []
         text = handed_text(not_yet_handed(rules, state, session, agent), recall, recall.HEADING_PATHS, cwd)
         text = "\n\n".join(part for part in (text, swept) if part)
-        return context("PreToolUse", text) if text else ""
+        return with_message(context("PreToolUse", text) if text else "", message)
 
     if event == "helper-start":  # the main session is told what was cleaned, at its next stop or start
         try:

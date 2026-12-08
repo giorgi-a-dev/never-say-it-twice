@@ -153,14 +153,53 @@ class BlockTest(RulesTest):
         self.refused(shop, writes(shop))
         self.refused(shop, writes(shop, "src/gone/new.js"))
 
-    def test_a_rule_that_ended_is_retired_instead(self):
+    ENDED = "Retired: %s (The date 2026-11-30 was reached.)" % INSTRUCTION
+    ANNOUNCED = "Retirement notifications are handled by the plugin. Do not announce them separately."
+
+    def ended_shop(self, *more):
         dated = rule("checkout-freeze", scope="\n  - src/checkout/", instruction=INSTRUCTION,
                      expiration="type: date\ndate: 2026-11-30") + EDITS + SAID
-        shop = self.shop(dated)
+        return self.shop(dated, *more)
+
+    def said_hello(self, shop):
+        return self.call(shop, "prompt", self.s(shop, hook_event_name="UserPromptSubmit", prompt="hello"))
+
+    def test_a_rule_that_ended_is_retired_instead_and_the_person_is_shown(self):
+        shop = self.ended_shop()
         done = self.not_refused(shop, writes(shop))
-        self.assertIn("Retired: %s (The date 2026-11-30 was reached.)" % INSTRUCTION, handed(done))
+        self.assertEqual(handed(done), self.ENDED + "\n" + self.ANNOUNCED)
+        self.assertEqual(json.loads(done.stdout)["systemMessage"], self.ENDED)
         self.assertFalse((shop.rules / "checkout-freeze.yaml").exists())
         self.assertTrue((shop.retired / "checkout-freeze.yaml").is_file())
+        self.assertFalse((shop.tmp / "state" / "delivered" / "s1" / "retired").exists())
+        self.assertEqual(self.said_hello(shop).stdout, "")  # shown at the call, so not again
+
+    def test_a_helpers_retirement_waits_for_the_next_message(self):
+        shop = self.ended_shop()
+        done = self.not_refused(shop, writes(shop, agent_id="a1", agent_type="general-purpose"))
+        self.assertIn(self.ENDED, handed(done))
+        self.assertNotIn("systemMessage", json.loads(done.stdout))
+        self.assertTrue((shop.tmp / "state" / "delivered" / "s1" / "retired" / "checkout-freeze.yaml").is_file())
+        self.assertEqual(json.loads(self.said_hello(shop).stdout), {"systemMessage": self.ENDED})
+
+    def test_a_refusal_by_another_rule_still_shows_the_retirement(self):
+        shop = self.ended_shop(BLOCKED.replace("id: checkout-freeze", "id: also-frozen"))
+        done = self.tool(shop, writes(shop))
+        kind, reason = decided(done)
+        self.assertEqual(kind, "deny")
+        self.assertIn(REFUSED, reason)
+        self.assertEqual(json.loads(done.stdout)["systemMessage"], self.ENDED)
+        self.assertTrue((shop.retired / "checkout-freeze.yaml").is_file())
+        self.assertTrue((shop.rules / "also-frozen.yaml").is_file())
+
+    def test_a_hold_for_another_rule_still_shows_the_retirement(self):
+        shop = self.ended_shop(CHECKOUT.replace("id: checkout-freeze", "id: also-here"))
+        done = self.tool(shop, writes(shop))
+        kind, reason = decided(done)
+        self.assertEqual(kind, "deny")
+        self.assertIn(HELD, reason)
+        self.assertIn(self.ENDED + "\n" + self.ANNOUNCED, reason)
+        self.assertEqual(json.loads(done.stdout)["systemMessage"], self.ENDED)
 
     def test_a_helper_agent_is_refused_too(self):
         shop = self.shop(BLOCKED)
