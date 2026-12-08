@@ -287,21 +287,51 @@ class RecallTest(unittest.TestCase):
             self.assertIn("1 rule was not checked", text)
             self.assertIn("Retired d", text)
 
-    def test_the_person_is_told_exactly_when_a_rule_was_retired(self):
+    def test_claude_is_not_asked_to_announce_a_retirement(self):
         retired = Outcome("retired", "payments-freeze", "Do not touch payments.", "The date 2026-11-30 was reached.", [])
         flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
-        tell = "Begin your %s reply with one line per retired rule"
-        start = recall.changes_text([retired, flagged])
-        self.assertIn(tell % "first", start)
-        self.assertIn('"Retired: <instruction> (<why it ended>)."', start)
-        resumed = recall.changes_text([retired], resumed=True)
-        self.assertIn(tell % "next", resumed)
-        self.assertNotIn(tell % "first", resumed)
+        self.assertEqual(recall.ANNOUNCED,
+                         "Retirement notifications are handled by the plugin. Do not announce them separately.")
         for resumed in (False, True):
+            text = recall.changes_text([retired, flagged], resumed=resumed)
+            self.assertIn("Retired payments-freeze (Do not touch payments.): The date 2026-11-30 was reached.", text)
+            self.assertEqual(text.count(recall.ANNOUNCED), 1)
+            self.assertNotIn("Begin your", text)
+            self.assertNotIn("has not been told", text)
             only_marked = recall.changes_text([flagged, Outcome("unchecked", "u", "U.", "", [])], resumed=resumed)
             self.assertIn("ui-rule", only_marked)
-            self.assertNotIn("Begin your", only_marked)
+            self.assertNotIn(recall.ANNOUNCED, only_marked)
             self.assertNotIn("Retired", only_marked)
+
+    def test_claude_is_asked_to_tell_when_the_plugin_cannot_show_it(self):
+        retired = Outcome("retired", "payments-freeze", "Do not touch payments.", "The date 2026-11-30 was reached.", [])
+        tell = "Begin your %s reply with one line per retired rule"
+        start = recall.changes_text([retired], shown=False)
+        self.assertIn(tell % "first", start)
+        self.assertIn('"Retired: <instruction> (<why it ended>)."', start)
+        self.assertNotIn(recall.ANNOUNCED, start)
+        resumed = recall.changes_text([retired], resumed=True, shown=False)
+        self.assertIn(tell % "next", resumed)
+        self.assertNotIn(recall.ANNOUNCED, resumed)
+        flagged = Outcome("flagged", "ui-rule", "UI.", "The branch x cannot be found.", [])
+        self.assertNotIn("Begin your", recall.changes_text([flagged], shown=False))
+
+    def test_the_notice_lines(self):
+        self.assertEqual(recall.retired_line("Do not touch payments.", "The date 2026-11-30 was reached."),
+                         "Retired: Do not touch payments. (The date 2026-11-30 was reached.)")
+        self.assertEqual(recall.unshown_retired("old-freeze.yaml"),
+                         "Retired: old-freeze.yaml (see .project-memory/retired/)")
+        self.assertEqual(recall.notice_text([]), "")
+        self.assertEqual(recall.notice_text(["Retired: A (x)", "Retired: B (y)"]), "Retired: A (x)\nRetired: B (y)")
+
+    def test_a_long_notice_stays_under_the_cap(self):
+        lines = [recall.retired_line("INSTRUCTION %03d " % number + "i" * 200, "Why.") for number in range(150)]
+        text = recall.notice_text(lines)
+        self.assertLessEqual(len(text), recall.CAP)
+        self.assertTrue(text.startswith(lines[0]))
+        shown = text.count("Retired: ")
+        self.assertGreater(shown, 0)
+        self.assertTrue(text.endswith("... and %d more in .project-memory/retired/." % (150 - shown)))
 
     def test_changes_text_lists_what_was_cleaned(self):
         token = "gh" + "p_" + "x7Qm" * 9  # made up, built from pieces so that no file holds it whole

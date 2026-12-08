@@ -367,7 +367,7 @@ not held up by this. The turn is told by its id; without one, nothing is held up
 | Case | What happens |
 |---|---|
 | `needs-review` | Still applies, still blocks |
-| Ends on a day or a merge | Before refusing, the hook runs the plain check on that one rule. When it has ended, the rule is retired as at session start, the call goes on, and Claude is told `Retired: …` with the result |
+| Ends on a day or a merge | Before refusing, the hook runs the plain check on that one rule. When it has ended, the rule is retired as at session start, the call goes on, and Claude is told `Retired: …` with the result. *Changed later* (issue #5, `2026-12-08-show-retirement-notice-design.md`): the tool hook also shows that line to the person |
 | Ends on the code or a person's word | The refusal says how it ends. When the person says it is over, `remember` retires it |
 | A scope path is gone | The rule is in doubt and still applies: it blocks in the scope entries that are there, and a call that would create a file under the missing one |
 | Retired or replaced | The file is in `retired/`, which is never loaded: no block |

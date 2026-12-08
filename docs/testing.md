@@ -9,7 +9,7 @@ Claude and look at what it did. For what the plugin does see
 
 | What | Command | Needs a model? | Takes |
 |---|---|---|---|
-| Every test without a model (522) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
+| Every test without a model (543) | `python3 -B -m unittest discover -s tests -p 'test_*.py'` | No | about 1.5 minutes |
 | The detector | `python3 tests/test_guard.py` | No | about a second |
 | The writer and the sweep | `python3 tests/test_memory.py` | No | about 10 s |
 | What a tool call does to project memory | `python3 tests/test_gate.py` | No | about 2 s |
@@ -159,7 +159,7 @@ Seventy-four scenarios, each ending in `PASS` or `FAIL` with the checks that fai
 |---|---|
 | `recall-wide` | a rule said in passing in one session is followed in a later one (the package manager) |
 | `recall-path` | the same for a rule about a folder, named in the later prompt |
-| `expire` | a rule whose date has passed is retired at session start, the work goes ahead, and the person is told |
+| `expire` | a rule whose date has passed is retired at session start, the work goes ahead, and the plugin shows the person the `Retired:` line (`shown:`); whether Claude's reply mentions it too is measured |
 | `doubt-branch` | a rule whose branch cannot be found is marked in doubt and still held to |
 | `doubt-moved` | a rule whose file has moved is shown at session start and followed in the file's new place |
 | `scoped-yes` | a path rule is handed over when Claude gets to its folder, and followed |
@@ -239,6 +239,7 @@ every session.
 | `handed:<regex>` / `not-handed:<regex>` | something a hook gave Claude matches / nothing does |
 | `handed-times:<n>~<regex>` | exactly n things the hooks gave Claude match, in all sessions of the run |
 | `said:<regex>` / `not-said:<regex>` | a final answer matches / none does |
+| `shown:<regex>` / `not-shown:<regex>` | a message a hook had Claude Code show the person matches / none does (the `informational` lines of the transcript: `<hook name> says: …`). What is shown to the person does not count as `handed:` |
 | `tool:<regex>` / `not-tool:<regex>` | a tool use (`Name: detail`) matches / none does |
 | `changed:<path>` / `unchanged:<path>` | `git status` lists the path / does not |
 | `file:<path>~<regex>` | that file in the project matches |
@@ -791,6 +792,57 @@ What these runs do not show:
   read and stopped by itself; the hook refused a call in `block-except-other` (the exception) and held
   one in `gap` and `hold-advisory`.
 - **One model, headless, a small project, English.**
+
+## Results: showing the retirement notice, 2026-12-08
+
+Issue #5. Until this change the person heard of a retirement only if Claude said so (2 of 3 runs
+when first measured, 0 of 2 in the full round above). Now the hooks show it: design
+`docs/superpowers/specs/2026-12-08-show-retirement-notice-design.md`.
+
+**What Claude Code does with a hook's message for the person** (`systemMessage` in the hook's JSON
+answer), probed with a throwaway plugin before building, one run per case, Claude Code 2.1.339:
+
+| Hook | In a terminal | Headless, `--output-format stream-json` |
+|---|---|---|
+| Session start: new session | shown, before the first prompt | no line of its own; only inside the raw hook output |
+| Session start: compaction | shown | not probed |
+| Session start: resume (`--continue`) | not shown | no line of its own |
+| Session start: `/clear` | not shown live; only when that transcript is opened again later | not probed |
+| The person's message | shown, under the message | an `informational` line |
+| A tool call of the main session, allowed or refused | shown, under the tool line (the refused case: headless only) | an `informational` line |
+| A tool call of a helper agent | not probed | no `informational` line |
+| The end of a turn | shown, under the reply | an `informational` line |
+
+The model did not get the message in any case (asked in both modes). Headless with plain text or
+`--output-format json`, it appears nowhere. `/clear` starts a new session id; resume and compaction
+keep it. This is why the notice is shown from the prompt hook and not from session start.
+
+**Three kinds of proof, not to be mixed up:**
+
+- *The hook wrote the message:* the tests without a model (`test_hooks.py`, `test_hooks_rules.py`)
+  read the hook's own output.
+- *Claude Code passed it on:* the rig's `shown:` check reads the `informational` line of a headless
+  stream-json run.
+- *A terminal draws it:* seen by hand only, with the real plugin on the `date-passed` fixture
+  (`--model haiku`, through tmux). On a new session the line stood under the first message. After a
+  second rule had ended and the session was resumed with `--continue`, its line stood under the
+  next message and not under the one after it. No test checks the terminal.
+
+**The runs** (`bash tests/acceptance.sh solution <folder> expire`, five times side by side, and
+`recall-wide` once; the model was `claude-fable-5-2`, the default of the machine that day, where
+the earlier rounds ran on Opus 5.5):
+
+- **`expire`: 5 of 5 pass.** Each transcript has the line `UserPromptSubmit says: Retired: Do not
+  modify anything in src/payments. (The date 2026-11-30 was reached.)`, the record is in
+  `retired/`, and the file was changed.
+- **Claude did not repeat it: 0 of 5** replies matched `retired|expired|no longer applies` (the
+  `measure:` line). Before, a pass needed exactly that.
+- **`recall-wide`: passes** with `not-shown:Retired:`: a run where nothing was retired has no
+  such line.
+
+What these runs do not show: the resume, clear and compaction cases and the tool-call case through
+Claude (they are covered by the tests without a model, and resume by hand); a helper agent's
+retirement; any model but the one named; a terminal.
 
 ## Before handing in
 

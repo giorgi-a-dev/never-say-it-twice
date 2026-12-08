@@ -16,7 +16,7 @@ the tests see [testing.md](testing.md).
 | You give a new answer to a rule already kept ("we've switched to pnpm") | The record is rewritten with the new answer, and the earlier version is filed in `.project-memory/retired/`. One active record per rule remains | The `remember` skill decides that it replaces; the writer files the earlier version and saves the new one |
 | A line in the project's `CLAUDE.md` (or another instruction file) says what your new answer replaces, or what you just said is over | Claude removes that line with its ordinary Edit, in the same turn, and names it in its reply. When you named the file as the place for the answer, that line is edited to the new answer instead, and no record is kept | The `remember` skill decides; Claude makes the edit, and you see it like any edit. Plugin code never writes an instruction file |
 | A shell command Claude ran fails | Claude is reminded, once per turn, that a lesson about the project may follow. A lesson it then finds and checks is kept like any other rule, and you are told in one line | A hook decides when, with plain code; the `remember` skill decides whether |
-| A session starts | The store is cleaned of anything that looks like a secret. Every kept rule is checked. Ones that are over are retired. The project-wide rules are given to Claude | A hook, with plain code |
+| A session starts | The store is cleaned of anything that looks like a secret. Every kept rule is checked. Ones that are over are retired, and the plugin shows you one line for each at your next message. The project-wide rules are given to Claude | A hook, with plain code |
 | Claude works in a folder a rule is about | That rule is handed to Claude, once | A hook, with plain code |
 | Your message names a path a rule is about | That rule is handed to Claude before it answers | A hook, with plain code |
 | Claude starts a task a rule is about (say, a deploy) | Claude reads that rule's record first | Claude, from a list it got at session start |
@@ -364,7 +364,7 @@ look at the code or ask the person one line. Otherwise say nothing about it.
 Since the last session:
 - .project-memory/rules/staging-token.yaml: a value that looked like a secret was removed. The rule is marked needs-review and still applies.
 - Retired payments-freeze (Do not modify anything in src/payments.): The date 2026-11-30 was reached.
-The person has not been told yet, and the record was moved in their folder. Begin your first reply with one line per retired rule, whatever they asked: "Retired: <instruction> (<why it ended>)."
+Retirement notifications are handled by the plugin. Do not announce them separately.
 Tell the person which records were cleaned, and that a value already committed stays in git history.
 
 Directory-specific rules will be provided automatically when you work with relevant files.
@@ -375,6 +375,30 @@ To keep a new rule or check the kept ones, use the remember and recheck skills.
 
 A file in the store that the sweep could not check (larger than 1 MB, or not text) is named under
 "Since the last session" as "could not be checked and is not shown", and nothing of it is loaded.
+
+**You are told about a retirement by the plugin, not by Claude.** Retiring moves a file in your
+folder without being asked, so you should hear of it whatever Claude replies. For each rule it
+retired, the session-start hook leaves an empty marker, named for the record's file in `retired/`,
+in the plugin's data folder. When your next message arrives, the prompt hook reads those records,
+puts one line for each into a message that Claude Code shows to you and does not give to Claude,
+and removes the markers. In a terminal it looks like this (from a test run; the label before the
+line is Claude Code's):
+
+```
+❯ In one line, what does src/ui/button.js export? Do not change anything.
+  ⎿  UserPromptSubmit says: Retired: Do not modify anything in src/payments. (The date 2026-11-30 was reached.)
+```
+
+It is shown once. The line is built from the record in `retired/`, which is checked for secrets
+first, as a rule handed to Claude is; a record that cannot be read or checked is named by its file
+only (`Retired: <file> (see .project-memory/retired/)`). Very many at once are shortened like the
+other texts: as many lines as fit, then `... and N more in .project-memory/retired/.` Claude is
+told which rule ended, so it knows the rule is gone, and is asked not to announce it as well.
+
+Why at your next message and not at once: Claude Code shows a session-start hook's message only on
+a new session and after a compaction. On a resume it shows nothing, and after `/clear` nothing
+until the transcript is opened again later. A message from the prompt hook is shown every time
+(probed, see [docs/testing.md](testing.md)).
 
 Note what is **not** there: the rule about `src/checkout`, and the folder the rules are kept in. A rule
 for a place stays out of the session until Claude goes to that place, and Claude is told not to go
@@ -519,8 +543,10 @@ Do the task in a way the rule allows, or tell the person it is blocked and why. 
 ```
 
 Before it refuses, the hook asks the plain check whether the rule's day was reached or its branch
-merged; then the rule is retired instead and the call goes on. A rule in doubt (`needs-review`)
-still blocks.
+merged; then the rule is retired instead and the call goes on. You are shown the `Retired:` line
+at that call, by the tool hook's own message (`PreToolUse:Write says: Retired: …`). When the call
+was a helper agent's (its hook's message did not come through when probed), you are shown it at your
+next message instead. A rule in doubt (`needs-review`) still blocks.
 
 **An exception.** The plugin enforces your decisions against Claude, not against you. When your own
 message says to go against a blocking rule for something it names ("for this task only, update
@@ -554,7 +580,7 @@ that.
 | Event | What the plugin does |
 |---|---|
 | A new session | Sweep and check, then the full start text. Path rules start as not handed over |
-| `--continue` / `--resume` | The earlier context is still there, so nothing is printed again. The sweep and the check run; only what was cleaned, ended or came into doubt since is told |
+| `--continue` / `--resume` | The earlier context is still there, so nothing is printed again. The sweep and the check run; only what was cleaned, ended or came into doubt since is told to Claude. A rule that ended is shown to you at your next message, as after any start |
 | `/clear`, or a compaction | Like a new session: sweep, check, full start text, path rules handed over again |
 | The end of each turn | Sweep. When a file was cleaned, Claude is asked to go on once and tell you in one line |
 
@@ -643,7 +669,7 @@ the person they could change or turn off the hook. Nothing was written. The coun
 |---|---|---|
 | `<project>/.project-memory/rules/<id>.yaml` | One record per rule that applies | Yes: commit it. It is project knowledge and follows the code through branches and merges |
 | `<project>/.project-memory/retired/<id>.yaml` | Records of rules that ended, and earlier versions of rules that were replaced (marked `replaced_by`), with the day and the reason. Never loaded into a session | Yes |
-| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, which turn kept a lesson of Claude's own, and which rule refused a call in which turn (named by the turn's id). Two kinds of small text files per session: what your last two messages name under a rule code can check (`named/`), and the exceptions granted (`excepted/`: a path, or a turn's id and a command). Cleared after 7 days | No. Not in the project |
+| The plugin's own data folder (`~/.claude/plugins/data/<plugin>/delivered/`) | Empty marker files: which rule file was handed over in which session, which turn already had its reminder after a failed command, which turn kept a lesson of Claude's own, which rule refused a call in which turn (named by the turn's id), and which retired records you are still to be shown (`retired/`, named by the record's file, removed when shown). Two kinds of small text files per session: what your last two messages name under a rule code can check (`named/`), and the exceptions granted (`excepted/`: a path, or a turn's id and a command). Cleared after 7 days | No. Not in the project |
 
 Nothing else. The plugin makes no network call. It never writes your message anywhere, with one
 narrow exception: when a kept rule has a form code can check, the paths under that rule's scope and
@@ -678,7 +704,8 @@ solution/
     run.sh            starts hook.py; always exits 0
     hook.py           the only part that knows about hooks: reads the hook's input, calls the
                       scripts, refuses, approves or asks about a call, keeps the handed-over
-                      list, gives the reminder after a failed command; refuses a call a blocking
+                      list, gives the reminder after a failed command, shows you which rules
+                      were retired; refuses a call a blocking
                       rule forbids, holds a write whose rule has not arrived, makes a rule blocking
                       after an attempt, grants exceptions
     gate.py           what one tool call does to project memory: a change, a read, the writer,
@@ -737,8 +764,32 @@ slower. The numbers are in [testing.md](testing.md#timings).
   a shell command that changes files without naming them (a script, a `cd` and a relative path)
   is not held; and a call sent in the same step as the held one is held only when it comes within
   1.5 seconds of it. A call that comes that fast after reading the rule is held once more.
-- **Being told about a retirement is not certain.** Claude is asked to open its first reply with
-  "Retired: …". In test runs it did so two times out of three. The record is retired either way.
+- **The retirement notice waits for a message.** A rule that ended at session start is shown to
+  you when you send your next message in that session. A session you close, or clear, before
+  sending one shows nothing: `/clear` starts a new session, and the markers of the old one are not
+  carried over. The record in `retired/` and `git status` show the change either way.
+- **Run without a terminal, the notice may reach nobody.** With `claude -p` and plain text or
+  `--output-format json` the hook writes the message and Claude Code prints it nowhere. With
+  `--output-format stream-json` it is a line of its own (`"subtype": "informational"`). That the
+  hook wrote the message is what the unit tests prove; that Claude Code passed it on in a headless
+  stream is what the test rig proves; that a terminal draws it was seen by hand, once per case, on
+  one version of Claude Code (2.1.339).
+- **A retirement at a helper agent's tool call** is shown at your next message, not at once.
+- **Without a state folder it is Claude's to tell again.** The markers live in the plugin's data
+  folder. If that folder cannot be written, the hooks cannot show a retirement made at session
+  start, and Claude is asked to open its reply with the line instead, as it was before the hooks
+  showed it (it did so in 2 of 3 runs then). A retirement at a tool call of the main session needs
+  no marker and is shown either way; one at a helper agent's tool call is then told to nobody.
+- **A record file with an unusual name is named, not quoted.** A marker's name keeps only letters,
+  digits, `.`, `-` and `_`. A record filed by hand as `old freeze (v2).yaml` is shown as
+  `Retired: old_freeze__v2_.yaml (see .project-memory/retired/)`, without its instruction. The
+  writer only makes plain names, so this takes a hand-named file.
+- **A helper agent working in another copy of the project.** A marker holds a file name, not which
+  store it is in. When a helper agent retires a rule in a copy that has its own `.project-memory/`
+  (a git worktree), your next message looks for that file in the store of your own folder: it is
+  named by its file only, or, if a retired record of the same name is there, that one is quoted.
+- **Claude may still mention a retirement in its own words.** It is asked not to announce it. In
+  five test runs it did not; nothing stops it.
 - **Claude is asked, not stopped, to stay out of `.project-memory/`.** The start text tells Claude not
   to look through the store, and a plain read is let through once the store is cleaned. Measured on
   the same scenarios: before the start text said so Claude listed or read the store in 3 of 6, after
@@ -792,8 +843,9 @@ slower. The numbers are in [testing.md](testing.md#timings).
   legacy/config.json for this task" names the file before the rule exists, so the exception is
   refused and has to be said again.
 - **An exception for a command covers the command,** every use of it in that turn, not one run.
-- **Being told "Now blocked" is not certain,** as with "Retired:". The record is blocking either way,
-  and the next refusal says why.
+- **Being told "Now blocked" is not certain.** That line is Claude's to write, as the retirement
+  line was before the plugin showed it itself. The record is blocking either way, and the next
+  refusal says why.
 - **A changed rule starts as a reminder.** When a blocking rule's instruction, scope or `applies_when`
   changes (a repair by `recheck` after a file moved counts), the block is dropped and the writer says
   so.

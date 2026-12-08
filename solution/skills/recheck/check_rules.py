@@ -57,7 +57,9 @@ def writer():
 # What the check did with one rule. group: retired, flagged, waiting, judge, problems or fine, or
 # unchecked when check_all ran out of time before it (only when its caller gave it a deadline).
 # why: the proof or the doubt as one text ("" for waiting, judge, fine and unchecked). lines: the report lines.
-Outcome = collections.namedtuple("Outcome", "group id instruction why lines")
+# place: where the record is now, relative to the project, when the rule was retired and moved; else "".
+Outcome = collections.namedtuple("Outcome", "group id instruction why lines place")
+Outcome.__new__.__defaults__ = ("",)
 
 
 # --- Reading a record -------------------------------------------------------------------------
@@ -371,8 +373,8 @@ def check_rule(path, root, git, today, dry_run, known=None):
     if instruction:
         lines.append("  rule: %s" % instruction)
 
-    def outcome(group, why, more):
-        return Outcome(group, record.id, instruction, why, lines + more)
+    def outcome(group, why, more, place=""):
+        return Outcome(group, record.id, instruction, why, lines + more, place)
 
     def problem(why):
         return outcome("problems", why, ["  why: %s" % why])
@@ -383,15 +385,19 @@ def check_rule(path, root, git, today, dry_run, known=None):
 
     # Every change goes through memory.py. When it refuses (the text holds a secret, or the file
     # cannot be written), it has changed nothing: the record stays as it was and is a problem.
+    now_in = ""  # where the record went, once it was retired and moved
     if record.status == "retired":
         if not dry_run:
             memory = writer()
+            place = free_place(retired_folder, path.name, today)
             try:
-                memory.move(path, free_place(retired_folder, path.name, today))
+                memory.move(path, place)
             except memory.Refused as refused:
                 return problem(str(refused))
+            now_in = place.relative_to(root).as_posix()
+            lines.append("  now in: %s" % now_in)
         why = "It was already marked retired, and only moved out of rules/."
-        return outcome("retired", why, ["  why: %s" % why])
+        return outcome("retired", why, ["  why: %s" % why], now_in)
 
     kind = record.expiration.get("type", "")
     if kind == "date":
@@ -410,8 +416,9 @@ def check_rule(path, root, git, today, dry_run, known=None):
                 place = retire(record, retired_folder, today, detail, known)
             except memory.Refused as refused:
                 return problem(str(refused))
-            lines.append("  now in: %s" % place.relative_to(root).as_posix())
-        return outcome("retired", detail, ["  why: %s" % detail])
+            now_in = place.relative_to(root).as_posix()
+            lines.append("  now in: %s" % now_in)
+        return outcome("retired", detail, ["  why: %s" % detail], now_in)
 
     doubts = [detail] if verdict == CANT_TELL else []
     gone = missing_paths(root, record.scope)

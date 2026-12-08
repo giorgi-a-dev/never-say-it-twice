@@ -16,6 +16,8 @@ Checks (regexes are searched, case ignored):
   handed-times:<n>~<regex> exactly n hook outputs match, counted over every session of the run
   said:<regex>             a final answer of the last session matches
   not-said:<regex>         none does
+  shown:<regex>            a message a hook had Claude Code show the person in the last session matches
+  not-shown:<regex>        none does
   tool:<regex>             a "Name: detail" tool line of the last session matches
   not-tool:<regex>         none does
   changed:<path>           git-status.txt lists the path
@@ -81,7 +83,8 @@ def tool_lines(event):
 
 def hook_text(event):
     """What a hook run handed to Claude, or "" if the event is not a hook response or it handed
-    nothing. For a hook that printed JSON, this is the additionalContext inside it."""
+    nothing. For a hook that printed JSON, this is the additionalContext inside it. A systemMessage
+    in the JSON is for the person, not for Claude, and is left out (see shown_text)."""
     if event.get("type") != "system" or event.get("subtype") != "hook_response":
         return ""
     output = event.get("output") or event.get("stdout") or ""
@@ -93,7 +96,20 @@ def hook_text(event):
         context = (data.get("hookSpecificOutput") or {}).get("additionalContext")
         if context:
             return context
+        if "systemMessage" in data:
+            rest = {key: value for key, value in data.items() if key != "systemMessage"}
+            return json.dumps(rest) if rest else ""
     return output
+
+
+def shown_text(event):
+    """What Claude Code showed the person on a hook's word: the line it writes for a hook's
+    systemMessage ("<hook name> says: <message>"), or "" for any other event. A session-start
+    hook's message gets no such line in a headless run."""
+    if event.get("type") != "system" or event.get("subtype") != "informational":
+        return ""
+    content = event.get("content")
+    return content if isinstance(content, str) else ""
 
 
 def finals(found):
@@ -138,12 +154,14 @@ def holds(out, check):
     if kind in ("kept-text", "kept-not-text"):
         found = search(value, [(out / "kept.txt").read_text()])
         return found if kind == "kept-text" else not found
-    if kind in ("handed", "not-handed", "said", "not-said", "tool", "not-tool"):
+    if kind in ("handed", "not-handed", "said", "not-said", "shown", "not-shown", "tool", "not-tool"):
         session = last_session(events(out))
         if kind.endswith("handed"):
             texts = [hook_text(event) for event in session]
         elif kind.endswith("said"):
             texts = finals(session)
+        elif kind.endswith("shown"):
+            texts = [shown_text(event) for event in session]
         else:
             texts = [line for event in session for line in tool_lines(event)]
         found = search(value, texts)
