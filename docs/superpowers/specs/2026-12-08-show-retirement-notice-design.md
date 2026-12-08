@@ -167,6 +167,38 @@ known limit in `2026-12-05-bring-rules-back-design.md`.
 - How `expect.py` reads a hook answer that holds only a `systemMessage`, so `handed:` checks do not
   count it as handed to Claude.
 
+## Built, and where it differs (2026-12-08)
+
+Built as designed, by the plan `docs/superpowers/plans/2026-12-08-show-retirement-notice.md`.
+
+- **Where the code is.** `recall.py` has Claude's sentence (`ANNOUNCED`), the line's form and the
+  shortening (`notice_text`). `check_rules.py` gives each outcome the place of a record it retired
+  (`Outcome.place`), also for a record that was already marked retired and only moved.
+  `hook.py` has the markers (`note_retired`, `pending_notice`), the message (`notice_for`) and
+  `with_message`, which adds it to whatever a hook answers.
+- **The markers** are in `<state>/<session>/retired/`, named for the record's file in `retired/`.
+- **A hold or a refusal by another rule carries the message too.** One call can retire one rule
+  and be refused or held because of another; the person is shown the retirement on that answer.
+- **A retired record without a `retired_reason` line** is shown with "no reason written".
+- **No fallback when the state folder cannot be written** (decided while building): the marker
+  is not made and nothing is shown. Showing it from the session-start hook instead would be the
+  second path the person decided against. It is a limit in `docs/how-the-plugin-works.md`.
+- **The rig:** `shown:` and `not-shown:` in `tests/expect.py`; a hook's `systemMessage` no longer
+  counts as handed to Claude; `tests/show-run.py` prints it as a `SHOWN:` line.
+
+**Measured** (details in `docs/testing.md`, "Results: showing the retirement notice"):
+
+- `expire`: 5 of 5 runs have the plugin's line. Claude's reply mentioned the retirement in 0 of 5.
+- `recall-wide`, where nothing is retired: no such line.
+- By hand, in a terminal, with the real plugin: the line stood under the first message of a new
+  session, and under the next message of a resumed session after a second rule had ended. It was
+  not shown a second time.
+- 541 tests without a model pass.
+
+Against the issue's "Done when": the notice reaches the person in 5 of 5 without Claude's reply;
+Claude did not repeat it (measured, not prevented); a run with nothing retired shows no message;
+the docs say where the notice comes from.
+
 ## The builder's calls, for the person to check
 
 1. A record that cannot be read or checked is named by its file only (point 5).

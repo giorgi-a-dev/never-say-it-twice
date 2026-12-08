@@ -56,14 +56,21 @@ own scripts, and the hook approves the writer once it has checked the record.
 ## Use
 
 There is nothing to learn. Work as usual and say what you would say to a colleague. When a
-rule is kept, replaced, learned or retired, Claude is told to say so in one line (for a retirement
-it does not always do it, see [Limits](#limits)):
+rule is kept, replaced or learned, or retired on your word, Claude is told to say so in one line:
 
 ```
 Noted: Do not modify anything under src/checkout (until feature/checkout-redesign is merged into main).
 Replaced: Use npm for installing and running scripts. → Use pnpm for installing and running scripts.
 Learned: Run the tests with SHOP_ENV=test set (scripts/test.sh refuses to run without it).
 Retired: Do not modify anything in src/payments (the date 2026-11-30 was reached).
+```
+
+When plain code retires a rule by itself (its date passed, its branch was merged), the plugin
+shows you the line itself, under your next message, whatever Claude replies:
+
+```
+❯ What does src/ui/button.js export?
+  ⎿  UserPromptSubmit says: Retired: Do not modify anything in src/payments. (The date 2026-11-30 was reached.)
 ```
 
 Two skills can also be called by name:
@@ -97,7 +104,8 @@ sequenceDiagram
 
     Note over You,Store: Next session start, after feature/checkout-redesign is merged into main
     Hooks->>Store: merge found in git → rule moved to retired/
-    Hooks->>Claude: tell the person it was retired
+    Hooks->>Claude: the rule is gone (not loaded)
+    Hooks->>You: "Retired: …", under your next message
 ```
 
 The record it keeps:
@@ -186,9 +194,11 @@ The plugin is honest about where code stops and judgment begins. The main limits
   are Claude's decisions. In the last full round on the final code, 72 of 74 acceptance scenarios
   passed (the two misses are described in [docs/testing.md](docs/testing.md#the-full-round-on-the-final-code);
   two of the 74 only measure and cannot fail), but each scenario was run once or a few times, on one model, on a small test project, in English.
-- **Being told about a retirement is not certain.** A rule whose date passed or whose branch was
-  merged is retired by code either way, but the line that tells you is Claude's to write. In the last
-  full round it was missing in 2 of 2 runs.
+- **The retirement notice needs a terminal and a message.** A rule whose date passed or whose
+  branch was merged is retired by code, and the hooks show you the line at your next message (5 of
+  5 test runs). A session closed or cleared before you send one shows nothing, and neither does a
+  run without a terminal (`claude -p` with plain text or JSON output). The record in `retired/` and
+  `git status` show the change either way.
 - **Blocking sees only the text of a tool call.** A script, `bash -c`, a package script or an alias
   can change a blocked place unseen, and some spellings (`npm i` for `npm install`) are missed. Only
   two kinds of rule can block: places not to change and commands not to run.

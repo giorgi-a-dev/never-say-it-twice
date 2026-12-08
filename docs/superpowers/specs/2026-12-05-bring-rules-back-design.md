@@ -358,6 +358,8 @@ Each can be struck or changed without touching the rest.
    keeps following a rule that has ended.
 4. Rules retired at session start are told to the person in one line in Claude's first reply. Rules
    moved to `needs-review` are not announced; they come up when the work falls under them.
+   *Changed later* (issue #5, `2026-12-08-show-retirement-notice-design.md`): the hooks show the
+   line to the person themselves, at their next message, and Claude is asked not to announce it.
 5. The awareness lines are printed even when no rule is kept.
 6. A search of a folder above a scope does not hand over the rule; only work inside it does.
 7. The prompt hook matches path text only.
@@ -414,6 +416,8 @@ ran. Each is small against the design above; together they are what the code rea
 
 - **The retirement notice is not steady** (2 of 3 runs). Plain code could show it through the hook's
   message to the person; that changes call 4 and was not built.
+  *Changed later* (issue #5, `2026-12-08-show-retirement-notice-design.md`): built, from the
+  prompt hook, because a session-start hook's message is not shown on a resume or after `/clear`.
 - **Claude looks into `.project-memory/` by itself.** The awareness line names the folder, and on a
   small project Claude often lists or reads it early. That covered the write-first gap in every
   measured run, and it means a path rule can be read outside its scope. The line was left as designed.
